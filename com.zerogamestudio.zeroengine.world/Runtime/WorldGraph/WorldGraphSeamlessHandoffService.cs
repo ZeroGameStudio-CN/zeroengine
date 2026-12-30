@@ -10,102 +10,38 @@ namespace ZeroEngine.World.WorldGraph
         private readonly IWorldGraphRuntimeHost _host;
         private bool _operationInProgress;
 
-        public WorldGraphSeamlessHandoffService(
-            WorldGraphConnectionNetworkSO network,
-            IWorldGraphRuntimeHost host)
+        public WorldGraphSeamlessHandoffService(WorldGraphConnectionNetworkSO network, IWorldGraphRuntimeHost host)
         {
-            _network = network;
-            _host = host;
+            _network = network; _host = host;
         }
 
-        public async Task<WorldGraphHandoffResult> HandoffAsync(
-            WorldGraphHandoffRequest request,
-            CancellationToken cancellationToken)
+        public async Task<WorldGraphHandoffResult> HandoffAsync(WorldGraphHandoffRequest request, CancellationToken cancellationToken)
         {
-            if (_operationInProgress)
-            {
-                return new WorldGraphHandoffResult(WorldGraphRuntimeSessionStatus.Busy);
-            }
-
+            if (_operationInProgress) return new(WorldGraphRuntimeSessionStatus.Busy);
             _operationInProgress = true;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_network == null || _host == null)
-                {
-                    return new WorldGraphHandoffResult(WorldGraphRuntimeSessionStatus.HandoffConnectionMissing);
-                }
+                if (_network == null || _host == null
+                    || !_network.TryFindByBoundary(request.SourceWorldGraphId, request.SourceCellId, request.SourceBoundaryId, out var conn)
+                    || !conn.IsValid)
+                    return new(WorldGraphRuntimeSessionStatus.HandoffConnectionMissing);
+                if (!conn.IsWalkable) return new(WorldGraphRuntimeSessionStatus.HandoffConnectionNotWalkable, conn);
 
-                if (!_network.TryFindByBoundary(
-                        request.SourceWorldGraphId,
-                        request.SourceCellId,
-                        request.SourceBoundaryId,
-                        out var connection))
-                {
-                    return new WorldGraphHandoffResult(WorldGraphRuntimeSessionStatus.HandoffConnectionMissing);
-                }
+                var targetLoad = await _host.LoadTargetAsync(conn, cancellationToken);
+                if (!targetLoad.Succeeded) return new(WorldGraphRuntimeSessionStatus.HandoffTargetLoadFailed, conn, targetLoad);
 
-                if (!connection.IsValid)
-                {
-                    return new WorldGraphHandoffResult(WorldGraphRuntimeSessionStatus.HandoffConnectionMissing);
-                }
+                var switchRes = await _host.SwitchActiveGraphAsync(conn, cancellationToken);
+                if (!switchRes.Succeeded) return new(WorldGraphRuntimeSessionStatus.HandoffSwitchFailed, conn, targetLoad, switchRes);
 
-                if (!connection.IsWalkable)
-                {
-                    return new WorldGraphHandoffResult(
-                        WorldGraphRuntimeSessionStatus.HandoffConnectionNotWalkable,
-                        connection);
-                }
-
-                var targetLoad = await _host.LoadTargetAsync(connection, cancellationToken);
-                if (!targetLoad.Succeeded)
-                {
-                    return new WorldGraphHandoffResult(
-                        WorldGraphRuntimeSessionStatus.HandoffTargetLoadFailed,
-                        connection,
-                        targetLoad);
-                }
-
-                var switchResult = await _host.SwitchActiveGraphAsync(connection, cancellationToken);
-                if (!switchResult.Succeeded)
-                {
-                    return new WorldGraphHandoffResult(
-                        WorldGraphRuntimeSessionStatus.HandoffSwitchFailed,
-                        connection,
-                        targetLoad,
-                        switchResult);
-                }
-
-                var unloadSource = await _host.UnloadSourceAsync(connection, CancellationToken.None);
-                if (!unloadSource.Succeeded)
-                {
-                    return new WorldGraphHandoffResult(
-                        WorldGraphRuntimeSessionStatus.UnloadFailed,
-                        connection,
-                        targetLoad,
-                        unloadSource);
-                }
-
-                return new WorldGraphHandoffResult(
-                    WorldGraphRuntimeSessionStatus.HandoffCompleted,
-                    connection,
-                    targetLoad,
-                    unloadSource);
+                var unloadSrc = await _host.UnloadSourceAsync(conn, CancellationToken.None);
+                return unloadSrc.Succeeded
+                    ? new(WorldGraphRuntimeSessionStatus.HandoffCompleted, conn, targetLoad, unloadSrc)
+                    : new(WorldGraphRuntimeSessionStatus.UnloadFailed, conn, targetLoad, unloadSrc);
             }
-            catch (OperationCanceledException)
-            {
-                return new WorldGraphHandoffResult(WorldGraphRuntimeSessionStatus.Cancelled);
-            }
-            catch (Exception ex)
-            {
-                return new WorldGraphHandoffResult(
-                    WorldGraphRuntimeSessionStatus.Failed,
-                    exception: ex);
-            }
-            finally
-            {
-                _operationInProgress = false;
-            }
+            catch (OperationCanceledException) { return new(WorldGraphRuntimeSessionStatus.Cancelled); }
+            catch (Exception ex) { return new(WorldGraphRuntimeSessionStatus.Failed, exception: ex); }
+            finally { _operationInProgress = false; }
         }
     }
 }

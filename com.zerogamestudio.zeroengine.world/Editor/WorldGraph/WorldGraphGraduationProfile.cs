@@ -7,51 +7,26 @@ namespace ZeroEngine.World.Editor.WorldGraph
 {
     public sealed class WorldGraphGraduationProfile
     {
-        public WorldGraphGraduationProfile(
-            WorldGraphSO graph,
-            string graphAssetPath,
-            string expectedWorldGraphId,
-            string startCellId,
-            string startAnchorId,
-            IEnumerable<WorldTravelMode> requiredTravelModes,
-            IEnumerable<WorldAddressablesGroupContract> addressablesGroups,
-            IEnumerable<WorldAddressableAssetContract> addressableAssets,
-            Func<WorldCellDefinition, string> getCellScenePath,
-            Func<WorldCellDefinition, string> getNavigationAssetPath,
-            Func<string, string> getWorldCellRootName,
-            Func<WorldCellLayer, string> getLayerRootName,
-            Func<WorldCellLayer, string> getLayerReadinessMarkerName,
-            Func<string, string, string> getTravelPortalName,
-            Func<string, string, string> getStreamingBoundaryName,
-            string geometryContentObjectName,
-            string navigationReadinessSourceScriptGuid,
-            string navigationSourceId,
-            bool requireStrictNavigationSceneBinding,
-            WorldGraphConnectionNetworkSO connectionNetwork = null,
-            IReadOnlyDictionary<string, WorldGraphSO> connectedGraphsById = null,
+        public WorldGraphGraduationProfile(WorldGraphSO graph, string graphAssetPath, string expectedWorldGraphId, string startCellId, string startAnchorId,
+            IEnumerable<WorldTravelMode> requiredTravelModes, IEnumerable<WorldAddressablesGroupContract> addressablesGroups, IEnumerable<WorldAddressableAssetContract> addressableAssets,
+            Func<WorldCellDefinition, string> getCellScenePath, Func<WorldCellDefinition, string> getNavigationAssetPath, Func<string, string> getWorldCellRootName,
+            Func<WorldCellLayer, string> getLayerRootName, Func<WorldCellLayer, string> getLayerReadinessMarkerName, Func<string, string, string> getTravelPortalName,
+            Func<string, string, string> getStreamingBoundaryName, string geometryContentObjectName, string navigationReadinessSourceScriptGuid, string navigationSourceId,
+            bool requireStrictNavigationSceneBinding, WorldGraphConnectionNetworkSO connectionNetwork = null, IReadOnlyDictionary<string, WorldGraphSO> connectedGraphsById = null,
             Func<string, string, string> getSeamlessInteriorGateName = null)
         {
-            Graph = graph;
-            GraphAssetPath = graphAssetPath;
-            ExpectedWorldGraphId = expectedWorldGraphId;
-            StartCellId = startCellId;
-            StartAnchorId = startAnchorId;
+            Graph = graph; GraphAssetPath = graphAssetPath; ExpectedWorldGraphId = expectedWorldGraphId;
+            StartCellId = startCellId; StartAnchorId = startAnchorId;
             RequiredTravelModes = requiredTravelModes?.Distinct().ToArray() ?? Array.Empty<WorldTravelMode>();
             AddressablesGroups = addressablesGroups?.ToArray() ?? Array.Empty<WorldAddressablesGroupContract>();
             AddressableAssets = addressableAssets?.ToArray() ?? Array.Empty<WorldAddressableAssetContract>();
-            GetCellScenePath = getCellScenePath;
-            GetNavigationAssetPath = getNavigationAssetPath;
-            GetWorldCellRootName = getWorldCellRootName;
-            GetLayerRootName = getLayerRootName;
-            GetLayerReadinessMarkerName = getLayerReadinessMarkerName;
-            GetTravelPortalName = getTravelPortalName;
-            GetStreamingBoundaryName = getStreamingBoundaryName;
-            GeometryContentObjectName = geometryContentObjectName;
-            NavigationReadinessSourceScriptGuid = navigationReadinessSourceScriptGuid;
-            NavigationSourceId = navigationSourceId;
+            GetCellScenePath = getCellScenePath; GetNavigationAssetPath = getNavigationAssetPath;
+            GetWorldCellRootName = getWorldCellRootName; GetLayerRootName = getLayerRootName;
+            GetLayerReadinessMarkerName = getLayerReadinessMarkerName; GetTravelPortalName = getTravelPortalName;
+            GetStreamingBoundaryName = getStreamingBoundaryName; GeometryContentObjectName = geometryContentObjectName;
+            NavigationReadinessSourceScriptGuid = navigationReadinessSourceScriptGuid; NavigationSourceId = navigationSourceId;
             RequireStrictNavigationSceneBinding = requireStrictNavigationSceneBinding;
-            ConnectionNetwork = connectionNetwork;
-            ConnectedGraphsById = connectedGraphsById ?? new Dictionary<string, WorldGraphSO>();
+            ConnectionNetwork = connectionNetwork; ConnectedGraphsById = connectedGraphsById ?? new Dictionary<string, WorldGraphSO>();
             GetSeamlessInteriorGateName = getSeamlessInteriorGateName;
         }
 
@@ -81,16 +56,11 @@ namespace ZeroEngine.World.Editor.WorldGraph
 
     public readonly struct WorldAddressablesGroupContract
     {
-        public WorldAddressablesGroupContract(
-            string groupName,
-            string groupAssetPath,
-            IEnumerable<string> requiredSchemaAssetPaths)
+        public WorldAddressablesGroupContract(string groupName, string groupAssetPath, IEnumerable<string> requiredSchemaAssetPaths)
         {
-            GroupName = groupName;
-            GroupAssetPath = groupAssetPath;
+            GroupName = groupName; GroupAssetPath = groupAssetPath;
             RequiredSchemaAssetPaths = requiredSchemaAssetPaths?.ToArray() ?? Array.Empty<string>();
         }
-
         public string GroupName { get; }
         public string GroupAssetPath { get; }
         public IReadOnlyList<string> RequiredSchemaAssetPaths { get; }
@@ -98,20 +68,10 @@ namespace ZeroEngine.World.Editor.WorldGraph
 
     public readonly struct WorldAddressableAssetContract
     {
-        public WorldAddressableAssetContract(
-            string groupName,
-            string groupAssetPath,
-            string assetPath,
-            string address,
-            Type expectedAssetType)
+        public WorldAddressableAssetContract(string groupName, string groupAssetPath, string assetPath, string address, Type expectedAssetType)
         {
-            GroupName = groupName;
-            GroupAssetPath = groupAssetPath;
-            AssetPath = assetPath;
-            Address = address;
-            ExpectedAssetType = expectedAssetType;
+            GroupName = groupName; GroupAssetPath = groupAssetPath; AssetPath = assetPath; Address = address; ExpectedAssetType = expectedAssetType;
         }
-
         public string GroupName { get; }
         public string GroupAssetPath { get; }
         public string AssetPath { get; }

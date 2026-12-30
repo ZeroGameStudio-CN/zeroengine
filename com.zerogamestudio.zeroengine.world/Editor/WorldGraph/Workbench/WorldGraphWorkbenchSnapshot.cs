@@ -5,34 +5,15 @@ using ZeroEngine.World.WorldGraph;
 
 namespace ZeroEngine.World.Editor.WorldGraph
 {
-    public enum WorldGraphWorkbenchRunMode
-    {
-        Validation,
-        Graduation
-    }
-
-    public enum WorldGraphWorkbenchCellStatus
-    {
-        Unknown,
-        Ready,
-        Warning,
-        Error
-    }
+    public enum WorldGraphWorkbenchRunMode { Validation, Graduation, AllMapsValidation }
+    public enum WorldGraphWorkbenchCellStatus { Unknown, Ready, Warning, Error }
 
     public readonly struct WorldGraphWorkbenchRunRecord
     {
-        public WorldGraphWorkbenchRunRecord(
-            WorldGraphWorkbenchRunMode mode,
-            DateTime completedAtUtc,
-            int issueCount,
-            int blockingIssueCount)
+        public WorldGraphWorkbenchRunRecord(WorldGraphWorkbenchRunMode mode, DateTime completedAtUtc, int issueCount, int blockingIssueCount)
         {
-            Mode = mode;
-            CompletedAtUtc = completedAtUtc;
-            IssueCount = issueCount;
-            BlockingIssueCount = blockingIssueCount;
+            Mode = mode; CompletedAtUtc = completedAtUtc; IssueCount = issueCount; BlockingIssueCount = blockingIssueCount;
         }
-
         public WorldGraphWorkbenchRunMode Mode { get; }
         public DateTime CompletedAtUtc { get; }
         public int IssueCount { get; }
@@ -42,32 +23,14 @@ namespace ZeroEngine.World.Editor.WorldGraph
 
     public readonly struct WorldGraphWorkbenchCellSummary
     {
-        public WorldGraphWorkbenchCellSummary(
-            string cellId,
-            string displayName,
-            WorldCellKind cellKind,
-            WorldCellLayer layers,
-            int budgetWeight,
-            string sceneAddress,
-            string scenePath,
-            string navigationAssetPath,
-            int anchorCount,
-            int streamingBoundaryCount,
-            WorldGraphWorkbenchCellStatus status)
+        public WorldGraphWorkbenchCellSummary(string cellId, string displayName, WorldCellKind cellKind, WorldCellLayer layers, int budgetWeight,
+            string sceneAddress, string scenePath, string navigationAssetPath, int anchorCount, int streamingBoundaryCount, WorldGraphWorkbenchCellStatus status)
         {
-            CellId = cellId ?? string.Empty;
-            DisplayName = displayName ?? string.Empty;
-            CellKind = cellKind;
-            Layers = layers;
-            BudgetWeight = budgetWeight;
-            SceneAddress = sceneAddress ?? string.Empty;
-            ScenePath = scenePath ?? string.Empty;
-            NavigationAssetPath = navigationAssetPath ?? string.Empty;
-            AnchorCount = anchorCount;
-            StreamingBoundaryCount = streamingBoundaryCount;
-            Status = status;
+            CellId = cellId ?? string.Empty; DisplayName = displayName ?? string.Empty; CellKind = cellKind; Layers = layers;
+            BudgetWeight = budgetWeight; SceneAddress = sceneAddress ?? string.Empty; ScenePath = scenePath ?? string.Empty;
+            NavigationAssetPath = navigationAssetPath ?? string.Empty; AnchorCount = anchorCount;
+            StreamingBoundaryCount = streamingBoundaryCount; Status = status;
         }
-
         public string CellId { get; }
         public string DisplayName { get; }
         public WorldCellKind CellKind { get; }
@@ -83,20 +46,11 @@ namespace ZeroEngine.World.Editor.WorldGraph
 
     public readonly struct WorldGraphWorkbenchLinkSummary
     {
-        public WorldGraphWorkbenchLinkSummary(
-            string linkId,
-            string fromAnchorId,
-            string toAnchorId,
-            WorldTravelMode travelMode,
-            bool bidirectional)
+        public WorldGraphWorkbenchLinkSummary(string linkId, string fromAnchorId, string toAnchorId, WorldTravelMode travelMode, bool bidirectional)
         {
-            LinkId = linkId ?? string.Empty;
-            FromAnchorId = fromAnchorId ?? string.Empty;
-            ToAnchorId = toAnchorId ?? string.Empty;
-            TravelMode = travelMode;
-            Bidirectional = bidirectional;
+            LinkId = linkId ?? string.Empty; FromAnchorId = fromAnchorId ?? string.Empty;
+            ToAnchorId = toAnchorId ?? string.Empty; TravelMode = travelMode; Bidirectional = bidirectional;
         }
-
         public string LinkId { get; }
         public string FromAnchorId { get; }
         public string ToAnchorId { get; }
@@ -108,14 +62,9 @@ namespace ZeroEngine.World.Editor.WorldGraph
     {
         public WorldGraphWorkbenchIssueSummary(AreaAuthoringIssue issue)
         {
-            Severity = issue.Severity;
-            Code = issue.Code ?? string.Empty;
-            Message = issue.Message ?? string.Empty;
-            AssetPath = issue.AssetPath ?? string.Empty;
-            ContextId = issue.ContextId ?? string.Empty;
-            IsBlocking = issue.IsError;
+            Severity = issue.Severity; Code = issue.Code ?? string.Empty; Message = issue.Message ?? string.Empty;
+            AssetPath = issue.AssetPath ?? string.Empty; ContextId = issue.ContextId ?? string.Empty; IsBlocking = issue.IsError;
         }
-
         public AreaAuthoringIssueSeverity Severity { get; }
         public string Code { get; }
         public string Message { get; }
@@ -126,32 +75,16 @@ namespace ZeroEngine.World.Editor.WorldGraph
 
     public sealed class WorldGraphWorkbenchSnapshot
     {
-        public WorldGraphWorkbenchSnapshot(
-            string title,
-            string worldGraphId,
-            string graphAssetPath,
-            string expectedWorldGraphId,
-            string startCellId,
-            string startAnchorId,
-            IReadOnlyList<WorldGraphWorkbenchCellSummary> cells,
-            IReadOnlyList<WorldGraphWorkbenchLinkSummary> links,
-            IReadOnlyList<WorldGraphWorkbenchIssueSummary> issues,
-            IReadOnlyList<WorldGraphWorkbenchActionDescriptor> actions,
-            IReadOnlyList<WorldGraphWorkbenchRunRecord> history,
-            DateTime generatedAtUtc)
+        public WorldGraphWorkbenchSnapshot(string title, string worldGraphId, string graphAssetPath, string expectedWorldGraphId, string startCellId, string startAnchorId,
+            IReadOnlyList<WorldGraphWorkbenchCellSummary> cells, IReadOnlyList<WorldGraphWorkbenchLinkSummary> links,
+            IReadOnlyList<WorldGraphWorkbenchIssueSummary> issues, IReadOnlyList<WorldGraphWorkbenchActionDescriptor> actions,
+            IReadOnlyList<WorldGraphWorkbenchRunRecord> history, DateTime generatedAtUtc)
         {
-            Title = title ?? string.Empty;
-            WorldGraphId = worldGraphId ?? string.Empty;
-            GraphAssetPath = graphAssetPath ?? string.Empty;
-            ExpectedWorldGraphId = expectedWorldGraphId ?? string.Empty;
-            StartCellId = startCellId ?? string.Empty;
-            StartAnchorId = startAnchorId ?? string.Empty;
-            Cells = cells ?? Array.Empty<WorldGraphWorkbenchCellSummary>();
-            Links = links ?? Array.Empty<WorldGraphWorkbenchLinkSummary>();
-            Issues = issues ?? Array.Empty<WorldGraphWorkbenchIssueSummary>();
-            Actions = actions ?? Array.Empty<WorldGraphWorkbenchActionDescriptor>();
-            History = history ?? Array.Empty<WorldGraphWorkbenchRunRecord>();
-            GeneratedAtUtc = generatedAtUtc;
+            Title = title ?? string.Empty; WorldGraphId = worldGraphId ?? string.Empty; GraphAssetPath = graphAssetPath ?? string.Empty;
+            ExpectedWorldGraphId = expectedWorldGraphId ?? string.Empty; StartCellId = startCellId ?? string.Empty; StartAnchorId = startAnchorId ?? string.Empty;
+            Cells = cells ?? Array.Empty<WorldGraphWorkbenchCellSummary>(); Links = links ?? Array.Empty<WorldGraphWorkbenchLinkSummary>();
+            Issues = issues ?? Array.Empty<WorldGraphWorkbenchIssueSummary>(); Actions = actions ?? Array.Empty<WorldGraphWorkbenchActionDescriptor>();
+            History = history ?? Array.Empty<WorldGraphWorkbenchRunRecord>(); GeneratedAtUtc = generatedAtUtc;
         }
 
         public string Title { get; }
@@ -166,20 +99,6 @@ namespace ZeroEngine.World.Editor.WorldGraph
         public IReadOnlyList<WorldGraphWorkbenchActionDescriptor> Actions { get; }
         public IReadOnlyList<WorldGraphWorkbenchRunRecord> History { get; }
         public DateTime GeneratedAtUtc { get; }
-        public bool HasBlockingIssues
-        {
-            get
-            {
-                for (var i = 0; i < Issues.Count; i++)
-                {
-                    if (Issues[i].IsBlocking)
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-        }
+        public bool HasBlockingIssues { get { for (int i = 0; i < Issues.Count; i++) if (Issues[i].IsBlocking) return true; return false; } }
     }
 }

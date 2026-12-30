@@ -1,19 +1,12 @@
 namespace ZeroEngine.World.Authoring
 {
+    public enum AreaAuthoringIssueSeverity { Warning, Error }
+
     public readonly struct AreaAuthoringIssue
     {
-        public AreaAuthoringIssue(
-            AreaAuthoringIssueSeverity severity,
-            string code,
-            string message,
-            string assetPath = null,
-            string contextId = null)
+        public AreaAuthoringIssue(AreaAuthoringIssueSeverity severity, string code, string message, string assetPath = null, string contextId = null)
         {
-            Severity = severity;
-            Code = code;
-            Message = message;
-            AssetPath = assetPath;
-            ContextId = contextId;
+            Severity = severity; Code = code; Message = message; AssetPath = assetPath; ContextId = contextId;
         }
 
         public AreaAuthoringIssueSeverity Severity { get; }
@@ -26,16 +19,8 @@ namespace ZeroEngine.World.Authoring
         public override string ToString()
         {
             var text = $"{Code}: {Message}";
-            if (!string.IsNullOrWhiteSpace(AssetPath))
-            {
-                text += $" [{AssetPath}]";
-            }
-
-            if (!string.IsNullOrWhiteSpace(ContextId))
-            {
-                text += $" ({ContextId})";
-            }
-
+            if (!string.IsNullOrWhiteSpace(AssetPath)) text += $" [{AssetPath}]";
+            if (!string.IsNullOrWhiteSpace(ContextId)) text += $" ({ContextId})";
             return text;
         }
     }

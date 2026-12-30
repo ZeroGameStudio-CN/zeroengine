@@ -10,464 +10,150 @@ namespace ZeroEngine.World.Editor.WorldGraph
 {
     public static class WorldSceneContractValidator
     {
-        private static readonly WorldCellLayer[] SceneLayerRoots =
+        private static readonly WorldCellLayer[] Layers =
         {
-            WorldCellLayer.Geometry,
-            WorldCellLayer.Collision,
-            WorldCellLayer.Navigation,
-            WorldCellLayer.GameplayMarkers,
-            WorldCellLayer.LightingAndVolumes,
-            WorldCellLayer.Audio
+            WorldCellLayer.Geometry, WorldCellLayer.Collision, WorldCellLayer.Navigation,
+            WorldCellLayer.GameplayMarkers, WorldCellLayer.LightingAndVolumes, WorldCellLayer.Audio
         };
 
         public static IReadOnlyList<AreaAuthoringIssue> Validate(WorldGraphGraduationProfile profile)
         {
-            if (profile?.Graph == null || profile.GetCellScenePath == null)
-            {
-                return Array.Empty<AreaAuthoringIssue>();
-            }
-
+            if (profile?.Graph == null || profile.GetCellScenePath == null) return Array.Empty<AreaAuthoringIssue>();
             var issues = new List<AreaAuthoringIssue>();
-            foreach (var cell in WorldGraphGraduationRunner.EnumerateCells(profile.Graph))
-            {
-                ValidateCellScene(profile, cell, issues);
-            }
-
+            foreach (var cell in profile.Graph.EnumerateCells()) ValidateCell(profile, cell, issues);
             return issues;
         }
 
-        private static void ValidateCellScene(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition cell,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateCell(WorldGraphGraduationProfile p, WorldCellDefinition cell, ICollection<AreaAuthoringIssue> issues)
         {
-            var scenePath = profile.GetCellScenePath(cell);
-            if (string.IsNullOrWhiteSpace(scenePath) || !File.Exists(scenePath))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_SCENE_MISSING",
-                    $"World cell scene is missing for {cell.CellId}: {scenePath}.",
-                    scenePath,
-                    cell.CellId));
-                return;
-            }
+            var path = p.GetCellScenePath(cell);
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            { issues.Add(WorldGraphGraduationRunner.Error("WORLD_SCENE_MISSING", $"World cell scene is missing for {cell.CellId}: {path}.", path, cell.CellId)); return; }
+            if (string.IsNullOrWhiteSpace(AssetDatabase.AssetPathToGUID(path)))
+                issues.Add(WorldGraphGraduationRunner.Error("WORLD_SCENE_GUID_MISSING", $"World cell scene is not imported: {path}.", path, cell.CellId));
 
-            if (string.IsNullOrWhiteSpace(AssetDatabase.AssetPathToGUID(scenePath)))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_SCENE_GUID_MISSING",
-                    $"World cell scene is not imported: {scenePath}.",
-                    scenePath,
-                    cell.CellId));
-            }
-
-            var sceneText = File.ReadAllText(scenePath).Replace("\r\n", "\n");
-            ValidateNamedObject(
-                sceneText,
-                profile.GetWorldCellRootName?.Invoke(cell.CellId),
-                "WORLD_SCENE_ROOT_MISSING",
-                "World cell root is missing.",
-                scenePath,
-                cell.CellId,
-                issues);
-            ValidateLayerRoots(profile, cell, sceneText, scenePath, issues);
-            ValidateAnchors(cell, sceneText, scenePath, issues);
-            ValidateTravelPortals(profile, cell, sceneText, scenePath, issues);
-            ValidateSeamlessInteriorGates(profile, cell, sceneText, scenePath, issues);
-            ValidateStreamingBoundaries(profile, cell, sceneText, scenePath, issues);
-            ValidateGeometryBinding(profile, sceneText, scenePath, cell.CellId, issues);
+            var text = File.ReadAllText(path).Replace("\r\n", "\n");
+            NeedObj(text, p.GetWorldCellRootName?.Invoke(cell.CellId), "WORLD_SCENE_ROOT_MISSING", "World cell root is missing.", path, cell.CellId, issues);
+            ValidateLayers(p, cell, text, path, issues);
+            ValidateAnchorsAndLinks(p, cell, text, path, issues);
+            ValidateGeometry(p, cell.CellId, text, path, issues);
         }
 
-        private static void ValidateLayerRoots(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition cell,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateLayers(WorldGraphGraduationProfile p, WorldCellDefinition cell, string text, string path, ICollection<AreaAuthoringIssue> issues)
         {
-            foreach (var layer in SceneLayerRoots)
+            foreach (var layer in Layers)
             {
-                if ((cell.Layers & layer) == WorldCellLayer.None)
-                {
-                    continue;
-                }
-
-                ValidateNamedObject(
-                    sceneText,
-                    profile.GetLayerRootName?.Invoke(layer),
-                    "WORLD_SCENE_LAYER_ROOT_MISSING",
-                    $"World cell layer root is missing for {layer}.",
-                    scenePath,
-                    cell.CellId,
-                    issues);
-                ValidateNamedObject(
-                    sceneText,
-                    profile.GetLayerReadinessMarkerName?.Invoke(layer),
-                    "WORLD_SCENE_LAYER_READINESS_MARKER_MISSING",
-                    $"World cell layer readiness marker is missing for {layer}.",
-                    scenePath,
-                    cell.CellId,
-                    issues);
+                if ((cell.Layers & layer) == WorldCellLayer.None) continue;
+                NeedObj(text, p.GetLayerRootName?.Invoke(layer), "WORLD_SCENE_LAYER_ROOT_MISSING", $"World cell layer root is missing for {layer}.", path, cell.CellId, issues);
+                NeedObj(text, p.GetLayerReadinessMarkerName?.Invoke(layer), "WORLD_SCENE_LAYER_READINESS_MARKER_MISSING", $"World cell layer readiness marker is missing for {layer}.", path, cell.CellId, issues);
             }
         }
 
-        private static void ValidateAnchors(
-            WorldCellDefinition cell,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateAnchorsAndLinks(WorldGraphGraduationProfile p, WorldCellDefinition cell, string text, string path, ICollection<AreaAuthoringIssue> issues)
         {
-            foreach (var anchor in cell.Anchors.Where(anchor => anchor != null))
+            var anchors = new HashSet<string>(cell.Anchors.Where(a => a != null).Select(a => a.AnchorId));
+            foreach (var a in cell.Anchors.Where(a => a != null))
+                NeedObj(text, "Anchor_" + a.AnchorId, "WORLD_SCENE_ANCHOR_MISSING", $"World cell scene anchor is missing: {a.AnchorId}.", path, a.AnchorId, issues);
+            foreach (var link in p.Graph.TravelLinks.Where(l => l != null))
+                ValidateLinkObjects(p, cell, anchors, link, text, path, issues);
+        }
+
+        private static void ValidateLinkObjects(WorldGraphGraduationProfile p, WorldCellDefinition cell, HashSet<string> anchors,
+            WorldTravelLinkDefinition link, string text, string path, ICollection<AreaAuthoringIssue> issues)
+        {
+            bool hasGate = p.GetSeamlessInteriorGateName != null;
+            if (p.GetTravelPortalName != null && (link.TravelMode == WorldTravelMode.PortalTransition || (link.TravelMode == WorldTravelMode.SeamlessInterior && !hasGate)))
             {
-                ValidateNamedObject(
-                    sceneText,
-                    "Anchor_" + anchor.AnchorId,
-                    "WORLD_SCENE_ANCHOR_MISSING",
-                    $"World cell scene anchor is missing: {anchor.AnchorId}.",
-                    scenePath,
-                    anchor.AnchorId,
-                    issues);
+                if (anchors.Contains(link.FromAnchorId)) NeedObj(text, p.GetTravelPortalName(link.LinkId, link.FromAnchorId), "WORLD_SCENE_TRAVEL_PORTAL_MISSING", $"World cell scene travel portal is missing for link {link.LinkId}.", path, link.LinkId, issues);
+                if (link.Bidirectional && anchors.Contains(link.ToAnchorId)) NeedObj(text, p.GetTravelPortalName(link.LinkId, link.ToAnchorId), "WORLD_SCENE_TRAVEL_PORTAL_MISSING", $"World cell scene travel portal is missing for bidirectional link {link.LinkId}.", path, link.LinkId, issues);
+            }
+            if (hasGate && link.TravelMode == WorldTravelMode.SeamlessInterior)
+            {
+                CheckGate(p, cell, anchors, link, link.FromAnchorId, link.ToAnchorId, text, path, issues);
+                if (link.Bidirectional) CheckGate(p, cell, anchors, link, link.ToAnchorId, link.FromAnchorId, text, path, issues);
+            }
+            if (p.GetStreamingBoundaryName != null && link.TravelMode == WorldTravelMode.SeamlessWalk)
+            {
+                CheckBoundary(p, cell, anchors, link.FromAnchorId, link.ToAnchorId, text, path, issues);
+                if (link.Bidirectional) CheckBoundary(p, cell, anchors, link.ToAnchorId, link.FromAnchorId, text, path, issues);
             }
         }
 
-        private static void ValidateTravelPortals(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition cell,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void CheckGate(WorldGraphGraduationProfile p, WorldCellDefinition cell, HashSet<string> anchors,
+            WorldTravelLinkDefinition link, string srcA, string dstA, string text, string path, ICollection<AreaAuthoringIssue> issues)
         {
-            if (profile.GetTravelPortalName == null)
-            {
-                return;
-            }
-
-            var anchors = new HashSet<string>(cell.Anchors.Where(anchor => anchor != null).Select(anchor => anchor.AnchorId));
-            var hasSeamlessInteriorGateContract = profile.GetSeamlessInteriorGateName != null;
-            foreach (var link in profile.Graph.TravelLinks.Where(
-                         link => link != null
-                                 && ShouldCreateSceneTravelPortal(
-                                     link.TravelMode,
-                                     hasSeamlessInteriorGateContract)))
-            {
-                if (anchors.Contains(link.FromAnchorId))
-                {
-                    ValidateNamedObject(
-                        sceneText,
-                        profile.GetTravelPortalName(link.LinkId, link.FromAnchorId),
-                        "WORLD_SCENE_TRAVEL_PORTAL_MISSING",
-                        $"World cell scene travel portal is missing for link {link.LinkId}.",
-                        scenePath,
-                        link.LinkId,
-                        issues);
-                }
-
-                if (link.Bidirectional && anchors.Contains(link.ToAnchorId))
-                {
-                    ValidateNamedObject(
-                        sceneText,
-                        profile.GetTravelPortalName(link.LinkId, link.ToAnchorId),
-                        "WORLD_SCENE_TRAVEL_PORTAL_MISSING",
-                        $"World cell scene travel portal is missing for bidirectional link {link.LinkId}.",
-                        scenePath,
-                        link.LinkId,
-                        issues);
-                }
-            }
+            if (!anchors.Contains(srcA)) return;
+            var target = p.Graph.FindCellContainingAnchor(dstA);
+            var bnd = target == null ? null : cell.StreamingBoundaries.FirstOrDefault(b => b != null && b.TargetCellIds.Contains(target.CellId));
+            if (bnd == null) { issues.Add(WorldGraphGraduationRunner.Error("WORLD_SCENE_SEAMLESS_INTERIOR_BOUNDARY_MISSING", $"World cell scene cannot resolve a seamless interior boundary for link {link.LinkId}.", path, link.LinkId)); return; }
+            NeedObj(text, p.GetSeamlessInteriorGateName(bnd.BoundaryId, srcA), "WORLD_SCENE_SEAMLESS_INTERIOR_GATE_MISSING", $"World cell scene seamless interior gate is missing for link {link.LinkId}.", path, link.LinkId, issues);
         }
 
-        private static void ValidateSeamlessInteriorGates(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition cell,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void CheckBoundary(WorldGraphGraduationProfile p, WorldCellDefinition cell, HashSet<string> anchors,
+            string srcA, string dstA, string text, string path, ICollection<AreaAuthoringIssue> issues)
         {
-            if (profile.GetSeamlessInteriorGateName == null)
-            {
-                return;
-            }
-
-            var anchors = new HashSet<string>(
-                cell.Anchors.Where(anchor => anchor != null).Select(anchor => anchor.AnchorId));
-            foreach (var link in profile.Graph.TravelLinks.Where(
-                         link => link != null
-                                 && link.TravelMode == WorldTravelMode.SeamlessInterior))
-            {
-                ValidateSeamlessInteriorGateDirection(
-                    profile,
-                    cell,
-                    anchors,
-                    link,
-                    link.FromAnchorId,
-                    link.ToAnchorId,
-                    sceneText,
-                    scenePath,
-                    issues);
-                if (link.Bidirectional)
-                {
-                    ValidateSeamlessInteriorGateDirection(
-                        profile,
-                        cell,
-                        anchors,
-                        link,
-                        link.ToAnchorId,
-                        link.FromAnchorId,
-                        sceneText,
-                        scenePath,
-                        issues);
-                }
-            }
+            if (!anchors.Contains(srcA)) return;
+            var target = p.Graph.FindCellContainingAnchor(dstA);
+            var bnd = target == null ? null : cell.StreamingBoundaries.FirstOrDefault(b => b != null && b.TargetCellIds.Contains(target.CellId));
+            if (bnd != null) NeedObj(text, p.GetStreamingBoundaryName(bnd.BoundaryId, srcA), "WORLD_SCENE_STREAMING_BOUNDARY_MISSING", $"World cell scene streaming boundary is missing for {bnd.BoundaryId}.", path, bnd.BoundaryId, issues);
         }
 
-        private static void ValidateSeamlessInteriorGateDirection(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition sourceCell,
-            ISet<string> sourceAnchors,
-            WorldTravelLinkDefinition link,
-            string sourceAnchorId,
-            string targetAnchorId,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateGeometry(WorldGraphGraduationProfile p, string cellId, string text, string path, ICollection<AreaAuthoringIssue> issues)
         {
-            if (!sourceAnchors.Contains(sourceAnchorId))
-            {
-                return;
-            }
-
-            if (!WorldGraphGraduationRunner.TryFindCellContainingAnchor(
-                    profile.Graph,
-                    targetAnchorId,
-                    out var targetCell)
-                || !TryFindStreamingBoundaryId(
-                    sourceCell,
-                    targetCell.CellId,
-                    out var boundaryId))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_SCENE_SEAMLESS_INTERIOR_BOUNDARY_MISSING",
-                    $"World cell scene cannot resolve a seamless interior boundary for link {link.LinkId}.",
-                    scenePath,
-                    link.LinkId));
-                return;
-            }
-
-            ValidateNamedObject(
-                sceneText,
-                profile.GetSeamlessInteriorGateName(boundaryId, sourceAnchorId),
-                "WORLD_SCENE_SEAMLESS_INTERIOR_GATE_MISSING",
-                $"World cell scene seamless interior gate is missing for link {link.LinkId}.",
-                scenePath,
-                link.LinkId,
-                issues);
+            if (string.IsNullOrWhiteSpace(p.GeometryContentObjectName)) return;
+            if (TryFindNamedGoFileId(text, p.GeometryContentObjectName, out var goId)
+                && HasComponent(text, "MeshFilter:", goId, false) && HasComponent(text, "MeshRenderer:", goId, true)) return;
+            issues.Add(WorldGraphGraduationRunner.Error("WORLD_SCENE_GEOMETRY_CONTENT_INVALID",
+                $"World cell scene must include {p.GeometryContentObjectName} with MeshFilter and enabled MeshRenderer.", path, cellId));
         }
 
-        private static void ValidateStreamingBoundaries(
-            WorldGraphGraduationProfile profile,
-            WorldCellDefinition cell,
-            string sceneText,
-            string scenePath,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void NeedObj(string text, string name, string code, string msg, string path, string ctx, ICollection<AreaAuthoringIssue> issues)
         {
-            if (profile.GetStreamingBoundaryName == null)
-            {
-                return;
-            }
-
-            var anchors = new HashSet<string>(cell.Anchors.Where(anchor => anchor != null).Select(anchor => anchor.AnchorId));
-            foreach (var link in profile.Graph.TravelLinks.Where(link => link != null && link.TravelMode == WorldTravelMode.SeamlessWalk))
-            {
-                if (anchors.Contains(link.FromAnchorId)
-                    && WorldGraphGraduationRunner.TryFindCellContainingAnchor(profile.Graph, link.ToAnchorId, out var targetCell)
-                    && TryFindStreamingBoundaryId(cell, targetCell.CellId, out var boundaryId))
-                {
-                    ValidateNamedObject(
-                        sceneText,
-                        profile.GetStreamingBoundaryName(boundaryId, link.FromAnchorId),
-                        "WORLD_SCENE_STREAMING_BOUNDARY_MISSING",
-                        $"World cell scene streaming boundary is missing for {boundaryId}.",
-                        scenePath,
-                        boundaryId,
-                        issues);
-                }
-
-                if (link.Bidirectional
-                    && anchors.Contains(link.ToAnchorId)
-                    && WorldGraphGraduationRunner.TryFindCellContainingAnchor(profile.Graph, link.FromAnchorId, out var reverseTargetCell)
-                    && TryFindStreamingBoundaryId(cell, reverseTargetCell.CellId, out var reverseBoundaryId))
-                {
-                    ValidateNamedObject(
-                        sceneText,
-                        profile.GetStreamingBoundaryName(reverseBoundaryId, link.ToAnchorId),
-                        "WORLD_SCENE_STREAMING_BOUNDARY_MISSING",
-                        $"World cell scene streaming boundary is missing for {reverseBoundaryId}.",
-                        scenePath,
-                        reverseBoundaryId,
-                        issues);
-                }
-            }
+            if (!string.IsNullOrWhiteSpace(name) && !GetNameMarkers(name).Any(text.Contains))
+                issues.Add(WorldGraphGraduationRunner.Error(code, $"{msg} Expected object name: {name}.", path, ctx));
         }
 
-        private static void ValidateGeometryBinding(
-            WorldGraphGraduationProfile profile,
-            string sceneText,
-            string scenePath,
-            string cellId,
-            ICollection<AreaAuthoringIssue> issues)
+        private static IEnumerable<string> GetNameMarkers(string name)
         {
-            if (string.IsNullOrWhiteSpace(profile.GeometryContentObjectName))
-            {
-                return;
-            }
-
-            if (TryFindNamedGameObjectFileId(sceneText, profile.GeometryContentObjectName, out var gameObjectFileId)
-                && ComponentReferencesGameObject(sceneText, "MeshFilter:", gameObjectFileId)
-                && ComponentReferencesGameObject(sceneText, "MeshRenderer:", gameObjectFileId, requireEnabled: true))
-            {
-                return;
-            }
-
-            issues.Add(WorldGraphGraduationRunner.Error(
-                "WORLD_SCENE_GEOMETRY_CONTENT_INVALID",
-                $"World cell scene must include {profile.GeometryContentObjectName} with MeshFilter and enabled MeshRenderer.",
-                scenePath,
-                cellId));
+            yield return "m_Name: " + name + "\n";
+            yield return "m_Name: '" + name.Replace("'", "''") + "'\n";
+            yield return "m_Name: \"" + name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"\n";
         }
 
-        private static void ValidateNamedObject(
-            string sceneText,
-            string objectName,
-            string code,
-            string message,
-            string scenePath,
-            string contextId,
-            ICollection<AreaAuthoringIssue> issues)
-        {
-            if (string.IsNullOrWhiteSpace(objectName) || SceneContainsNamedObject(sceneText, objectName))
-            {
-                return;
-            }
-
-            issues.Add(WorldGraphGraduationRunner.Error(code, $"{message} Expected object name: {objectName}.", scenePath, contextId));
-        }
-
-        private static bool SceneContainsNamedObject(string sceneText, string objectName)
-        {
-            return !string.IsNullOrWhiteSpace(sceneText)
-                   && !string.IsNullOrWhiteSpace(objectName)
-                   && GetNameMarkers(objectName).Any(sceneText.Contains);
-        }
-
-        private static bool ShouldCreateSceneTravelPortal(
-            WorldTravelMode travelMode,
-            bool hasSeamlessInteriorGateContract)
-        {
-            return travelMode == WorldTravelMode.PortalTransition
-                   || (travelMode == WorldTravelMode.SeamlessInterior
-                       && !hasSeamlessInteriorGateContract);
-        }
-
-        private static bool TryFindStreamingBoundaryId(
-            WorldCellDefinition sourceCell,
-            string targetCellId,
-            out string boundaryId)
-        {
-            boundaryId = null;
-            foreach (var boundary in sourceCell.StreamingBoundaries.Where(boundary => boundary != null))
-            {
-                if (boundary.TargetCellIds.Contains(targetCellId))
-                {
-                    boundaryId = boundary.BoundaryId;
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool TryFindNamedGameObjectFileId(
-            string sceneText,
-            string objectName,
-            out string fileId)
+        private static bool TryFindNamedGoFileId(string text, string name, out string fileId)
         {
             fileId = string.Empty;
-            foreach (var nameMarker in GetNameMarkers(objectName))
+            foreach (var marker in GetNameMarkers(name))
             {
-                var nameIndex = sceneText.IndexOf(nameMarker, StringComparison.Ordinal);
-                while (nameIndex >= 0)
+                for (int idx = text.IndexOf(marker, StringComparison.Ordinal); idx >= 0; idx = text.IndexOf(marker, idx + marker.Length, StringComparison.Ordinal))
                 {
-                    var blockStart = FindYamlBlockStart(sceneText, nameIndex);
-                    var blockEnd = FindYamlBlockEnd(sceneText, nameIndex + nameMarker.Length);
-                    var block = sceneText.Substring(blockStart, blockEnd - blockStart);
-                    if (block.Contains("GameObject:") && TryReadYamlFileId(block, out fileId))
-                    {
-                        return true;
-                    }
-
-                    nameIndex = sceneText.IndexOf(nameMarker, nameIndex + nameMarker.Length, StringComparison.Ordinal);
+                    var block = SliceYamlBlock(text, idx, marker.Length);
+                    if (!block.Contains("GameObject:")) continue;
+                    int nl = block.IndexOf('\n');
+                    var hdr = nl < 0 ? block : block[..nl];
+                    int amp = hdr.LastIndexOf('&');
+                    if (amp >= 0 && amp < hdr.Length - 1 && !string.IsNullOrWhiteSpace(fileId = hdr[(amp + 1)..].Trim())) return true;
                 }
             }
-
             return false;
         }
 
-        private static IEnumerable<string> GetNameMarkers(string objectName)
+        private static bool HasComponent(string text, string header, string goFileId, bool requireEnabled)
         {
-            yield return "m_Name: " + objectName + "\n";
-            yield return "m_Name: '" + objectName.Replace("'", "''") + "'\n";
-            yield return "m_Name: \"" + objectName.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"\n";
-        }
-
-        private static bool ComponentReferencesGameObject(
-            string sceneText,
-            string componentHeader,
-            string gameObjectFileId,
-            bool requireEnabled = false)
-        {
-            var componentIndex = sceneText.IndexOf(componentHeader, StringComparison.Ordinal);
-            while (componentIndex >= 0)
+            for (int idx = text.IndexOf(header, StringComparison.Ordinal); idx >= 0; idx = text.IndexOf(header, idx + header.Length, StringComparison.Ordinal))
             {
-                var blockStart = FindYamlBlockStart(sceneText, componentIndex);
-                var blockEnd = FindYamlBlockEnd(sceneText, componentIndex + componentHeader.Length);
-                var componentBlock = sceneText.Substring(blockStart, blockEnd - blockStart);
-                if (componentBlock.Contains("m_GameObject: {fileID: " + gameObjectFileId)
-                    && (!requireEnabled || componentBlock.Contains("m_Enabled: 1")))
-                {
-                    return true;
-                }
-
-                componentIndex = sceneText.IndexOf(componentHeader, componentIndex + componentHeader.Length, StringComparison.Ordinal);
+                var block = SliceYamlBlock(text, idx, header.Length);
+                if (block.Contains("m_GameObject: {fileID: " + goFileId) && (!requireEnabled || block.Contains("m_Enabled: 1"))) return true;
             }
-
             return false;
         }
 
-        private static bool TryReadYamlFileId(string block, out string fileId)
+        private static string SliceYamlBlock(string text, int idx, int len)
         {
-            fileId = string.Empty;
-            var firstLineEnd = block.IndexOf('\n');
-            var headerLine = firstLineEnd < 0 ? block : block.Substring(0, firstLineEnd);
-            var fileIdIndex = headerLine.LastIndexOf("&", StringComparison.Ordinal);
-            if (fileIdIndex < 0 || fileIdIndex == headerLine.Length - 1)
-            {
-                return false;
-            }
-
-            fileId = headerLine.Substring(fileIdIndex + 1).Trim();
-            return !string.IsNullOrWhiteSpace(fileId);
-        }
-
-        private static int FindYamlBlockStart(string sceneText, int markerIndex)
-        {
-            var blockStart = sceneText.LastIndexOf("\n--- !u!", markerIndex, StringComparison.Ordinal);
-            return blockStart < 0 ? 0 : blockStart + 1;
-        }
-
-        private static int FindYamlBlockEnd(string sceneText, int searchStart)
-        {
-            var blockEnd = sceneText.IndexOf("\n--- !u!", searchStart, StringComparison.Ordinal);
-            return blockEnd < 0 ? sceneText.Length : blockEnd;
+            int start = text.LastIndexOf("\n--- !u!", idx, StringComparison.Ordinal);
+            start = start < 0 ? 0 : start + 1;
+            int end = text.IndexOf("\n--- !u!", idx + len, StringComparison.Ordinal);
+            return text[start..(end < 0 ? text.Length : end)];
         }
     }
 }

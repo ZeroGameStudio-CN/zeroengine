@@ -4,10 +4,21 @@ World and environment systems.
 
 ## Modules
 
-- **Environment** - Weather and day/night cycle system
-- **Calendar** - In-game calendar and time system
-- **Minimap** - Minimap rendering and markers
-- **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
+- **WorldGraph** - Unified multi-map `WorldGraphSO`, cell streaming, seamless cross-graph handoff, cross-graph fast travel routing, and multi-map graduation/workbench tools
+- **Map** - World map discovery, markers, minimap camera/chart presentation, circular input, and pin layout
+- **Environment** - Weather state, time-of-day clock, and surface wetness/snow evolution
+- **Calendar** - Lightweight `Season`, `GameDate`, and `GameTime` value types
+- **Navigation** - Ground passage envelope and bounded travel search
+- **Presentation** - Engine-agnostic camera, environment, interior occupancy, and visibility arbitration contracts
+
+## 3.0.0 · Multi-map unification & 50% slimming
+
+- **Removed legacy modules**: retired legacy `Runtime/Minimap` (replaced by `Runtime/Map`), `CalendarManager` and calendar event runtime, `LightingManager`, `DefaultWeatherPresentationAdapter`, `IWeatherFollowTargetAdapter`, `DayNightPresetSO`, `WorldCellPresentationStabilityResult` / `IWorldCellPresentationStabilityService`, and legacy `AreaAuthoring*` validators (retaining minimal `AreaAuthoringIssue` + YAML component scanner for `WorldGraph` validators).
+- **Consolidated contracts & services**: unified anchor/travel helpers on `WorldGraphSO`, merged fragmented DTO/request/lease files, and slimmed `Runtime/WorldGraph`, `Runtime/Presentation`, `Runtime/Map`, `Runtime/Environment`, and `Editor/WorldGraph` by ~50%.
+- **Multi-map runtime & editor upgrades**:
+  - `WorldGraphConnectionNetworkSO`: added `GetConnectionsFrom`, `TryFindByTargetGraph`, `GetReferencedGraphIds`, and `TryResolveFastTravel` (`WorldGraphFastTravelRoute`) supporting both same-graph and cross-graph fast travel routing.
+  - `WorldGraphGraduationRunner.ValidateAll`: batch-validates multi-map graduation profiles with cross-map uniqueness checks (`worldGraphId`, `cellId`, `sceneAddress`) and full connection-network validation.
+  - `WorldGraphWorkbenchSession` / `WorldGraphWorkbenchWindow`: upgraded to manage multiple `WorldGraphGraduationProfile` entries with map switching, `RunAllMapsValidation`, and cross-graph connection inspection while preserving single-profile overloads.
 
 ## Minimap marker layout (2.8)
 

@@ -8,135 +8,53 @@ namespace ZeroEngine.World.Editor.WorldGraph
 {
     public static class WorldNavigationBakeAuthoringUtility
     {
-        private const string DefaultAssetNamePrefix = "NavMesh_";
+        private const string DefaultPrefix = "NavMesh_";
 
-        public static NavMeshData EnsurePlanarNavigationDataAsset(
-            WorldCellDefinition cell,
-            string assetFolder,
-            Bounds cellLocalBounds,
-            bool forceRebuild = false,
-            string assetNamePrefix = DefaultAssetNamePrefix)
+        public static NavMeshData EnsurePlanarNavigationDataAsset(WorldCellDefinition cell, string assetFolder, Bounds cellLocalBounds, bool forceRebuild = false, string assetNamePrefix = DefaultPrefix)
         {
-            if (cell == null || string.IsNullOrWhiteSpace(cell.CellId) || string.IsNullOrWhiteSpace(assetFolder))
-            {
-                return null;
-            }
-
+            if (cell == null || string.IsNullOrWhiteSpace(cell.CellId) || string.IsNullOrWhiteSpace(assetFolder)) return null;
             WorldAuthoringAssetUtility.EnsureFolder(assetFolder);
+            var path = GetNavigationDataAssetPath(assetFolder, cell.CellId, assetNamePrefix);
+            var existing = AssetDatabase.LoadAssetAtPath<NavMeshData>(path);
+            if (existing != null && !forceRebuild) return existing;
 
-            var assetPath = GetNavigationDataAssetPath(assetFolder, cell.CellId, assetNamePrefix);
-            var navMeshData = AssetDatabase.LoadAssetAtPath<NavMeshData>(assetPath);
-            if (navMeshData != null && !forceRebuild)
-            {
-                return navMeshData;
-            }
-
-            var rebuiltNavMeshData = BuildPlanarNavigationData(cellLocalBounds);
-            if (rebuiltNavMeshData == null)
-            {
-                Debug.LogWarning($"[WorldNavigationBakeAuthoringUtility] Failed to bake navigation data for {cell.CellId}.");
-                return forceRebuild ? null : navMeshData;
-            }
-
-            rebuiltNavMeshData.name = $"{assetNamePrefix}{WorldAuthoringAssetUtility.SanitizeId(cell.CellId)}";
-            if (navMeshData != null)
-            {
-                EditorUtility.CopySerialized(rebuiltNavMeshData, navMeshData);
-                navMeshData.name = rebuiltNavMeshData.name;
-                EditorUtility.SetDirty(navMeshData);
-                Object.DestroyImmediate(rebuiltNavMeshData);
-                return navMeshData;
-            }
-
-            AssetDatabase.CreateAsset(rebuiltNavMeshData, assetPath);
-            return rebuiltNavMeshData;
+            var fresh = BuildPlanarNavigationData(cellLocalBounds);
+            if (fresh == null) { Debug.LogWarning($"[WorldNavigationBakeAuthoringUtility] Failed to bake navigation data for {cell.CellId}."); return forceRebuild ? null : existing; }
+            fresh.name = $"{assetNamePrefix}{WorldAuthoringAssetUtility.SanitizeId(cell.CellId)}";
+            if (existing != null) { EditorUtility.CopySerialized(fresh, existing); existing.name = fresh.name; EditorUtility.SetDirty(existing); Object.DestroyImmediate(fresh); return existing; }
+            AssetDatabase.CreateAsset(fresh, path);
+            return fresh;
         }
 
-        public static Bounds CreateBoundsFromAnchors(
-            WorldCellDefinition cell,
-            float padding = 2f,
-            float minimumSize = 4f)
+        public static Bounds CreateBoundsFromAnchors(WorldCellDefinition cell, float padding = 2f, float minimumSize = 4f)
         {
-            if (cell == null)
+            if (cell == null) return new(Vector3.zero, new(minimumSize, minimumSize, minimumSize));
+            bool has = false; Vector3 min = Vector3.zero, max = Vector3.zero;
+            foreach (var a in cell.Anchors)
             {
-                return new Bounds(Vector3.zero, new Vector3(minimumSize, minimumSize, minimumSize));
+                if (a == null) continue;
+                if (!has) { min = max = a.CellLocalPosition; has = true; }
+                else { min = Vector3.Min(min, a.CellLocalPosition); max = Vector3.Max(max, a.CellLocalPosition); }
             }
-
-            var hasAnchor = false;
-            var min = Vector3.zero;
-            var max = Vector3.zero;
-            foreach (var anchor in cell.Anchors)
-            {
-                if (anchor == null)
-                {
-                    continue;
-                }
-
-                var position = anchor.CellLocalPosition;
-                if (!hasAnchor)
-                {
-                    min = position;
-                    max = position;
-                    hasAnchor = true;
-                    continue;
-                }
-
-                min = Vector3.Min(min, position);
-                max = Vector3.Max(max, position);
-            }
-
-            if (!hasAnchor)
-            {
-                return new Bounds(Vector3.zero, new Vector3(minimumSize, minimumSize, minimumSize));
-            }
-
-            var center = (min + max) * 0.5f;
-            var size = max - min;
-            size = new Vector3(
-                Mathf.Max(size.x + padding * 2f, minimumSize),
-                minimumSize,
-                Mathf.Max(size.z + padding * 2f, minimumSize));
-            return new Bounds(center, size);
+            if (!has) return new(Vector3.zero, new(minimumSize, minimumSize, minimumSize));
+            var sz = max - min;
+            return new((min + max) * 0.5f, new(Mathf.Max(sz.x + padding * 2f, minimumSize), minimumSize, Mathf.Max(sz.z + padding * 2f, minimumSize)));
         }
 
-        public static string GetNavigationDataAssetPath(
-            string assetFolder,
-            string cellId,
-            string assetNamePrefix = DefaultAssetNamePrefix)
-        {
-            return $"{assetFolder}/{assetNamePrefix}{WorldAuthoringAssetUtility.SanitizeId(cellId)}.asset";
-        }
+        public static string GetNavigationDataAssetPath(string assetFolder, string cellId, string assetNamePrefix = DefaultPrefix) =>
+            $"{assetFolder}/{assetNamePrefix}{WorldAuthoringAssetUtility.SanitizeId(cellId)}.asset";
 
         public static NavMeshData BuildPlanarNavigationData(Bounds cellLocalBounds)
         {
-            var buildSettings = NavMesh.GetSettingsByID(0);
-            if (buildSettings.agentTypeID == -1)
+            var settings = NavMesh.GetSettingsByID(0);
+            if (settings.agentTypeID == -1) { settings.agentTypeID = 0; settings.agentRadius = 0.5f; settings.agentHeight = 2f; settings.agentSlope = 45f; settings.agentClimb = 0.4f; }
+            var src = new NavMeshBuildSource
             {
-                buildSettings.agentTypeID = 0;
-                buildSettings.agentRadius = 0.5f;
-                buildSettings.agentHeight = 2f;
-                buildSettings.agentSlope = 45f;
-                buildSettings.agentClimb = 0.4f;
-            }
-
-            var source = new NavMeshBuildSource
-            {
-                shape = NavMeshBuildSourceShape.Box,
-                area = 0,
-                transform = Matrix4x4.TRS(
-                    new Vector3(cellLocalBounds.center.x, cellLocalBounds.center.y - 0.05f, cellLocalBounds.center.z),
-                    Quaternion.identity,
-                    Vector3.one),
-                size = new Vector3(cellLocalBounds.size.x, 0.1f, cellLocalBounds.size.z)
+                shape = NavMeshBuildSourceShape.Box, area = 0,
+                transform = Matrix4x4.TRS(new(cellLocalBounds.center.x, cellLocalBounds.center.y - 0.05f, cellLocalBounds.center.z), Quaternion.identity, Vector3.one),
+                size = new(cellLocalBounds.size.x, 0.1f, cellLocalBounds.size.z)
             };
-
-            var sources = new List<NavMeshBuildSource> { source };
-            return NavMeshBuilder.BuildNavMeshData(
-                buildSettings,
-                sources,
-                cellLocalBounds,
-                Vector3.zero,
-                Quaternion.identity);
+            return NavMeshBuilder.BuildNavMeshData(settings, new List<NavMeshBuildSource> { src }, cellLocalBounds, Vector3.zero, Quaternion.identity);
         }
     }
 }

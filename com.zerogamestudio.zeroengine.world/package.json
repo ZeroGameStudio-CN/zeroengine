@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.world",
-  "version": "2.8.0",
+  "version": "3.0.0",
   "displayName": "ZeroEngine World",
-  "description": "World and environment systems for ZeroEngine. Includes Environment System (weather, day-night cycle), Calendar System (game time, seasons), and Minimap System (markers, fog of war).",
+  "description": "Unified multi-map WorldGraph, streaming, cross-graph fast travel, minimap presentation, environment state, and presentation arbitration for ZeroEngine.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
@@ -12,10 +12,10 @@
   },
   "keywords": [
     "zeroengine",
+    "worldgraph",
     "environment",
-    "weather",
-    "calendar",
-    "minimap"
+    "minimap",
+    "navigation"
   ],
   "author": {
     "name": "ZeroGameStudio"

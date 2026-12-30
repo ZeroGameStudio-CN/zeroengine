@@ -1,6 +1,9 @@
+using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using ZeroEngine.World.WorldGraph;
 
 namespace ZeroEngine.World.Editor.WorldGraph
 {
@@ -9,262 +12,138 @@ namespace ZeroEngine.World.Editor.WorldGraph
         private WorldGraphWorkbenchSession _session;
         private ScrollView _scrollView;
 
-        public static WorldGraphWorkbenchWindow Open(
-            string title,
-            WorldGraphGraduationProfile profile,
-            System.Collections.Generic.IEnumerable<WorldGraphWorkbenchAction> actions = null)
+        public static WorldGraphWorkbenchWindow Open(string title, WorldGraphGraduationProfile profile, IEnumerable<WorldGraphWorkbenchAction> actions = null) =>
+            OpenSession(title, new WorldGraphWorkbenchSession(title, profile, actions));
+
+        public static WorldGraphWorkbenchWindow Open(string title, IReadOnlyList<WorldGraphGraduationProfile> profiles,
+            Func<WorldGraphGraduationProfile, IEnumerable<WorldGraphWorkbenchAction>> actionsProvider = null,
+            WorldGraphConnectionNetworkSO connectionNetwork = null) =>
+            OpenSession(title, new WorldGraphWorkbenchSession(title, profiles, actionsProvider, connectionNetwork));
+
+        private static WorldGraphWorkbenchWindow OpenSession(string title, WorldGraphWorkbenchSession session)
         {
             var window = GetWindow<WorldGraphWorkbenchWindow>();
             window.titleContent = new GUIContent(string.IsNullOrWhiteSpace(title) ? "WorldGraph Workbench" : title);
-            window.Initialize(new WorldGraphWorkbenchSession(title, profile, actions));
+            window._session = session;
+            window.BuildRoot();
+            window.Render();
             window.Show();
             return window;
         }
 
-        private void OnEnable()
-        {
-            BuildRoot();
-            Render();
-        }
-
-        private void Initialize(WorldGraphWorkbenchSession session)
-        {
-            _session = session;
-            BuildRoot();
-            Render();
-        }
+        private void OnEnable() { BuildRoot(); Render(); }
 
         private void BuildRoot()
         {
             rootVisualElement.Clear();
             rootVisualElement.style.flexDirection = FlexDirection.Column;
-            rootVisualElement.style.paddingLeft = 8;
-            rootVisualElement.style.paddingRight = 8;
-            rootVisualElement.style.paddingTop = 8;
-            rootVisualElement.style.paddingBottom = 8;
+            rootVisualElement.style.paddingLeft = rootVisualElement.style.paddingRight = rootVisualElement.style.paddingTop = rootVisualElement.style.paddingBottom = 8;
 
-            var toolbar = new VisualElement();
-            toolbar.style.flexDirection = FlexDirection.Row;
-            toolbar.style.marginBottom = 8;
-            toolbar.Add(CreateToolbarButton("Run Validation", () => Execute(WorldGraphWorkbenchModel.RunValidationActionId)));
-            toolbar.Add(CreateToolbarButton("Run Graduation", () => Execute(WorldGraphWorkbenchModel.RunGraduationActionId)));
+            var toolbar = new VisualElement { style = { flexDirection = FlexDirection.Row, marginBottom = 8 } };
+            toolbar.Add(Btn("Run Validation", () => Execute(WorldGraphWorkbenchModel.RunValidationActionId)));
+            toolbar.Add(Btn("Run Graduation", () => Execute(WorldGraphWorkbenchModel.RunGraduationActionId)));
+            toolbar.Add(Btn("Validate All Maps", () => Execute(WorldGraphWorkbenchModel.RunAllMapsValidationActionId)));
             rootVisualElement.Add(toolbar);
 
-            _scrollView = new ScrollView();
-            _scrollView.style.flexGrow = 1;
+            _scrollView = new ScrollView { style = { flexGrow = 1 } };
             rootVisualElement.Add(_scrollView);
         }
 
-        private Button CreateToolbarButton(string text, System.Action clicked)
-        {
-            var button = new Button(clicked) { text = text };
-            button.style.marginRight = 6;
-            return button;
-        }
+        private static Button Btn(string text, Action onClick) => new(onClick) { text = text, style = { marginRight = 6 } };
 
         private void Render()
         {
-            if (_scrollView == null)
-            {
-                return;
-            }
-
+            if (_scrollView == null) return;
             _scrollView.Clear();
-            if (_session == null)
+            if (_session == null) { _scrollView.Add(new Label("No WorldGraph profile is loaded.")); return; }
+
+            if (_session.Profiles.Count > 1)
             {
-                _scrollView.Add(new Label("No WorldGraph profile is loaded."));
-                return;
-            }
-
-            var snapshot = _session.Refresh();
-            AddGraphSummary(snapshot);
-            AddCells(snapshot);
-            AddLinks(snapshot);
-            AddIssues(snapshot);
-            AddActions(snapshot);
-            AddHistory(snapshot);
-        }
-
-        private void AddGraphSummary(WorldGraphWorkbenchSnapshot snapshot)
-        {
-            var section = CreateSection("Graph");
-            section.Add(new Label("WorldGraph: " + Empty(snapshot.WorldGraphId)));
-            section.Add(new Label("Expected: " + Empty(snapshot.ExpectedWorldGraphId)));
-            section.Add(new Label("Graph Asset: " + Empty(snapshot.GraphAssetPath)));
-            section.Add(new Label("Start: " + Empty(snapshot.StartCellId) + " / " + Empty(snapshot.StartAnchorId)));
-            section.Add(new Label("Cells: " + snapshot.Cells.Count + "  Links: " + snapshot.Links.Count + "  Issues: " + snapshot.Issues.Count));
-            _scrollView.Add(section);
-        }
-
-        private void AddCells(WorldGraphWorkbenchSnapshot snapshot)
-        {
-            var section = CreateSection("Cells");
-            foreach (var cell in snapshot.Cells)
-            {
-                section.Add(new Label(
-                    cell.Status + " | "
-                    + cell.CellId + " | "
-                    + cell.CellKind + " | "
-                    + cell.Layers + " | budget "
-                    + cell.BudgetWeight + " | anchors "
-                    + cell.AnchorCount + " | boundaries "
-                    + cell.StreamingBoundaryCount));
-                section.Add(new Label("  Scene: " + Empty(cell.ScenePath) + "  Nav: " + Empty(cell.NavigationAssetPath)));
-            }
-
-            if (snapshot.Cells.Count == 0)
-            {
-                section.Add(new Label("No cells are available."));
-            }
-
-            _scrollView.Add(section);
-        }
-
-        private void AddLinks(WorldGraphWorkbenchSnapshot snapshot)
-        {
-            var section = CreateSection("Links");
-            foreach (var link in snapshot.Links)
-            {
-                section.Add(new Label(
-                    link.LinkId + " | "
-                    + link.TravelMode + " | "
-                    + link.FromAnchorId + " -> "
-                    + link.ToAnchorId
-                    + (link.Bidirectional ? " | bidirectional" : string.Empty)));
-            }
-
-            if (snapshot.Links.Count == 0)
-            {
-                section.Add(new Label("No travel links are available."));
-            }
-
-            _scrollView.Add(section);
-        }
-
-        private void AddIssues(WorldGraphWorkbenchSnapshot snapshot)
-        {
-            var section = CreateSection("Validation Issues");
-            foreach (var issue in snapshot.Issues)
-            {
-                section.Add(new Label(
-                    issue.Severity + " | "
-                    + issue.Code + " | "
-                    + issue.Message + " | "
-                    + Empty(issue.AssetPath) + " | "
-                    + Empty(issue.ContextId)));
-            }
-
-            if (snapshot.Issues.Count == 0)
-            {
-                section.Add(new Label("No validation issues in the current snapshot."));
-            }
-
-            _scrollView.Add(section);
-        }
-
-        private void AddActions(WorldGraphWorkbenchSnapshot snapshot)
-        {
-            var section = CreateSection("Actions");
-            foreach (var action in snapshot.Actions)
-            {
-                var button = new Button(() => Execute(action.ActionId)) { text = action.Label };
-                button.tooltip = action.Description;
-                section.Add(button);
-                if (!string.IsNullOrWhiteSpace(action.TargetPath))
+                var mapsSection = Section($"Maps ({_session.Profiles.Count})");
+                var bar = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+                for (int i = 0; i < _session.Profiles.Count; i++)
                 {
-                    section.Add(new Label("  " + action.Kind + " | " + action.TargetPath));
+                    int idx = i;
+                    var p = _session.Profiles[i];
+                    string label = (i == _session.SelectedProfileIndex ? "[Active] " : "") + Empty(p.ExpectedWorldGraphId ?? p.Graph?.WorldGraphId);
+                    bar.Add(Btn(label, () => { _session.SelectProfile(idx); Render(); }));
                 }
+                mapsSection.Add(bar);
+                _scrollView.Add(mapsSection);
             }
 
-            _scrollView.Add(section);
+            var s = _session.Refresh();
+            var g = Section("Graph");
+            g.Add(new Label($"WorldGraph: {Empty(s.WorldGraphId)}  |  Expected: {Empty(s.ExpectedWorldGraphId)}"));
+            g.Add(new Label($"Asset: {Empty(s.GraphAssetPath)}  |  Start: {Empty(s.StartCellId)} / {Empty(s.StartAnchorId)}"));
+            g.Add(new Label($"Cells: {s.Cells.Count}  Links: {s.Links.Count}  Issues: {s.Issues.Count}"));
+            _scrollView.Add(g);
+
+            var cells = Section("Cells");
+            if (s.Cells.Count == 0) cells.Add(new Label("No cells are available."));
+            foreach (var c in s.Cells)
+            {
+                cells.Add(new Label($"{c.Status} | {c.CellId} | {c.CellKind} | {c.Layers} | budget {c.BudgetWeight} | anchors {c.AnchorCount} | boundaries {c.StreamingBoundaryCount}"));
+                cells.Add(new Label($"  Scene: {Empty(c.ScenePath)}  Nav: {Empty(c.NavigationAssetPath)}"));
+            }
+            _scrollView.Add(cells);
+
+            var links = Section("Links");
+            if (s.Links.Count == 0) links.Add(new Label("No travel links are available."));
+            foreach (var l in s.Links) links.Add(new Label($"{l.LinkId} | {l.TravelMode} | {l.FromAnchorId} -> {l.ToAnchorId}{(l.Bidirectional ? " | bidirectional" : "")}"));
+            _scrollView.Add(links);
+
+            if (_session.ConnectionNetwork != null)
+            {
+                var conns = Section($"Cross-Graph Connections ({_session.ConnectionNetwork.Connections.Count})");
+                if (_session.ConnectionNetwork.Connections.Count == 0) conns.Add(new Label("No cross-graph connections configured."));
+                foreach (var c in _session.ConnectionNetwork.Connections)
+                    if (c != null) conns.Add(new Label($"{c.ConnectionId} | {c.TravelMode} | {c.SourceWorldGraphId}:{c.SourceCellId} -> {c.TargetWorldGraphId}:{c.TargetCellId}"));
+                _scrollView.Add(conns);
+            }
+
+            var issues = Section("Validation Issues");
+            if (s.Issues.Count == 0) issues.Add(new Label("No validation issues in the current snapshot."));
+            foreach (var i in s.Issues) issues.Add(new Label($"{i.Severity} | {i.Code} | {i.Message} | {Empty(i.AssetPath)} | {Empty(i.ContextId)}"));
+            _scrollView.Add(issues);
+
+            var actions = Section("Actions");
+            foreach (var a in s.Actions)
+            {
+                actions.Add(new Button(() => Execute(a.ActionId)) { text = a.Label, tooltip = a.Description });
+                if (!string.IsNullOrWhiteSpace(a.TargetPath)) actions.Add(new Label($"  {a.Kind} | {a.TargetPath}"));
+            }
+            _scrollView.Add(actions);
+
+            var hist = Section("Run History");
+            if (s.History.Count == 0) hist.Add(new Label("No runs recorded in this session."));
+            foreach (var r in s.History) hist.Add(new Label($"{r.CompletedAtUtc:u} | {r.Mode} | issues {r.IssueCount} | blocking {r.BlockingIssueCount} | {(r.Passed ? "passed" : "blocked")}"));
+            _scrollView.Add(hist);
         }
 
-        private void AddHistory(WorldGraphWorkbenchSnapshot snapshot)
+        private static VisualElement Section(string title)
         {
-            var section = CreateSection("Run History");
-            foreach (var record in snapshot.History)
-            {
-                section.Add(new Label(
-                    record.CompletedAtUtc.ToString("u")
-                    + " | "
-                    + record.Mode
-                    + " | issues "
-                    + record.IssueCount
-                    + " | blocking "
-                    + record.BlockingIssueCount
-                    + " | "
-                    + (record.Passed ? "passed" : "blocked")));
-            }
-
-            if (snapshot.History.Count == 0)
-            {
-                section.Add(new Label("No runs recorded in this session."));
-            }
-
-            _scrollView.Add(section);
-        }
-
-        private VisualElement CreateSection(string title)
-        {
-            var section = new VisualElement();
-            section.style.marginBottom = 10;
-            section.style.paddingBottom = 6;
-            section.style.borderBottomWidth = 1;
-            section.style.borderBottomColor = new Color(0.25f, 0.25f, 0.25f);
-
-            var label = new Label(title);
-            label.style.unityFontStyleAndWeight = FontStyle.Bold;
-            label.style.marginBottom = 4;
-            section.Add(label);
-            return section;
+            var el = new VisualElement { style = { marginBottom = 10, paddingBottom = 6, borderBottomWidth = 1, borderBottomColor = new Color(0.25f, 0.25f, 0.25f) } };
+            el.Add(new Label(title) { style = { unityFontStyleAndWeight = FontStyle.Bold, marginBottom = 4 } });
+            return el;
         }
 
         private void Execute(string actionId)
         {
-            if (_session == null)
-            {
-                return;
-            }
-
-            var descriptor = FindAction(actionId);
-            if (descriptor.RequiresConfirmation
-                && !EditorUtility.DisplayDialog(
-                    "Confirm Workbench Action",
-                    descriptor.Description,
-                    "Run",
-                    "Cancel"))
-            {
-                return;
-            }
-
-            if (!_session.TryExecuteAction(actionId, out var error))
-            {
-                EditorUtility.DisplayDialog("Workbench Action Failed", error, "OK");
-            }
-
+            if (_session == null) return;
+            var d = FindAction(actionId);
+            if (d.RequiresConfirmation && !EditorUtility.DisplayDialog("Confirm Workbench Action", d.Description, "Run", "Cancel")) return;
+            if (!_session.TryExecuteAction(actionId, out var error)) EditorUtility.DisplayDialog("Workbench Action Failed", error, "OK");
             Render();
         }
 
         private WorldGraphWorkbenchActionDescriptor FindAction(string actionId)
         {
-            var snapshot = _session?.CurrentSnapshot;
-            if (snapshot != null)
-            {
-                for (var i = 0; i < snapshot.Actions.Count; i++)
-                {
-                    if (snapshot.Actions[i].ActionId == actionId)
-                    {
-                        return snapshot.Actions[i];
-                    }
-                }
-            }
-
-            return new WorldGraphWorkbenchActionDescriptor(actionId, actionId, string.Empty, WorldGraphWorkbenchActionKind.ProjectCommand, WorldGraphWorkbenchActionRisk.None, string.Empty, false);
+            var s = _session?.CurrentSnapshot;
+            if (s != null) foreach (var a in s.Actions) if (a.ActionId == actionId) return a;
+            return new(actionId, actionId, string.Empty, WorldGraphWorkbenchActionKind.ProjectCommand, WorldGraphWorkbenchActionRisk.None, string.Empty, false);
         }
 
-        private static string Empty(string value)
-        {
-            return string.IsNullOrWhiteSpace(value) ? "<empty>" : value;
-        }
+        private static string Empty(string v) => string.IsNullOrWhiteSpace(v) ? "<empty>" : v;
     }
 }

@@ -18,55 +18,80 @@ namespace ZeroEngine.World.WorldGraph
         public IReadOnlyList<WorldTravelLinkDefinition> TravelLinks => _travelLinks;
         public IReadOnlyList<WorldFastTravelNodeDefinition> FastTravelNodes => _fastTravelNodes;
 
-        public WorldRegionDefinition FindRegion(string regionId)
-        {
-            if (string.IsNullOrWhiteSpace(regionId))
-            {
-                return null;
-            }
+        public IEnumerable<WorldCellDefinition> EnumerateCells() =>
+            _regions.Where(r => r != null).SelectMany(r => r.Cells).Where(c => c != null);
 
-            return _regions.FirstOrDefault(region => region != null && region.RegionId == regionId);
+        public WorldRegionDefinition FindRegion(string regionId) =>
+            string.IsNullOrWhiteSpace(regionId) ? null : _regions.FirstOrDefault(r => r != null && r.RegionId == regionId);
+
+        public WorldCellDefinition FindCell(string cellId) =>
+            string.IsNullOrWhiteSpace(cellId) ? null : EnumerateCells().FirstOrDefault(c => c.CellId == cellId);
+
+        public WorldAnchorDefinition FindAnchor(string anchorId) =>
+            string.IsNullOrWhiteSpace(anchorId) ? null
+                : EnumerateCells().SelectMany(c => c.Anchors).FirstOrDefault(a => a != null && a.AnchorId == anchorId);
+
+        public WorldCellDefinition FindCellContainingAnchor(string anchorId) =>
+            string.IsNullOrWhiteSpace(anchorId) ? null
+                : EnumerateCells().FirstOrDefault(c => c.ContainsAnchor(anchorId));
+
+        public string FindRegionIdForCell(string cellId)
+        {
+            if (string.IsNullOrWhiteSpace(cellId)) return string.Empty;
+            foreach (var r in _regions)
+                if (r != null && r.Cells.Any(c => c != null && c.CellId == cellId)) return r.RegionId;
+            return string.Empty;
         }
 
-        public WorldCellDefinition FindCell(string cellId)
-        {
-            if (string.IsNullOrWhiteSpace(cellId))
-            {
-                return null;
-            }
+        public WorldTravelLinkDefinition FindTravelLink(string linkId) =>
+            string.IsNullOrWhiteSpace(linkId) ? null : _travelLinks.FirstOrDefault(l => l != null && l.LinkId == linkId);
 
-            return _regions
-                .Where(region => region != null)
-                .SelectMany(region => region.Cells)
-                .FirstOrDefault(cell => cell != null && cell.CellId == cellId);
+        public WorldFastTravelNodeDefinition FindFastTravelNode(string nodeId) =>
+            string.IsNullOrWhiteSpace(nodeId) ? null : _fastTravelNodes.FirstOrDefault(n => n != null && n.NodeId == nodeId);
+
+        public bool TryResolveAnchorPosition(string anchorId, out WorldPosition position, out WorldCellDefinition cell)
+        {
+            position = default; cell = null;
+            if (string.IsNullOrWhiteSpace(anchorId)) return false;
+            foreach (var r in _regions)
+            {
+                if (r == null) continue;
+                foreach (var c in r.Cells)
+                {
+                    if (c == null) continue;
+                    var a = c.Anchors.FirstOrDefault(x => x != null && x.AnchorId == anchorId);
+                    if (a == null) continue;
+                    var rot = Quaternion.LookRotation(a.CellLocalForward.sqrMagnitude > 0f ? a.CellLocalForward.normalized : Vector3.forward, Vector3.up);
+                    position = new WorldPosition(_worldGraphId, r.RegionId, c.CellId, a.AnchorId, a.CellLocalPosition, rot, c.WorldOrigin + a.CellLocalPosition, rot);
+                    cell = c;
+                    return true;
+                }
+            }
+            return false;
         }
 
-        public WorldAnchorDefinition FindAnchor(string anchorId)
+        public static bool TryResolveTravelAnchors(WorldTravelLinkDefinition link, string requestedFromAnchorId, out string originAnchorId, out string destinationAnchorId)
         {
-            if (string.IsNullOrWhiteSpace(anchorId))
+            if (link != null && (string.IsNullOrWhiteSpace(requestedFromAnchorId) || requestedFromAnchorId == link.FromAnchorId))
             {
-                return null;
+                originAnchorId = link.FromAnchorId; destinationAnchorId = link.ToAnchorId; return true;
             }
-
-            return _regions
-                .Where(region => region != null)
-                .SelectMany(region => region.Cells)
-                .Where(cell => cell != null)
-                .SelectMany(cell => cell.Anchors)
-                .FirstOrDefault(anchor => anchor != null && anchor.AnchorId == anchorId);
+            if (link != null && link.Bidirectional && requestedFromAnchorId == link.ToAnchorId)
+            {
+                originAnchorId = link.ToAnchorId; destinationAnchorId = link.FromAnchorId; return true;
+            }
+            originAnchorId = destinationAnchorId = null;
+            return false;
         }
 
 #if UNITY_EDITOR
-        public void ConfigureForTests(
-            string worldGraphId,
-            IEnumerable<WorldRegionDefinition> regions,
-            IEnumerable<WorldTravelLinkDefinition> travelLinks,
-            IEnumerable<WorldFastTravelNodeDefinition> fastTravelNodes)
+        public void ConfigureForTests(string worldGraphId, IEnumerable<WorldRegionDefinition> regions,
+            IEnumerable<WorldTravelLinkDefinition> travelLinks, IEnumerable<WorldFastTravelNodeDefinition> fastTravelNodes)
         {
             _worldGraphId = worldGraphId;
-            _regions = regions?.ToList() ?? new List<WorldRegionDefinition>();
-            _travelLinks = travelLinks?.ToList() ?? new List<WorldTravelLinkDefinition>();
-            _fastTravelNodes = fastTravelNodes?.ToList() ?? new List<WorldFastTravelNodeDefinition>();
+            _regions = regions?.ToList() ?? new();
+            _travelLinks = travelLinks?.ToList() ?? new();
+            _fastTravelNodes = fastTravelNodes?.ToList() ?? new();
         }
 #endif
     }
@@ -80,9 +105,7 @@ namespace ZeroEngine.World.WorldGraph
 
         public WorldRegionDefinition(string regionId, string displayName, IEnumerable<WorldCellDefinition> cells)
         {
-            _regionId = regionId;
-            _displayName = displayName;
-            _cells = cells?.ToList() ?? new List<WorldCellDefinition>();
+            _regionId = regionId; _displayName = displayName; _cells = cells?.ToList() ?? new();
         }
 
         public string RegionId => _regionId;
@@ -103,48 +126,17 @@ namespace ZeroEngine.World.WorldGraph
         [SerializeField] private List<WorldAnchorDefinition> _anchors = new();
         [SerializeField] private List<WorldStreamingBoundaryDefinition> _streamingBoundaries = new();
 
-        public WorldCellDefinition(
-            string cellId,
-            string displayName,
-            WorldCellKind cellKind,
-            string sceneAddress,
-            WorldCellLayer layers,
-            int budgetWeight,
-            IEnumerable<WorldAnchorDefinition> anchors,
-            IEnumerable<WorldStreamingBoundaryDefinition> streamingBoundaries)
-            : this(
-                cellId,
-                displayName,
-                cellKind,
-                sceneAddress,
-                Vector3.zero,
-                layers,
-                budgetWeight,
-                anchors,
-                streamingBoundaries)
-        {
-        }
+        public WorldCellDefinition(string cellId, string displayName, WorldCellKind cellKind, string sceneAddress,
+            WorldCellLayer layers, int budgetWeight, IEnumerable<WorldAnchorDefinition> anchors, IEnumerable<WorldStreamingBoundaryDefinition> streamingBoundaries)
+            : this(cellId, displayName, cellKind, sceneAddress, Vector3.zero, layers, budgetWeight, anchors, streamingBoundaries) { }
 
-        public WorldCellDefinition(
-            string cellId,
-            string displayName,
-            WorldCellKind cellKind,
-            string sceneAddress,
-            Vector3 worldOrigin,
-            WorldCellLayer layers,
-            int budgetWeight,
-            IEnumerable<WorldAnchorDefinition> anchors,
-            IEnumerable<WorldStreamingBoundaryDefinition> streamingBoundaries)
+        public WorldCellDefinition(string cellId, string displayName, WorldCellKind cellKind, string sceneAddress, Vector3 worldOrigin,
+            WorldCellLayer layers, int budgetWeight, IEnumerable<WorldAnchorDefinition> anchors, IEnumerable<WorldStreamingBoundaryDefinition> streamingBoundaries)
         {
-            _cellId = cellId;
-            _displayName = displayName;
-            _cellKind = cellKind;
-            _sceneAddress = sceneAddress;
-            _worldOrigin = worldOrigin;
-            _layers = layers;
-            _budgetWeight = budgetWeight;
-            _anchors = anchors?.ToList() ?? new List<WorldAnchorDefinition>();
-            _streamingBoundaries = streamingBoundaries?.ToList() ?? new List<WorldStreamingBoundaryDefinition>();
+            _cellId = cellId; _displayName = displayName; _cellKind = cellKind; _sceneAddress = sceneAddress; _worldOrigin = worldOrigin;
+            _layers = layers; _budgetWeight = budgetWeight;
+            _anchors = anchors?.ToList() ?? new();
+            _streamingBoundaries = streamingBoundaries?.ToList() ?? new();
         }
 
         public string CellId => _cellId;
@@ -156,6 +148,7 @@ namespace ZeroEngine.World.WorldGraph
         public int BudgetWeight => _budgetWeight;
         public IReadOnlyList<WorldAnchorDefinition> Anchors => _anchors;
         public IReadOnlyList<WorldStreamingBoundaryDefinition> StreamingBoundaries => _streamingBoundaries;
+        public bool ContainsAnchor(string anchorId) => !string.IsNullOrWhiteSpace(anchorId) && _anchors.Any(a => a != null && a.AnchorId == anchorId);
     }
 
     [Serializable]
@@ -167,18 +160,10 @@ namespace ZeroEngine.World.WorldGraph
         [SerializeField] private Vector3 _cellLocalPosition;
         [SerializeField] private Vector3 _cellLocalForward;
 
-        public WorldAnchorDefinition(
-            string anchorId,
-            string displayName,
-            WorldAnchorKind anchorKind,
-            Vector3 cellLocalPosition,
-            Vector3 cellLocalForward)
+        public WorldAnchorDefinition(string anchorId, string displayName, WorldAnchorKind anchorKind, Vector3 cellLocalPosition, Vector3 cellLocalForward)
         {
-            _anchorId = anchorId;
-            _displayName = displayName;
-            _anchorKind = anchorKind;
-            _cellLocalPosition = cellLocalPosition;
-            _cellLocalForward = cellLocalForward;
+            _anchorId = anchorId; _displayName = displayName; _anchorKind = anchorKind;
+            _cellLocalPosition = cellLocalPosition; _cellLocalForward = cellLocalForward;
         }
 
         public string AnchorId => _anchorId;
@@ -196,8 +181,7 @@ namespace ZeroEngine.World.WorldGraph
 
         public WorldStreamingBoundaryDefinition(string boundaryId, IEnumerable<string> targetCellIds)
         {
-            _boundaryId = boundaryId;
-            _targetCellIds = targetCellIds?.ToList() ?? new List<string>();
+            _boundaryId = boundaryId; _targetCellIds = targetCellIds?.ToList() ?? new();
         }
 
         public string BoundaryId => _boundaryId;
@@ -213,18 +197,9 @@ namespace ZeroEngine.World.WorldGraph
         [SerializeField] private WorldTravelMode _travelMode;
         [SerializeField] private bool _bidirectional;
 
-        public WorldTravelLinkDefinition(
-            string linkId,
-            string fromAnchorId,
-            string toAnchorId,
-            WorldTravelMode travelMode,
-            bool bidirectional)
+        public WorldTravelLinkDefinition(string linkId, string fromAnchorId, string toAnchorId, WorldTravelMode travelMode, bool bidirectional)
         {
-            _linkId = linkId;
-            _fromAnchorId = fromAnchorId;
-            _toAnchorId = toAnchorId;
-            _travelMode = travelMode;
-            _bidirectional = bidirectional;
+            _linkId = linkId; _fromAnchorId = fromAnchorId; _toAnchorId = toAnchorId; _travelMode = travelMode; _bidirectional = bidirectional;
         }
 
         public string LinkId => _linkId;
@@ -243,9 +218,7 @@ namespace ZeroEngine.World.WorldGraph
 
         public WorldFastTravelNodeDefinition(string nodeId, string anchorId, string unlockFactId)
         {
-            _nodeId = nodeId;
-            _anchorId = anchorId;
-            _unlockFactId = unlockFactId;
+            _nodeId = nodeId; _anchorId = anchorId; _unlockFactId = unlockFactId;
         }
 
         public string NodeId => _nodeId;

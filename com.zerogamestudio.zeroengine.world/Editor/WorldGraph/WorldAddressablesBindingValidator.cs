@@ -11,190 +11,67 @@ namespace ZeroEngine.World.Editor.WorldGraph
     {
         public static IReadOnlyList<AreaAuthoringIssue> Validate(WorldGraphGraduationProfile profile)
         {
-            if (profile == null)
-            {
-                return Array.Empty<AreaAuthoringIssue>();
-            }
-
+            if (profile == null) return Array.Empty<AreaAuthoringIssue>();
             var issues = new List<AreaAuthoringIssue>();
             var groupTexts = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var group in profile.AddressablesGroups)
+            foreach (var g in profile.AddressablesGroups) ValidateGroup(g, groupTexts, issues);
+            foreach (var b in profile.AddressableAssets) ValidateAsset(b, groupTexts, issues);
+            foreach (var b in profile.AddressableAssets.Where(x => !string.IsNullOrWhiteSpace(x.Address)))
             {
-                ValidateGroup(group, groupTexts, issues);
+                int count = groupTexts.Values.Sum(t => CountAddress(t, b.Address));
+                if (count != 1)
+                    issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_ADDRESS_NOT_UNIQUE",
+                        $"Addressables address {b.Address} must be unique across validated groups; found {count} entries.", b.GroupAssetPath, b.Address));
             }
-
-            foreach (var binding in profile.AddressableAssets)
-            {
-                ValidateAssetBinding(binding, groupTexts, issues);
-            }
-
-            ValidateUniqueAddresses(profile.AddressableAssets, groupTexts, issues);
             return issues;
         }
 
-        private static void ValidateGroup(
-            WorldAddressablesGroupContract group,
-            IDictionary<string, string> groupTexts,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateGroup(WorldAddressablesGroupContract g, IDictionary<string, string> texts, ICollection<AreaAuthoringIssue> issues)
         {
-            if (string.IsNullOrWhiteSpace(group.GroupAssetPath) || !File.Exists(group.GroupAssetPath))
+            if (string.IsNullOrWhiteSpace(g.GroupAssetPath) || !File.Exists(g.GroupAssetPath))
+            { issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_GROUP_MISSING", $"Addressables group is missing: {g.GroupName}.", g.GroupAssetPath, g.GroupName)); return; }
+            var text = File.ReadAllText(g.GroupAssetPath);
+            texts[g.GroupAssetPath] = text;
+            foreach (var sp in g.RequiredSchemaAssetPaths)
             {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_GROUP_MISSING",
-                    $"Addressables group is missing: {group.GroupName}.",
-                    group.GroupAssetPath,
-                    group.GroupName));
-                return;
-            }
-
-            var groupText = File.ReadAllText(group.GroupAssetPath);
-            groupTexts[group.GroupAssetPath] = groupText;
-
-            foreach (var schemaPath in group.RequiredSchemaAssetPaths)
-            {
-                if (string.IsNullOrWhiteSpace(schemaPath) || !File.Exists(schemaPath))
-                {
-                    issues.Add(WorldGraphGraduationRunner.Error(
-                        "WORLD_ADDRESSABLES_GROUP_SCHEMA_MISSING",
-                        $"Addressables group {group.GroupName} is missing required schema asset {schemaPath}.",
-                        group.GroupAssetPath,
-                        group.GroupName));
-                    continue;
-                }
-
-                var schemaGuid = ReadMetaGuid(schemaPath + ".meta");
-                if (string.IsNullOrWhiteSpace(schemaGuid) || !groupText.Contains("guid: " + schemaGuid))
-                {
-                    issues.Add(WorldGraphGraduationRunner.Error(
-                        "WORLD_ADDRESSABLES_GROUP_SCHEMA_UNBOUND",
-                        $"Addressables group {group.GroupName} must reference schema asset {schemaPath}.",
-                        group.GroupAssetPath,
-                        schemaPath));
-                }
+                if (string.IsNullOrWhiteSpace(sp) || !File.Exists(sp))
+                { issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_GROUP_SCHEMA_MISSING", $"Addressables group {g.GroupName} is missing required schema asset {sp}.", g.GroupAssetPath, g.GroupName)); continue; }
+                var guid = ReadMetaGuid(sp + ".meta");
+                if (string.IsNullOrWhiteSpace(guid) || !text.Contains("guid: " + guid))
+                    issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_GROUP_SCHEMA_UNBOUND", $"Addressables group {g.GroupName} must reference schema asset {sp}.", g.GroupAssetPath, sp));
             }
         }
 
-        private static void ValidateAssetBinding(
-            WorldAddressableAssetContract binding,
-            IReadOnlyDictionary<string, string> groupTexts,
-            ICollection<AreaAuthoringIssue> issues)
+        private static void ValidateAsset(WorldAddressableAssetContract b, IReadOnlyDictionary<string, string> texts, ICollection<AreaAuthoringIssue> issues)
         {
-            if (string.IsNullOrWhiteSpace(binding.AssetPath) || string.IsNullOrWhiteSpace(AssetDatabase.AssetPathToGUID(binding.AssetPath)))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_ASSET_GUID_MISSING",
-                    $"Addressable asset guid is missing for {binding.Address}: {binding.AssetPath}.",
-                    binding.AssetPath,
-                    binding.Address));
-                return;
-            }
-
-            var assetType = AssetDatabase.GetMainAssetTypeAtPath(binding.AssetPath);
-            if (binding.ExpectedAssetType != null
-                && (assetType == null || !binding.ExpectedAssetType.IsAssignableFrom(assetType)))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_ASSET_TYPE_INVALID",
-                    $"Addressable asset {binding.Address} must reference {binding.ExpectedAssetType.Name}, but found {assetType?.Name ?? "missing"}.",
-                    binding.AssetPath,
-                    binding.Address));
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(binding.GroupAssetPath)
-                || !groupTexts.TryGetValue(binding.GroupAssetPath, out var groupText))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_BINDING_GROUP_UNKNOWN",
-                    $"Addressables binding group is not available for {binding.Address}: {binding.GroupName}.",
-                    binding.GroupAssetPath,
-                    binding.Address));
-                return;
-            }
-
-            var assetGuid = AssetDatabase.AssetPathToGUID(binding.AssetPath);
-            if (!groupText.Contains(assetGuid))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_ENTRY_MISSING",
-                    $"Addressables group {binding.GroupName} must contain asset {binding.AssetPath}.",
-                    binding.GroupAssetPath,
-                    binding.Address));
-            }
-
-            if (!ContainsAddress(groupText, binding.Address))
-            {
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_ENTRY_ADDRESS_MISMATCH",
-                    $"Addressables group {binding.GroupName} must bind {binding.AssetPath} to address {binding.Address}.",
-                    binding.GroupAssetPath,
-                    binding.Address));
-            }
+            var guid = string.IsNullOrWhiteSpace(b.AssetPath) ? string.Empty : AssetDatabase.AssetPathToGUID(b.AssetPath);
+            if (string.IsNullOrWhiteSpace(guid))
+            { issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_ASSET_GUID_MISSING", $"Addressable asset guid is missing for {b.Address}: {b.AssetPath}.", b.AssetPath, b.Address)); return; }
+            var assetType = AssetDatabase.GetMainAssetTypeAtPath(b.AssetPath);
+            if (b.ExpectedAssetType != null && (assetType == null || !b.ExpectedAssetType.IsAssignableFrom(assetType)))
+            { issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_ASSET_TYPE_INVALID", $"Addressable asset {b.Address} must reference {b.ExpectedAssetType.Name}, but found {assetType?.Name ?? "missing"}.", b.AssetPath, b.Address)); return; }
+            if (string.IsNullOrWhiteSpace(b.GroupAssetPath) || !texts.TryGetValue(b.GroupAssetPath, out var groupText))
+            { issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_BINDING_GROUP_UNKNOWN", $"Addressables binding group is not available for {b.Address}: {b.GroupName}.", b.GroupAssetPath, b.Address)); return; }
+            if (!groupText.Contains(guid))
+                issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_ENTRY_MISSING", $"Addressables group {b.GroupName} must contain asset {b.AssetPath}.", b.GroupAssetPath, b.Address));
+            if (CountAddress(groupText, b.Address) == 0)
+                issues.Add(WorldGraphGraduationRunner.Error("WORLD_ADDRESSABLES_ENTRY_ADDRESS_MISMATCH", $"Addressables group {b.GroupName} must bind {b.AssetPath} to address {b.Address}.", b.GroupAssetPath, b.Address));
         }
 
-        private static void ValidateUniqueAddresses(
-            IEnumerable<WorldAddressableAssetContract> bindings,
-            IReadOnlyDictionary<string, string> groupTexts,
-            ICollection<AreaAuthoringIssue> issues)
+        private static int CountAddress(string text, string addr)
         {
-            foreach (var binding in bindings.Where(binding => !string.IsNullOrWhiteSpace(binding.Address)))
-            {
-                var count = groupTexts.Values.Sum(groupText => CountAddress(groupText, binding.Address));
-                if (count == 1)
-                {
-                    continue;
-                }
-
-                issues.Add(WorldGraphGraduationRunner.Error(
-                    "WORLD_ADDRESSABLES_ADDRESS_NOT_UNIQUE",
-                    $"Addressables address {binding.Address} must be unique across validated groups; found {count} entries.",
-                    binding.GroupAssetPath,
-                    binding.Address));
-            }
-        }
-
-        private static bool ContainsAddress(string groupText, string address)
-        {
-            return CountAddress(groupText, address) > 0;
-        }
-
-        private static int CountAddress(string groupText, string address)
-        {
-            if (string.IsNullOrWhiteSpace(groupText) || string.IsNullOrWhiteSpace(address))
-            {
-                return 0;
-            }
-
-            var count = 0;
-            var marker = "m_Address: " + address;
-            var index = groupText.IndexOf(marker, StringComparison.Ordinal);
-            while (index >= 0)
-            {
-                count++;
-                index = groupText.IndexOf(marker, index + marker.Length, StringComparison.Ordinal);
-            }
-
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(addr)) return 0;
+            int count = 0; var marker = "m_Address: " + addr;
+            for (int i = text.IndexOf(marker, StringComparison.Ordinal); i >= 0; i = text.IndexOf(marker, i + marker.Length, StringComparison.Ordinal)) count++;
             return count;
         }
 
         private static string ReadMetaGuid(string metaPath)
         {
-            if (string.IsNullOrWhiteSpace(metaPath) || !File.Exists(metaPath))
-            {
-                return string.Empty;
-            }
-
+            if (string.IsNullOrWhiteSpace(metaPath) || !File.Exists(metaPath)) return string.Empty;
             foreach (var line in File.ReadLines(metaPath))
-            {
-                const string prefix = "guid:";
-                if (!line.TrimStart().StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                return line.Substring(line.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length).Trim();
-            }
-
+                if (line.TrimStart().StartsWith("guid:", StringComparison.Ordinal))
+                    return line[(line.IndexOf("guid:", StringComparison.Ordinal) + 5)..].Trim();
             return string.Empty;
         }
     }

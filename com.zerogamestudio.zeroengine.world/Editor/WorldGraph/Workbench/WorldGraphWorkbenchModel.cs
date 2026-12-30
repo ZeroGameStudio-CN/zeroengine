@@ -10,237 +10,80 @@ namespace ZeroEngine.World.Editor.WorldGraph
     {
         public const string RunValidationActionId = "worldgraph.run.validation";
         public const string RunGraduationActionId = "worldgraph.run.graduation";
+        public const string RunAllMapsValidationActionId = "worldgraph.run.all_maps_validation";
         public const string OpenGraphActionId = "worldgraph.open.graph";
         public const string OpenSceneActionPrefix = "worldgraph.open.scene:";
         public const string OpenNavigationActionPrefix = "worldgraph.open.navigation:";
 
-        public static WorldGraphWorkbenchSnapshot CreateSnapshot(
-            string title,
-            WorldGraphGraduationProfile profile,
-            IEnumerable<AreaAuthoringIssue> issues,
-            IEnumerable<WorldGraphWorkbenchAction> customActions,
-            IEnumerable<WorldGraphWorkbenchRunRecord> history)
+        public static WorldGraphWorkbenchSnapshot CreateSnapshot(string title, WorldGraphGraduationProfile profile,
+            IEnumerable<AreaAuthoringIssue> issues, IEnumerable<WorldGraphWorkbenchAction> customActions, IEnumerable<WorldGraphWorkbenchRunRecord> history)
         {
-            var issueList = SortIssues(issues).ToArray();
-            var cells = BuildCells(profile, issueList).ToArray();
-            var links = BuildLinks(profile?.Graph).ToArray();
-            var descriptors = BuildActions(profile, cells, customActions).ToArray();
+            var sorted = (issues ?? Array.Empty<AreaAuthoringIssue>())
+                .OrderByDescending(i => i.IsError).ThenBy(i => i.Code, StringComparer.Ordinal)
+                .ThenBy(i => i.AssetPath, StringComparer.Ordinal).ThenBy(i => i.ContextId, StringComparer.Ordinal)
+                .ThenBy(i => i.Message, StringComparer.Ordinal).ToArray();
+            var cells = BuildCells(profile, sorted).ToArray();
+            var links = profile?.Graph == null ? Array.Empty<WorldGraphWorkbenchLinkSummary>()
+                : profile.Graph.TravelLinks.Where(l => l != null)
+                    .OrderBy(l => l.LinkId, StringComparer.Ordinal)
+                    .Select(l => new WorldGraphWorkbenchLinkSummary(l.LinkId, l.FromAnchorId, l.ToAnchorId, l.TravelMode, l.Bidirectional)).ToArray();
 
             return new WorldGraphWorkbenchSnapshot(
                 string.IsNullOrWhiteSpace(title) ? "WorldGraph Workbench" : title.Trim(),
-                profile?.Graph?.WorldGraphId,
-                profile?.GraphAssetPath,
-                profile?.ExpectedWorldGraphId,
-                profile?.StartCellId,
-                profile?.StartAnchorId,
-                cells,
-                links,
-                issueList.Select(issue => new WorldGraphWorkbenchIssueSummary(issue)).ToArray(),
-                descriptors,
-                history?.ToArray() ?? Array.Empty<WorldGraphWorkbenchRunRecord>(),
-                DateTime.UtcNow);
+                profile?.Graph?.WorldGraphId, profile?.GraphAssetPath, profile?.ExpectedWorldGraphId, profile?.StartCellId, profile?.StartAnchorId,
+                cells, links, sorted.Select(i => new WorldGraphWorkbenchIssueSummary(i)).ToArray(),
+                BuildActions(profile, cells, customActions).ToArray(), history?.ToArray() ?? Array.Empty<WorldGraphWorkbenchRunRecord>(), DateTime.UtcNow);
         }
 
-        private static IEnumerable<AreaAuthoringIssue> SortIssues(IEnumerable<AreaAuthoringIssue> issues)
+        private static IEnumerable<WorldGraphWorkbenchCellSummary> BuildCells(WorldGraphGraduationProfile p, IReadOnlyList<AreaAuthoringIssue> issues)
         {
-            return (issues ?? Array.Empty<AreaAuthoringIssue>())
-                .OrderByDescending(issue => issue.IsError)
-                .ThenBy(issue => issue.Code, StringComparer.Ordinal)
-                .ThenBy(issue => issue.AssetPath, StringComparer.Ordinal)
-                .ThenBy(issue => issue.ContextId, StringComparer.Ordinal)
-                .ThenBy(issue => issue.Message, StringComparer.Ordinal);
-        }
-
-        private static IEnumerable<WorldGraphWorkbenchCellSummary> BuildCells(
-            WorldGraphGraduationProfile profile,
-            IReadOnlyList<AreaAuthoringIssue> issues)
-        {
-            var graph = profile?.Graph;
-            if (graph == null)
+            if (p?.Graph == null) yield break;
+            foreach (var cell in p.Graph.EnumerateCells().OrderBy(c => c.CellId, StringComparer.Ordinal))
             {
-                yield break;
-            }
-
-            foreach (var cell in EnumerateCells(graph)
-                         .OrderBy(cell => cell.CellId, StringComparer.Ordinal))
-            {
-                var scenePath = SafeGet(profile.GetCellScenePath, cell);
-                var navPath = SafeGet(profile.GetNavigationAssetPath, cell);
-                yield return new WorldGraphWorkbenchCellSummary(
-                    cell.CellId,
-                    cell.DisplayName,
-                    cell.CellKind,
-                    cell.Layers,
-                    cell.BudgetWeight,
-                    cell.SceneAddress,
-                    scenePath,
-                    navPath,
-                    cell.Anchors.Count,
-                    cell.StreamingBoundaries.Count,
-                    ResolveCellStatus(cell, scenePath, navPath, issues));
+                string scenePath = SafeGet(p.GetCellScenePath, cell), navPath = SafeGet(p.GetNavigationAssetPath, cell);
+                yield return new WorldGraphWorkbenchCellSummary(cell.CellId, cell.DisplayName, cell.CellKind, cell.Layers, cell.BudgetWeight,
+                    cell.SceneAddress, scenePath, navPath, cell.Anchors.Count, cell.StreamingBoundaries.Count, ResolveStatus(cell, scenePath, navPath, issues));
             }
         }
 
-        private static IEnumerable<WorldGraphWorkbenchLinkSummary> BuildLinks(WorldGraphSO graph)
+        private static IEnumerable<WorldGraphWorkbenchActionDescriptor> BuildActions(WorldGraphGraduationProfile p,
+            IReadOnlyList<WorldGraphWorkbenchCellSummary> cells, IEnumerable<WorldGraphWorkbenchAction> customActions)
         {
-            if (graph == null)
-            {
-                yield break;
-            }
-
-            foreach (var link in graph.TravelLinks
-                         .Where(link => link != null)
-                         .OrderBy(link => link.LinkId, StringComparer.Ordinal))
-            {
-                yield return new WorldGraphWorkbenchLinkSummary(
-                    link.LinkId,
-                    link.FromAnchorId,
-                    link.ToAnchorId,
-                    link.TravelMode,
-                    link.Bidirectional);
-            }
-        }
-
-        private static IEnumerable<WorldGraphWorkbenchActionDescriptor> BuildActions(
-            WorldGraphGraduationProfile profile,
-            IReadOnlyList<WorldGraphWorkbenchCellSummary> cells,
-            IEnumerable<WorldGraphWorkbenchAction> customActions)
-        {
-            yield return new WorldGraphWorkbenchActionDescriptor(
-                RunValidationActionId,
-                "Run Validation",
-                "Run the current profile validation pass.",
-                WorldGraphWorkbenchActionKind.RunValidation,
-                WorldGraphWorkbenchActionRisk.None,
-                string.Empty,
-                false);
-
-            yield return new WorldGraphWorkbenchActionDescriptor(
-                RunGraduationActionId,
-                "Run Graduation",
-                "Run the full graduation validation pass and record the result.",
-                WorldGraphWorkbenchActionKind.RunGraduation,
-                WorldGraphWorkbenchActionRisk.None,
-                string.Empty,
-                false);
-
-            if (!string.IsNullOrWhiteSpace(profile?.GraphAssetPath))
-            {
-                yield return new WorldGraphWorkbenchActionDescriptor(
-                    OpenGraphActionId,
-                    "Open Graph Asset",
-                    "Select the WorldGraph asset in the Project window.",
-                    WorldGraphWorkbenchActionKind.OpenAsset,
-                    WorldGraphWorkbenchActionRisk.None,
-                    profile.GraphAssetPath,
-                    false);
-            }
-
+            yield return new(RunValidationActionId, "Run Validation", "Run the current profile validation pass.", WorldGraphWorkbenchActionKind.RunValidation, WorldGraphWorkbenchActionRisk.None, string.Empty, false);
+            yield return new(RunGraduationActionId, "Run Graduation", "Run the full graduation validation pass and record the result.", WorldGraphWorkbenchActionKind.RunGraduation, WorldGraphWorkbenchActionRisk.None, string.Empty, false);
+            if (!string.IsNullOrWhiteSpace(p?.GraphAssetPath))
+                yield return new(OpenGraphActionId, "Open Graph Asset", "Select the WorldGraph asset in the Project window.", WorldGraphWorkbenchActionKind.OpenAsset, WorldGraphWorkbenchActionRisk.None, p.GraphAssetPath, false);
             foreach (var cell in cells)
             {
                 if (!string.IsNullOrWhiteSpace(cell.ScenePath))
-                {
-                    yield return new WorldGraphWorkbenchActionDescriptor(
-                        OpenSceneActionPrefix + cell.CellId,
-                        "Open Scene " + cell.CellId,
-                        "Open the authored scene for this world cell.",
-                        WorldGraphWorkbenchActionKind.OpenScene,
-                        WorldGraphWorkbenchActionRisk.OpensScene,
-                        cell.ScenePath,
-                        true);
-                }
-
+                    yield return new(OpenSceneActionPrefix + cell.CellId, "Open Scene " + cell.CellId, "Open the authored scene for this world cell.", WorldGraphWorkbenchActionKind.OpenScene, WorldGraphWorkbenchActionRisk.OpensScene, cell.ScenePath, true);
                 if (!string.IsNullOrWhiteSpace(cell.NavigationAssetPath))
-                {
-                    yield return new WorldGraphWorkbenchActionDescriptor(
-                        OpenNavigationActionPrefix + cell.CellId,
-                        "Open Nav " + cell.CellId,
-                        "Select the baked navigation asset for this world cell.",
-                        WorldGraphWorkbenchActionKind.OpenAsset,
-                        WorldGraphWorkbenchActionRisk.None,
-                        cell.NavigationAssetPath,
-                        false);
-                }
+                    yield return new(OpenNavigationActionPrefix + cell.CellId, "Open Nav " + cell.CellId, "Select the baked navigation asset for this world cell.", WorldGraphWorkbenchActionKind.OpenAsset, WorldGraphWorkbenchActionRisk.None, cell.NavigationAssetPath, false);
             }
-
-            foreach (var action in customActions ?? Array.Empty<WorldGraphWorkbenchAction>())
-            {
-                yield return action.ToDescriptor();
-            }
+            foreach (var a in customActions ?? Array.Empty<WorldGraphWorkbenchAction>()) yield return a.ToDescriptor();
         }
 
-        private static WorldGraphWorkbenchCellStatus ResolveCellStatus(
-            WorldCellDefinition cell,
-            string scenePath,
-            string navPath,
-            IReadOnlyList<AreaAuthoringIssue> issues)
+        private static WorldGraphWorkbenchCellStatus ResolveStatus(WorldCellDefinition cell, string scenePath, string navPath, IReadOnlyList<AreaAuthoringIssue> issues)
         {
             var status = WorldGraphWorkbenchCellStatus.Ready;
-            for (var i = 0; i < issues.Count; i++)
+            foreach (var issue in issues)
             {
-                var issue = issues[i];
-                if (!IssueAffectsCell(issue, cell, scenePath, navPath))
-                {
-                    continue;
-                }
-
-                if (issue.IsError)
-                {
-                    return WorldGraphWorkbenchCellStatus.Error;
-                }
-
+                bool affects = (!string.IsNullOrWhiteSpace(issue.ContextId) && string.Equals(issue.ContextId, cell.CellId, StringComparison.Ordinal))
+                    || (!string.IsNullOrWhiteSpace(issue.AssetPath) && (string.Equals(issue.AssetPath, scenePath, StringComparison.Ordinal) || string.Equals(issue.AssetPath, navPath, StringComparison.Ordinal)))
+                    || cell.Anchors.Any(a => a != null && issue.ContextId == a.AnchorId)
+                    || cell.StreamingBoundaries.Any(b => b != null && issue.ContextId == b.BoundaryId);
+                if (!affects) continue;
+                if (issue.IsError) return WorldGraphWorkbenchCellStatus.Error;
                 status = WorldGraphWorkbenchCellStatus.Warning;
             }
-
             return status;
-        }
-
-        private static bool IssueAffectsCell(
-            AreaAuthoringIssue issue,
-            WorldCellDefinition cell,
-            string scenePath,
-            string navPath)
-        {
-            if (!string.IsNullOrWhiteSpace(issue.ContextId)
-                && string.Equals(issue.ContextId, cell.CellId, StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            if (!string.IsNullOrWhiteSpace(issue.AssetPath)
-                && (string.Equals(issue.AssetPath, scenePath, StringComparison.Ordinal)
-                    || string.Equals(issue.AssetPath, navPath, StringComparison.Ordinal)))
-            {
-                return true;
-            }
-
-            return cell.Anchors.Any(anchor => anchor != null && issue.ContextId == anchor.AnchorId)
-                   || cell.StreamingBoundaries.Any(boundary => boundary != null && issue.ContextId == boundary.BoundaryId);
-        }
-
-        private static IEnumerable<WorldCellDefinition> EnumerateCells(WorldGraphSO graph)
-        {
-            return graph.Regions
-                .Where(region => region != null)
-                .SelectMany(region => region.Cells)
-                .Where(cell => cell != null);
         }
 
         private static string SafeGet(Func<WorldCellDefinition, string> getter, WorldCellDefinition cell)
         {
-            if (getter == null || cell == null)
-            {
-                return string.Empty;
-            }
-
-            try
-            {
-                return getter(cell) ?? string.Empty;
-            }
-            catch (Exception exception)
-            {
-                return "ERROR: " + exception.Message;
-            }
+            if (getter == null || cell == null) return string.Empty;
+            try { return getter(cell) ?? string.Empty; }
+            catch (Exception ex) { return "ERROR: " + ex.Message; }
         }
     }
 }
