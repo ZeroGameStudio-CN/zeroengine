@@ -753,6 +753,16 @@ namespace ZeroEngine.Dashboard.Tests.Editor
                     {
                         "pob.dashboard"
                     },
+                    PinnedPanelIds = new[]
+                    {
+                        "com.zerogamestudio.zeroengine.authoring/favorites",
+                        "pob.tools.data-manager/data-manager"
+                    },
+                    RecentPanelIds = new[]
+                    {
+                        "pob.dashboard/runtime-overview"
+                    },
+                    SidebarScopeFilter = 1,
                     WorkspaceSidebarWidth = 286f,
                     SystemScroll = new Vector2(5f, 6f),
                     WorkspaceNavigationScroll = new Vector2(7f, 8f),
@@ -780,6 +790,13 @@ namespace ZeroEngine.Dashboard.Tests.Editor
                     "pob.dashboard/runtime-overview"
                 }));
                 Assert.That(state.CollapsedWorkspaceModuleIds, Is.EqualTo(new[] { "pob.dashboard" }));
+                Assert.That(state.PinnedPanelIds, Is.EqualTo(new[]
+                {
+                    "com.zerogamestudio.zeroengine.authoring/favorites",
+                    "pob.tools.data-manager/data-manager"
+                }));
+                Assert.That(state.RecentPanelIds, Is.EqualTo(new[] { "pob.dashboard/runtime-overview" }));
+                Assert.That(state.SidebarScopeFilter, Is.EqualTo(1));
                 Assert.That(state.WorkspaceSidebarWidth, Is.EqualTo(286f));
                 Assert.That(state.WorkspaceContentScroll, Is.EqualTo(new Vector2(9f, 10f)));
                 Assert.That(state.ContextScroll, Is.EqualTo(new Vector2(11f, 12f)));

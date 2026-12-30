@@ -13,11 +13,6 @@ using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Favorites.DataToolkit.Integration
 {
-    /// <summary>
-    /// Optional bridge assembly (compiled only when Data Toolkit 3.0+ is installed) connecting
-    /// <see cref="FavoritesStore"/> to <see cref="DataToolkitFavoritesRegistry"/> and versioned
-    /// cold-start-safe <see cref="DataToolkitNavigation"/> without introducing circular dependencies.
-    /// </summary>
     [InitializeOnLoad]
     internal sealed class FavoritesDataToolkitIntegration : IDataToolkitFavoritesService, IDisposable
     {
@@ -33,19 +28,12 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
         private readonly Func<string, (bool Valid, string Guid, long MainLocalFileId)> _mainIdentityResolver;
         private readonly object _cacheSync = new();
 
-        // Pure-memory O(N) map built from FavoritesStore.Entries (zero AssetDatabase calls).
         private Dictionary<string, List<long>> _favoritedLocalIdsByGuid = new(StringComparer.OrdinalIgnoreCase);
-        // Per-GUID cached main-asset localFileId (invalidated only on asset reimport/move/delete for that GUID).
         private readonly Dictionary<string, (string AssetPath, long MainLocalFileId)> _resolvedMainIdCache = new(StringComparer.OrdinalIgnoreCase);
-        // Short-lived negative cache for existing on-disk assets whose identity resolution failed,
-        // preventing repeated failures from starving subsequent candidates or spinning notifications.
         private readonly Dictionary<string, (string AssetPath, double ExpiresAt)> _failedMainIdCache = new(StringComparer.OrdinalIgnoreCase);
 
-        private long _storeMapVersion = 1;
-        private long _builtStoreMapVersion;
-        private int _coldScanCursor;
-        private int _pendingMainThreadNotify;
-        private int _disposed;
+        private long _storeMapVersion = 1, _builtStoreMapVersion;
+        private int _coldScanCursor, _pendingMainThreadNotify, _disposed;
 
         public event Action Changed;
 
@@ -62,7 +50,7 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
         {
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _mainIdentityResolver = mainIdentityResolver ?? ResolveMainIdentityDefault;
-            RegisterInstance(this);
+            lock (LiveInstancesSync) LiveInstances.Add(new WeakReference<FavoritesDataToolkitIntegration>(this));
             _store.Changed += OnStoreChangedWorkerSafe;
             _store.StateRefreshed += OnStoreChangedWorkerSafe;
             EditorApplication.update += PumpMainThreadNotifications;
@@ -72,265 +60,142 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
 
         public bool IsFavorited(string assetGuid)
         {
-            if (string.IsNullOrWhiteSpace(assetGuid))
-                return false;
-
+            if (string.IsNullOrWhiteSpace(assetGuid)) return false;
             string trimmed = assetGuid.Trim();
             EnsureStoreMapUpToDate();
 
-            List<long> localIds;
             lock (_cacheSync)
             {
-                if (!_favoritedLocalIdsByGuid.TryGetValue(trimmed, out localIds) || localIds.Count == 0)
-                    return false;
-                // Legacy or folder main-asset record (localFileId == 0): O(1), zero AssetDatabase calls.
-                for (int i = 0; i < localIds.Count; i++)
-                {
-                    if (localIds[i] == 0)
-                        return true;
-                }
+                if (!_favoritedLocalIdsByGuid.TryGetValue(trimmed, out var ids) || ids.Count == 0) return false;
+                if (ids.Contains(0)) return true;
             }
+            if (Thread.CurrentThread.ManagedThreadId != MainThreadId) return false;
 
-            // Only GUIDs that actually have a non-zero favorite record reach main-identity resolution.
-            if (Thread.CurrentThread.ManagedThreadId != MainThreadId)
-                return false;
-
-            long mainLocalFileId = ResolveMainLocalFileIdCached(trimmed);
-            if (mainLocalFileId == 0)
-                return false;
-
-            lock (_cacheSync)
-            {
-                return _favoritedLocalIdsByGuid.TryGetValue(trimmed, out var latestIds) &&
-                       latestIds.Contains(mainLocalFileId);
-            }
+            long mainId = ResolveMainLocalFileIdCached(trimmed);
+            if (mainId == 0) return false;
+            lock (_cacheSync) return _favoritedLocalIdsByGuid.TryGetValue(trimmed, out var latest) && latest.Contains(mainId);
         }
 
         public IReadOnlyCollection<string> GetFavoritedGuids()
         {
             EnsureStoreMapUpToDate();
-            List<string> candidateGuids;
+            List<string> candidates;
             var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
             lock (_cacheSync)
             {
-                if (_favoritedLocalIdsByGuid.Count == 0)
-                    return result;
-
-                candidateGuids = new List<string>(_favoritedLocalIdsByGuid.Count);
+                if (_favoritedLocalIdsByGuid.Count == 0) return result;
+                candidates = new List<string>(_favoritedLocalIdsByGuid.Count);
                 foreach (var kvp in _favoritedLocalIdsByGuid)
-                {
-                    bool hasZero = false;
-                    for (int i = 0; i < kvp.Value.Count; i++)
-                    {
-                        if (kvp.Value[i] == 0)
-                        {
-                            hasZero = true;
-                            break;
-                        }
-                    }
-
-                    if (hasZero)
-                        result.Add(kvp.Key);
-                    else
-                        candidateGuids.Add(kvp.Key);
-                }
+                    if (kvp.Value.Contains(0)) result.Add(kvp.Key); else candidates.Add(kvp.Key);
             }
+            if (Thread.CurrentThread.ManagedThreadId != MainThreadId) return result;
 
-            if (Thread.CurrentThread.ManagedThreadId != MainThreadId)
-                return result;
-
-            int coldResolutions = 0;
+            int coldCount = 0, count = candidates.Count, start = count > 0 ? (_coldScanCursor % count + count) % count : 0;
+            int firstDeferred = -1, lastCold = start;
             bool deferredMore = false;
-            int count = candidateGuids.Count;
-            int startIndex = count > 0 ? (_coldScanCursor % count + count) % count : 0;
-            int firstDeferredCursor = -1;
-            int lastColdCursor = startIndex;
             double now = EditorApplication.timeSinceStartup;
 
             for (int offset = 0; offset < count; offset++)
             {
-                int idx = (startIndex + offset) % count;
-                string guid = candidateGuids[idx];
+                int idx = (start + offset) % count;
+                string guid = candidates[idx];
                 string path = AssetDatabase.GUIDToAssetPath(guid) ?? string.Empty;
-                if (string.IsNullOrEmpty(path))
-                    continue;
-
-                // Zero-load metadata filter: Data Manager only displays ScriptableObject data assets,
-                // so favorited Textures/Prefabs/Scenes/Materials never trigger LoadMainAssetAtPath!
+                if (string.IsNullOrEmpty(path)) continue;
                 Type mainType = AssetDatabase.GetMainAssetTypeAtPath(path);
-                if (mainType == null || !typeof(ScriptableObject).IsAssignableFrom(mainType))
-                    continue;
+                if (mainType == null || !typeof(ScriptableObject).IsAssignableFrom(mainType)) continue;
 
-                bool alreadyCached;
-                bool recentlyFailed;
+                bool cached, failed;
                 lock (_cacheSync)
                 {
-                    alreadyCached = _resolvedMainIdCache.TryGetValue(guid, out var cached) &&
-                                    string.Equals(cached.AssetPath, path, StringComparison.OrdinalIgnoreCase) &&
-                                    cached.MainLocalFileId != 0;
-                    recentlyFailed = !alreadyCached &&
-                                     _failedMainIdCache.TryGetValue(guid, out var failed) &&
-                                     string.Equals(failed.AssetPath, path, StringComparison.OrdinalIgnoreCase) &&
-                                     now < failed.ExpiresAt;
+                    cached = _resolvedMainIdCache.TryGetValue(guid, out var c) && string.Equals(c.AssetPath, path, StringComparison.OrdinalIgnoreCase) && c.MainLocalFileId != 0;
+                    failed = !cached && _failedMainIdCache.TryGetValue(guid, out var f) && string.Equals(f.AssetPath, path, StringComparison.OrdinalIgnoreCase) && now < f.ExpiresAt;
                 }
-
-                if (recentlyFailed)
-                    continue;
-
-                if (!alreadyCached)
+                if (failed) continue;
+                if (!cached)
                 {
-                    if (coldResolutions >= MaxColdResolutionsPerCall)
+                    if (coldCount >= MaxColdResolutionsPerCall)
                     {
                         deferredMore = true;
-                        if (firstDeferredCursor < 0)
-                            firstDeferredCursor = idx;
-                        // Keep scanning so already-cached valid favorites are still returned on this pass.
+                        if (firstDeferred < 0) firstDeferred = idx;
                         continue;
                     }
-                    coldResolutions++;
-                    lastColdCursor = (idx + 1) % count;
+                    coldCount++;
+                    lastCold = (idx + 1) % count;
                 }
-
-                if (IsFavorited(guid))
-                    result.Add(guid);
+                if (IsFavorited(guid)) result.Add(guid);
             }
 
-            if (count > 0)
-                _coldScanCursor = firstDeferredCursor >= 0 ? firstDeferredCursor : lastColdCursor;
-
-            if (deferredMore)
-                Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
-
+            if (count > 0) _coldScanCursor = firstDeferred >= 0 ? firstDeferred : lastCold;
+            if (deferredMore) Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
             return result;
         }
 
         public bool ToggleFavorite(Object asset, out bool isNowFavorited, out string statusMessage)
         {
-            isNowFavorited = false;
-            statusMessage = string.Empty;
-            if (asset == null)
-                return false;
-
-            // Sub-assets have distinct localFileIds and must never touch or delete the main asset's favorite.
-            if (!AssetDatabase.IsMainAsset(asset))
-            {
-                statusMessage = "当前仅支持在 Data Manager 中收藏主资产，子资产请在 Project 窗口单独收藏。";
-                return false;
-            }
-
+            isNowFavorited = false; statusMessage = string.Empty;
+            if (asset == null) return false;
+            if (!AssetDatabase.IsMainAsset(asset)) { statusMessage = "当前仅支持在 Data Manager 中收藏主资产，子资产请在 Project 窗口单独收藏。"; return false; }
             string path = AssetDatabase.GetAssetPath(asset);
-            if (string.IsNullOrEmpty(path))
-                return false;
-
-            string guid = AssetDatabase.AssetPathToGUID(path);
-            if (string.IsNullOrEmpty(guid))
-                return false;
-
-            InvalidateResolvedMainId(guid);
-            var existing = _store.FindMainEntryByGuid(guid);
-            if (existing != null)
-            {
-                bool removed = _store.RemoveEntry(existing.id);
-                MarkStoreMapDirty();
-                isNowFavorited = !removed;
-                statusMessage = removed
-                    ? $"已移出个人收藏：{asset.name}"
-                    : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "移出收藏失败" : _store.Health.WarningMessage);
-                return removed;
-            }
-
-            var added = _store.AddObject(asset);
-            MarkStoreMapDirty();
-            isNowFavorited = added != null;
-            statusMessage = added != null
-                ? $"已加入个人收藏：{asset.name}"
-                : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "加入收藏失败" : _store.Health.WarningMessage);
-            return added != null;
+            return ToggleCore(path, asset, asset.name, out isNowFavorited, out statusMessage);
         }
 
-        public bool ToggleFavoriteByPath(string assetPath, out bool isNowFavorited, out string statusMessage)
-        {
-            isNowFavorited = false;
-            statusMessage = string.Empty;
-            if (string.IsNullOrWhiteSpace(assetPath))
-                return false;
+        public bool ToggleFavoriteByPath(string assetPath, out bool isNowFavorited, out string statusMessage) =>
+            ToggleCore(assetPath, null, null, out isNowFavorited, out statusMessage);
 
-            string guid = AssetDatabase.AssetPathToGUID(assetPath);
-            if (string.IsNullOrEmpty(guid))
-                return false;
+        private bool ToggleCore(string path, Object asset, string label, out bool isNowFavorited, out string statusMessage)
+        {
+            isNowFavorited = false; statusMessage = string.Empty;
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string guid = AssetDatabase.AssetPathToGUID(path);
+            if (string.IsNullOrEmpty(guid)) return false;
 
             InvalidateResolvedMainId(guid);
+            string suffix = string.IsNullOrEmpty(label) ? string.Empty : $"：{label}";
             var existing = _store.FindMainEntryByGuid(guid);
             if (existing != null)
             {
                 bool removed = _store.RemoveEntry(existing.id);
-                MarkStoreMapDirty();
+                Interlocked.Increment(ref _storeMapVersion);
                 isNowFavorited = !removed;
-                statusMessage = removed
-                    ? "已移出个人收藏"
-                    : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "移出收藏失败" : _store.Health.WarningMessage);
+                statusMessage = removed ? "已移出个人收藏" + suffix : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "移出收藏失败" : _store.Health.WarningMessage);
                 return removed;
             }
-
-            var added = _store.AddPath(assetPath);
-            MarkStoreMapDirty();
+            var added = asset != null ? _store.AddObject(asset) : _store.AddPath(path);
+            Interlocked.Increment(ref _storeMapVersion);
             isNowFavorited = added != null;
-            statusMessage = added != null
-                ? "已加入个人收藏"
-                : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "加入收藏失败" : _store.Health.WarningMessage);
+            statusMessage = added != null ? "已加入个人收藏" + suffix : (string.IsNullOrEmpty(_store.Health.WarningMessage) ? "加入收藏失败" : _store.Health.WarningMessage);
             return added != null;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             _store.Changed -= OnStoreChangedWorkerSafe;
             _store.StateRefreshed -= OnStoreChangedWorkerSafe;
             EditorApplication.update -= PumpMainThreadNotifications;
             Interlocked.Exchange(ref _pendingMainThreadNotify, 0);
         }
 
-        internal void PumpMainThreadNotificationsForTests()
-        {
-            PumpMainThreadNotifications();
-        }
+        internal void PumpMainThreadNotificationsForTests() => PumpMainThreadNotifications();
 
         internal void NotifyAssetPathsChanged(params string[] paths)
         {
-            if (Volatile.Read(ref _disposed) != 0 || paths == null || paths.Length == 0)
-                return;
-
+            if (Volatile.Read(ref _disposed) != 0 || paths == null || paths.Length == 0) return;
             EnsureStoreMapUpToDate();
-            bool anyFavoritedAffected = false;
-            for (int i = 0; i < paths.Length; i++)
+            bool affected = false;
+            foreach (string path in paths)
             {
-                string path = paths[i];
-                if (string.IsNullOrEmpty(path))
-                    continue;
+                if (string.IsNullOrEmpty(path)) continue;
                 string guid = AssetDatabase.AssetPathToGUID(path);
-                if (string.IsNullOrEmpty(guid))
-                    continue;
-
+                if (string.IsNullOrEmpty(guid)) continue;
                 lock (_cacheSync)
-                {
-                    bool removedResolved = _resolvedMainIdCache.Remove(guid);
-                    bool removedFailed = _failedMainIdCache.Remove(guid);
-                    if (removedResolved || removedFailed || _favoritedLocalIdsByGuid.ContainsKey(guid))
-                        anyFavoritedAffected = true;
-                }
+                    if (_resolvedMainIdCache.Remove(guid) | _failedMainIdCache.Remove(guid) | _favoritedLocalIdsByGuid.ContainsKey(guid))
+                        affected = true;
             }
-
-            if (anyFavoritedAffected)
-                Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
+            if (affected) Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
         }
 
-        internal static void BroadcastAssetPathsChanged(
-            string[] importedAssets,
-            string[] deletedAssets,
-            string[] movedAssets,
-            string[] movedFromAssetPaths)
+        internal static void BroadcastAssetPathsChanged(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
         {
             List<FavoritesDataToolkitIntegration> active = null;
             lock (LiveInstancesSync)
@@ -338,291 +203,135 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                 for (int i = LiveInstances.Count - 1; i >= 0; i--)
                 {
                     if (LiveInstances[i].TryGetTarget(out var inst) && Volatile.Read(ref inst._disposed) == 0)
-                    {
-                        active ??= new List<FavoritesDataToolkitIntegration>();
-                        active.Add(inst);
-                    }
-                    else
-                    {
-                        LiveInstances.RemoveAt(i);
-                    }
+                        (active ??= new List<FavoritesDataToolkitIntegration>()).Add(inst);
+                    else LiveInstances.RemoveAt(i);
                 }
             }
-
-            if (active == null)
-                return;
-
-            for (int i = 0; i < active.Count; i++)
+            if (active == null) return;
+            foreach (var inst in active)
             {
-                active[i].NotifyAssetPathsChanged(importedAssets);
-                active[i].NotifyAssetPathsChanged(movedAssets);
-                active[i].InvalidateDeletedOrMovedPaths(deletedAssets);
-                active[i].InvalidateDeletedOrMovedPaths(movedFromAssetPaths);
+                inst.NotifyAssetPathsChanged(imported);
+                inst.NotifyAssetPathsChanged(moved);
+                inst.InvalidateDeletedOrMovedPaths(deleted);
+                inst.InvalidateDeletedOrMovedPaths(movedFrom);
             }
         }
 
         private void InvalidateDeletedOrMovedPaths(string[] paths)
         {
-            if (Volatile.Read(ref _disposed) != 0 || paths == null || paths.Length == 0)
-                return;
-
-            bool anyAffected = false;
+            if (Volatile.Read(ref _disposed) != 0 || paths == null || paths.Length == 0) return;
+            bool affected = false;
             lock (_cacheSync)
             {
-                if (_resolvedMainIdCache.Count == 0 && _failedMainIdCache.Count == 0)
-                    return;
-
-                var pathSet = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
-                List<string> toRemove = null;
-                foreach (var kvp in _resolvedMainIdCache)
-                {
-                    if (!string.IsNullOrEmpty(kvp.Value.AssetPath) && pathSet.Contains(kvp.Value.AssetPath))
-                    {
-                        toRemove ??= new List<string>();
-                        toRemove.Add(kvp.Key);
-                    }
-                }
-
-                if (toRemove != null)
-                {
-                    for (int i = 0; i < toRemove.Count; i++)
-                        _resolvedMainIdCache.Remove(toRemove[i]);
-                    anyAffected = true;
-                }
-
-                if (_failedMainIdCache.Count > 0)
-                {
-                    List<string> failedToRemove = null;
-                    foreach (var kvp in _failedMainIdCache)
-                    {
-                        if (!string.IsNullOrEmpty(kvp.Value.AssetPath) && pathSet.Contains(kvp.Value.AssetPath))
-                        {
-                            failedToRemove ??= new List<string>();
-                            failedToRemove.Add(kvp.Key);
-                        }
-                    }
-
-                    if (failedToRemove != null)
-                    {
-                        for (int i = 0; i < failedToRemove.Count; i++)
-                            _failedMainIdCache.Remove(failedToRemove[i]);
-                        anyAffected = true;
-                    }
-                }
+                if (_resolvedMainIdCache.Count == 0 && _failedMainIdCache.Count == 0) return;
+                var set = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+                affected |= RemoveByPath(_resolvedMainIdCache, set);
+                affected |= RemoveByPath(_failedMainIdCache, set);
             }
-
-            if (anyAffected)
-                Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
+            if (affected) Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
         }
 
-        private static void RegisterInstance(FavoritesDataToolkitIntegration instance)
+        private static bool RemoveByPath<T>(Dictionary<string, (string AssetPath, T Value)> map, HashSet<string> paths)
         {
-            lock (LiveInstancesSync)
-                LiveInstances.Add(new WeakReference<FavoritesDataToolkitIntegration>(instance));
+            List<string> keys = null;
+            foreach (var kvp in map)
+                if (!string.IsNullOrEmpty(kvp.Value.AssetPath) && paths.Contains(kvp.Value.AssetPath))
+                    (keys ??= new List<string>()).Add(kvp.Key);
+            if (keys == null) return false;
+            foreach (string k in keys) map.Remove(k);
+            return true;
         }
 
-        private static bool TryOpenInDataToolkitTyped(Object asset, IEditorWorkspaceRouteNavigator routeNavigator)
+        private static bool TryOpenInDataToolkitTyped(Object asset, IEditorWorkspaceRouteNavigator nav)
         {
-            var status = DataToolkitNavigation.TryOpenAsset(asset, routeNavigator);
-            return status == DataToolkitNavigationStatus.Accepted ||
-                   status == DataToolkitNavigationStatus.Resolved;
+            var status = DataToolkitNavigation.TryOpenAsset(asset, nav);
+            return status == DataToolkitNavigationStatus.Accepted || status == DataToolkitNavigationStatus.Resolved;
         }
 
         private void OnStoreChangedWorkerSafe()
         {
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-            MarkStoreMapDirty();
-            // Worker-thread safe: set atomic flag only; EditorApplication.update drains on main thread.
+            if (Volatile.Read(ref _disposed) != 0) return;
+            Interlocked.Increment(ref _storeMapVersion);
             Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
         }
 
         private void PumpMainThreadNotifications()
         {
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-            if (Interlocked.Exchange(ref _pendingMainThreadNotify, 0) == 0)
-                return;
-
-            // Avoid unnecessary work if no Data Toolkit session/view is listening.
+            if (Volatile.Read(ref _pendingMainThreadNotify) == 0 || Volatile.Read(ref _disposed) != 0) return;
+            if (Interlocked.Exchange(ref _pendingMainThreadNotify, 0) == 0) return;
             var listeners = Changed;
-            if (listeners == null)
-                return;
-
+            if (listeners == null) return;
             EnsureStoreMapUpToDate();
             listeners.Invoke();
         }
 
-        private void MarkStoreMapDirty()
-        {
-            Interlocked.Increment(ref _storeMapVersion);
-        }
-
         private void InvalidateResolvedMainId(string guid)
         {
-            if (string.IsNullOrEmpty(guid))
-                return;
-            lock (_cacheSync)
-            {
-                _resolvedMainIdCache.Remove(guid);
-                _failedMainIdCache.Remove(guid);
-            }
+            if (string.IsNullOrEmpty(guid)) return;
+            lock (_cacheSync) { _resolvedMainIdCache.Remove(guid); _failedMainIdCache.Remove(guid); }
         }
 
         private void EnsureStoreMapUpToDate()
         {
-            long targetVersion = Interlocked.Read(ref _storeMapVersion);
-            lock (_cacheSync)
-            {
-                if (_builtStoreMapVersion == targetVersion)
-                    return;
-            }
+            long targetVer = Interlocked.Read(ref _storeMapVersion);
+            lock (_cacheSync) { if (_builtStoreMapVersion == targetVer) return; }
 
-            // Single O(N) pure-memory pass over FavoritesStore.Entries — zero AssetDatabase/LoadMainAssetAtPath calls!
             var entries = _store.Entries;
             var map = new Dictionary<string, List<long>>(entries.Count, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < entries.Count; i++)
             {
-                var entry = entries[i];
-                if (entry == null || string.IsNullOrEmpty(entry.guid))
-                    continue;
-
-                if (!map.TryGetValue(entry.guid, out var list))
-                {
-                    list = new List<long>(2);
-                    map[entry.guid] = list;
-                }
-                list.Add(entry.localFileId);
+                var e = entries[i];
+                if (e == null || string.IsNullOrEmpty(e.guid)) continue;
+                if (!map.TryGetValue(e.guid, out var list)) map[e.guid] = list = new List<long>(2);
+                list.Add(e.localFileId);
             }
-
             lock (_cacheSync)
             {
                 _favoritedLocalIdsByGuid = map;
-                _builtStoreMapVersion = targetVersion;
-
-                // Prune resolved cache entries for GUIDs no longer present in the store.
-                if (_resolvedMainIdCache.Count > 0)
-                {
-                    List<string> stale = null;
-                    foreach (string key in _resolvedMainIdCache.Keys)
-                    {
-                        if (!map.ContainsKey(key))
-                        {
-                            stale ??= new List<string>();
-                            stale.Add(key);
-                        }
-                    }
-
-                    if (stale != null)
-                    {
-                        for (int i = 0; i < stale.Count; i++)
-                            _resolvedMainIdCache.Remove(stale[i]);
-                    }
-                }
-
-                if (_failedMainIdCache.Count > 0)
-                {
-                    List<string> staleFailed = null;
-                    foreach (string key in _failedMainIdCache.Keys)
-                    {
-                        if (!map.ContainsKey(key))
-                        {
-                            staleFailed ??= new List<string>();
-                            staleFailed.Add(key);
-                        }
-                    }
-
-                    if (staleFailed != null)
-                    {
-                        for (int i = 0; i < staleFailed.Count; i++)
-                            _failedMainIdCache.Remove(staleFailed[i]);
-                    }
-                }
+                _builtStoreMapVersion = targetVer;
+                PruneStale(_resolvedMainIdCache, map);
+                PruneStale(_failedMainIdCache, map);
             }
+        }
+
+        private static void PruneStale<T>(Dictionary<string, T> cache, Dictionary<string, List<long>> valid)
+        {
+            if (cache.Count == 0) return;
+            List<string> stale = null;
+            foreach (string k in cache.Keys) if (!valid.ContainsKey(k)) (stale ??= new List<string>()).Add(k);
+            if (stale != null) foreach (string k in stale) cache.Remove(k);
         }
 
         private long ResolveMainLocalFileIdCached(string guid)
         {
-            string currentPath = AssetDatabase.GUIDToAssetPath(guid) ?? string.Empty;
-            if (string.IsNullOrEmpty(currentPath))
-            {
-                // Asset is currently offline/missing; do not cache a stale non-match so restoring it heals automatically.
-                lock (_cacheSync)
-                {
-                    _resolvedMainIdCache.Remove(guid);
-                    _failedMainIdCache.Remove(guid);
-                }
-                return 0;
-            }
-
+            string path = AssetDatabase.GUIDToAssetPath(guid) ?? string.Empty;
+            if (string.IsNullOrEmpty(path)) { InvalidateResolvedMainId(guid); return 0; }
             double now = EditorApplication.timeSinceStartup;
             lock (_cacheSync)
             {
-                if (_resolvedMainIdCache.TryGetValue(guid, out var cached) &&
-                    string.Equals(cached.AssetPath, currentPath, StringComparison.OrdinalIgnoreCase) &&
-                    cached.MainLocalFileId != 0)
-                {
-                    return cached.MainLocalFileId;
-                }
-
-                if (_failedMainIdCache.TryGetValue(guid, out var failed) &&
-                    string.Equals(failed.AssetPath, currentPath, StringComparison.OrdinalIgnoreCase) &&
-                    now < failed.ExpiresAt)
-                {
+                if (_resolvedMainIdCache.TryGetValue(guid, out var c) && string.Equals(c.AssetPath, path, StringComparison.OrdinalIgnoreCase) && c.MainLocalFileId != 0)
+                    return c.MainLocalFileId;
+                if (_failedMainIdCache.TryGetValue(guid, out var f) && string.Equals(f.AssetPath, path, StringComparison.OrdinalIgnoreCase) && now < f.ExpiresAt)
                     return 0;
-                }
             }
-
-            var resolved = _mainIdentityResolver(currentPath);
-            if (!resolved.Valid ||
-                !string.Equals(resolved.Guid, guid, StringComparison.OrdinalIgnoreCase) ||
-                resolved.MainLocalFileId == 0)
+            var r = _mainIdentityResolver(path);
+            if (!r.Valid || !string.Equals(r.Guid, guid, StringComparison.OrdinalIgnoreCase) || r.MainLocalFileId == 0)
             {
-                lock (_cacheSync)
-                    _failedMainIdCache[guid] = (currentPath, now + FailedResolveBackoffSeconds);
+                lock (_cacheSync) _failedMainIdCache[guid] = (path, now + FailedResolveBackoffSeconds);
                 return 0;
             }
-
-            lock (_cacheSync)
-            {
-                _failedMainIdCache.Remove(guid);
-                _resolvedMainIdCache[guid] = (currentPath, resolved.MainLocalFileId);
-            }
-
-            return resolved.MainLocalFileId;
+            lock (_cacheSync) { _failedMainIdCache.Remove(guid); _resolvedMainIdCache[guid] = (path, r.MainLocalFileId); }
+            return r.MainLocalFileId;
         }
 
-        private static (bool Valid, string Guid, long MainLocalFileId) ResolveMainIdentityDefault(string assetPath)
-        {
-            if (AssetIdentityUtility.TryCaptureFromPath(
-                    assetPath,
-                    out string actualGuid,
-                    out long mainLocalFileId,
-                    out _,
-                    out _,
-                    out _,
-                    out _))
-            {
-                return (true, actualGuid, mainLocalFileId);
-            }
-
-            return (false, string.Empty, 0);
-        }
+        private static (bool Valid, string Guid, long MainLocalFileId) ResolveMainIdentityDefault(string assetPath) =>
+            AssetIdentityUtility.TryCaptureFromPath(assetPath, out string g, out long id, out _, out _, out _, out _)
+                ? (true, g, id) : (false, string.Empty, 0);
     }
 
     internal sealed class FavoritesIntegrationAssetPostprocessor : AssetPostprocessor
     {
-        private static void OnPostprocessAllAssets(
-            string[] importedAssets,
-            string[] deletedAssets,
-            string[] movedAssets,
-            string[] movedFromAssetPaths)
-        {
-            FavoritesDataToolkitIntegration.BroadcastAssetPathsChanged(
-                importedAssets,
-                deletedAssets,
-                movedAssets,
-                movedFromAssetPaths);
-        }
+        private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom) =>
+            FavoritesDataToolkitIntegration.BroadcastAssetPathsChanged(imported, deleted, moved, movedFrom);
     }
 }

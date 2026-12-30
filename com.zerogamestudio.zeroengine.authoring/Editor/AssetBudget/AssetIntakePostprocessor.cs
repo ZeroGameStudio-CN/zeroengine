@@ -7,10 +7,13 @@ namespace ZeroEngine.AssetBudget
     /// <summary>
     /// Opt-in first-import standardizer for new textures, audio clips, and 3D models.
     /// Safety invariants:
-    /// - Strictly gated on <c>assetImporter.importSettingsMissing</c> so existing assets are never mutated on reimport.
-    /// - Opt-in via an enabled <see cref="AssetIntakeProfile"/> asset (instant zero-cost no-op when absent).
-    /// - Does NOT override <c>GetVersion()</c> so installing or updating never triggers a project-wide reimport storm.
+    /// - Default-off behind <c>ZE_ASSET_INTAKE_ENABLED</c> so installing or upgrading the package
+    ///   never introduces an <see cref="AssetPostprocessor"/> callback hash change or AIP V2
+    ///   project-wide reimport storm in consumer projects.
+    /// - When enabled, strictly gated on <c>assetImporter.importSettingsMissing</c> and an enabled
+    ///   <see cref="AssetIntakeProfile"/> asset so existing assets are never mutated on reimport.
     /// </summary>
+#if ZE_ASSET_INTAKE_ENABLED
     public sealed class AssetIntakePostprocessor : AssetPostprocessor
     {
         private static bool s_profileCacheLoaded;
@@ -241,4 +244,10 @@ namespace ZeroEngine.AssetBudget
             }
         }
     }
+#else
+    public static class AssetIntakePostprocessor
+    {
+        public static void InvalidateProfileCache() { }
+    }
+#endif
 }

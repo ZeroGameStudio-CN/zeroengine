@@ -317,6 +317,7 @@ namespace ZeroEngine.AssetBudget.Tests
                 Assert.That(AssetIntakeRules.ClassifyTextureRole($"{_tempFolder}/Models/Rock_Normal.png", intakeProfile), Is.EqualTo(TextureIntakeRole.PbrNormal));
                 Assert.That(AssetIntakeRules.ClassifyAudioRole($"{_tempFolder}/BGM/Theme.wav", intakeProfile), Is.EqualTo(AudioIntakeRole.Bgm));
 
+#if ZE_ASSET_INTAKE_ENABLED
                 // First import of new assets under matching folders
                 Directory.CreateDirectory($"{_tempFolder}/Pixel");
                 Directory.CreateDirectory($"{_tempFolder}/UI");
@@ -356,6 +357,10 @@ namespace ZeroEngine.AssetBudget.Tests
                 pxImp.SaveAndReimport();
                 var pxAfterReimport = (TextureImporter)AssetImporter.GetAtPath(pixelPath);
                 Assert.That(pxAfterReimport.filterMode, Is.EqualTo(FilterMode.Bilinear), "Existing asset .meta must never be overwritten on reimport.");
+#else
+                Assert.That(typeof(AssetPostprocessor).IsAssignableFrom(typeof(AssetIntakePostprocessor)), Is.False,
+                    "AssetIntakePostprocessor must remain default-off unless ZE_ASSET_INTAKE_ENABLED is defined to prevent AIP V2 reimport storms.");
+#endif
             }
             finally
             {

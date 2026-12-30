@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEngine;
@@ -9,539 +8,206 @@ namespace ZeroEngine.Editor.Dashboard
 {
     internal static partial class DashboardCatalogBuilder
     {
-        private static readonly Regex ModuleIdPattern = new Regex(
-            "^[a-z0-9]+(?:[.-][a-z0-9]+)*$",
-            RegexOptions.CultureInvariant);
+        private static readonly Regex ModuleIdPattern = new("^[a-z0-9]+(?:[.-][a-z0-9]+)*$", RegexOptions.CultureInvariant);
+        private static readonly Regex EntryIdPattern = new("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant);
+        private static readonly Regex FullEntryIdPattern = new("^[a-z0-9]+(?:[.-][a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant);
+        private static readonly Regex EntriesFieldPattern = new("\\\"entries\\\"\\s*:", RegexOptions.CultureInvariant);
+        private static readonly Regex ShortcutSuffixPattern = new("\\s[%#&_][^\\s]*$", RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> LegacyCategories = new(StringComparer.Ordinal) { "authoring", "diagnostics", "setup", "documentation" };
+        private static readonly HashSet<string> CategoriesV2 = new(StringComparer.Ordinal) { "authoring", "data-localization", "assets-build", "diagnostics", "test-release", "system-setup" };
 
-        private static readonly Regex EntryIdPattern = new Regex(
-            "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex FullEntryIdPattern = new Regex(
-            "^[a-z0-9]+(?:[.-][a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*$",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex EntriesFieldPattern = new Regex(
-            "\\\"entries\\\"\\s*:",
-            RegexOptions.CultureInvariant);
-
-        private static readonly Regex ShortcutSuffixPattern = new Regex(
-            "\\s[%#&_][^\\s]*$",
-            RegexOptions.CultureInvariant);
-
-        private static readonly HashSet<string> LegacyCategories = new HashSet<string>(StringComparer.Ordinal)
+        internal static DashboardCatalog Build(IReadOnlyList<DashboardDescriptorSource> sources, IReadOnlyList<DashboardInstalledPackage> installedPackages)
         {
-            "authoring",
-            "diagnostics",
-            "setup",
-            "documentation"
-        };
-
-        private static readonly HashSet<string> CategoriesV2 = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "authoring",
-            "data-localization",
-            "assets-build",
-            "diagnostics",
-            "test-release",
-            "system-setup"
-        };
-
-        internal static DashboardCatalog Build(
-            IReadOnlyList<DashboardDescriptorSource> sources,
-            IReadOnlyList<DashboardInstalledPackage> installedPackages)
-        {
-            sources = sources ?? Array.Empty<DashboardDescriptorSource>();
-            installedPackages = installedPackages ?? Array.Empty<DashboardInstalledPackage>();
-
+            sources ??= Array.Empty<DashboardDescriptorSource>();
+            installedPackages ??= Array.Empty<DashboardInstalledPackage>();
             var diagnostics = new List<DashboardDiagnostic>();
-            var installedNames = new HashSet<string>(
-                installedPackages.Select(package => package.Name),
-                StringComparer.Ordinal);
-            var parsedModules = new List<DashboardModule>();
+            var installedNames = new HashSet<string>(installedPackages.Select(p => p.Name), StringComparer.Ordinal);
+            var parsed = sources.OrderBy(s => s.SourcePath, StringComparer.Ordinal).Select(s => Parse(s, installedNames, diagnostics)).Where(m => m != null).ToList();
 
-            foreach (DashboardDescriptorSource source in sources.OrderBy(item => item.SourcePath, StringComparer.Ordinal))
-            {
-                DashboardModule module = Parse(source, installedNames, diagnostics);
-                if (module != null)
-                    parsedModules.Add(module);
-            }
+            var dupModIds = new HashSet<string>(parsed.GroupBy(m => m.ModuleId, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key), StringComparer.Ordinal);
+            foreach (var m in parsed.Where(m => dupModIds.Contains(m.ModuleId)))
+                diagnostics.Add(Error("duplicate-module-id", $"Multiple descriptors declare moduleId '{m.ModuleId}'; all are isolated.", m.Source.SourcePath, m.ModuleId));
 
-            var duplicateModuleIds = new HashSet<string>(
-                parsedModules.GroupBy(module => module.ModuleId, StringComparer.Ordinal)
-                    .Where(group => group.Count() > 1)
-                    .Select(group => group.Key),
-                StringComparer.Ordinal);
-
-            foreach (DashboardModule module in parsedModules.Where(module => duplicateModuleIds.Contains(module.ModuleId)))
-            {
-                diagnostics.Add(Error(
-                    "duplicate-module-id",
-                    "Multiple descriptors declare moduleId '" + module.ModuleId + "'; all are isolated.",
-                    module.Source.SourcePath,
-                    module.ModuleId));
-            }
-
-            List<DashboardModule> activeModules = parsedModules
-                .Where(module => !duplicateModuleIds.Contains(module.ModuleId))
-                .ToList();
-            List<DashboardEntry> entries = activeModules.SelectMany(module => module.Entries).ToList();
-
+            var active = parsed.Where(m => !dupModIds.Contains(m.ModuleId)).ToList();
+            var entries = active.SelectMany(m => m.Entries).ToList();
             IsolateEntryConflicts(entries, diagnostics);
             IsolateActionBindingConflicts(entries, diagnostics);
-            ValidateMountTargets(activeModules, entries, diagnostics);
-            ApplyReplacements(activeModules, entries, installedNames, diagnostics);
+            ValidateMountTargets(active, entries, diagnostics);
+            ApplyReplacements(active, entries, installedNames, diagnostics);
             ValidateSurfaceGroups(entries, diagnostics);
 
-            DashboardEntry[] displayEntries = entries.Where(entry => !entry.Isolated).ToArray();
+            var displayEntries = entries.Where(e => !e.Isolated).ToArray();
+            var orderedModules = active
+                .OrderBy(m => m.Order).ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.ModuleId, StringComparer.Ordinal)
+                .Select(m => new DashboardModule(
+                    m.ModuleId, m.DisplayName, m.Description, m.Order, m.DocumentationPath, m.DocumentationUrl, m.Source,
+                    m.Entries.Where(e => !e.Isolated).OrderBy(e => e.Order).ThenBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.FullId, StringComparer.Ordinal).ToArray(),
+                    displayEntries.Where(e => e.DisplayModuleId == m.ModuleId).OrderBy(e => e.Order).ThenBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.FullId, StringComparer.Ordinal).ToArray(),
+                    m.Panels.OrderBy(p => p.Order).ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.FullId, StringComparer.Ordinal).ToArray(),
+                    m.SchemaVersion, m.Scope, m.ProjectId, m.ProjectDisplayName)).ToArray();
 
-            DashboardModule[] orderedModules = activeModules
-                .OrderBy(module => module.Order)
-                .ThenBy(module => module.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(module => module.ModuleId, StringComparer.Ordinal)
-                .Select(module => new DashboardModule(
-                    module.ModuleId,
-                    module.DisplayName,
-                    module.Description,
-                    module.Order,
-                    module.DocumentationPath,
-                    module.DocumentationUrl,
-                    module.Source,
-                    module.Entries
-                        .Where(entry => !entry.Isolated)
-                        .OrderBy(entry => entry.Order)
-                        .ThenBy(entry => entry.DisplayName, StringComparer.OrdinalIgnoreCase)
-                        .ThenBy(entry => entry.FullId, StringComparer.Ordinal)
-                        .ToArray(),
-                    displayEntries
-                        .Where(entry => string.Equals(entry.DisplayModuleId, module.ModuleId, StringComparison.Ordinal))
-                        .OrderBy(entry => entry.Order)
-                        .ThenBy(entry => entry.DisplayName, StringComparer.OrdinalIgnoreCase)
-                        .ThenBy(entry => entry.FullId, StringComparer.Ordinal)
-                        .ToArray(),
-                    module.Panels
-                        .OrderBy(panel => panel.Order)
-                        .ThenBy(panel => panel.DisplayName, StringComparer.OrdinalIgnoreCase)
-                        .ThenBy(panel => panel.FullId, StringComparer.Ordinal)
-                        .ToArray(),
-                    module.SchemaVersion,
-                    module.Scope,
-                    module.ProjectId,
-                    module.ProjectDisplayName))
-                .ToArray();
-
-            DashboardInstalledPackage[] orderedPackages = installedPackages
-                .OrderBy(package => package.Name, StringComparer.Ordinal)
-                .ToArray();
-            DashboardDiagnostic[] orderedDiagnostics = diagnostics
-                .OrderByDescending(item => item.Severity)
-                .ThenBy(item => item.SourcePath, StringComparer.Ordinal)
-                .ThenBy(item => item.Code, StringComparer.Ordinal)
-                .ThenBy(item => item.EntryId, StringComparer.Ordinal)
-                .ToArray();
-
-            return new DashboardCatalog(orderedModules, orderedPackages, orderedDiagnostics);
+            return new DashboardCatalog(
+                orderedModules,
+                installedPackages.OrderBy(p => p.Name, StringComparer.Ordinal).ToArray(),
+                diagnostics.OrderByDescending(i => i.Severity).ThenBy(i => i.SourcePath, StringComparer.Ordinal).ThenBy(i => i.Code, StringComparer.Ordinal).ThenBy(i => i.EntryId, StringComparer.Ordinal).ToArray());
         }
 
-        private static DashboardModule Parse(
-            DashboardDescriptorSource source,
-            HashSet<string> installedPackageNames,
-            List<DashboardDiagnostic> diagnostics)
+        private static DashboardModule Parse(DashboardDescriptorSource source, HashSet<string> installedNames, List<DashboardDiagnostic> diagnostics)
         {
-            var errors = new List<string>();
-            if (!string.IsNullOrEmpty(source.ReadError))
-            {
-                diagnostics.Add(Error("descriptor-read-failed", source.ReadError, source.SourcePath));
-                return null;
-            }
-
-            if (string.IsNullOrWhiteSpace(source.Json))
-            {
-                diagnostics.Add(Error("descriptor-empty", "Descriptor is empty.", source.SourcePath));
-                return null;
-            }
-
+            if (!string.IsNullOrEmpty(source.ReadError)) { diagnostics.Add(Error("descriptor-read-failed", source.ReadError, source.SourcePath)); return null; }
+            if (string.IsNullOrWhiteSpace(source.Json)) { diagnostics.Add(Error("descriptor-empty", "Descriptor is empty.", source.SourcePath)); return null; }
             DashboardDescriptorData data;
-            try
-            {
-                data = JsonUtility.FromJson<DashboardDescriptorData>(source.Json);
-            }
-            catch (Exception exception)
-            {
-                diagnostics.Add(Error("descriptor-json-invalid", exception.Message, source.SourcePath));
-                return null;
-            }
+            try { data = JsonUtility.FromJson<DashboardDescriptorData>(source.Json); }
+            catch (Exception ex) { diagnostics.Add(Error("descriptor-json-invalid", ex.Message, source.SourcePath)); return null; }
+            if (data == null) { diagnostics.Add(Error("descriptor-json-invalid", "Descriptor JSON did not produce an object.", source.SourcePath)); return null; }
 
-            if (data == null)
-            {
-                diagnostics.Add(Error("descriptor-json-invalid", "Descriptor JSON did not produce an object.", source.SourcePath));
-                return null;
-            }
-
-            string moduleId = Trim(data.moduleId);
-            string displayName = Trim(data.displayName);
+            var errors = new List<string>();
+            string moduleId = Trim(data.moduleId), displayName = Trim(data.displayName);
             bool isV2 = data.schemaVersion == 2;
 
-            if (data.schemaVersion != 1 && !isV2)
-                errors.Add("schemaVersion must be 1 or 2.");
-            if (!ModuleIdPattern.IsMatch(moduleId))
-                errors.Add("moduleId must be a lowercase ASCII stable ID.");
-            if (string.IsNullOrEmpty(displayName))
-                errors.Add("displayName is required.");
-            if (ContainsMarkup(data.description))
-                errors.Add("description must not contain markup.");
-            if (!EntriesFieldPattern.IsMatch(source.Json) || data.entries == null)
-                errors.Add("entries must be present as an array.");
-
-            if (source.Kind == DashboardSourceKind.Package &&
-                !string.Equals(moduleId, source.PackageName, StringComparison.Ordinal))
-            {
-                errors.Add("Package descriptor moduleId must equal PackageInfo.name.");
-            }
-
-            if (source.Kind == DashboardSourceKind.Project && installedPackageNames.Contains(moduleId))
-                errors.Add("Project descriptor moduleId must not impersonate an installed package.");
+            if (data.schemaVersion != 1 && !isV2) errors.Add("schemaVersion must be 1 or 2.");
+            if (!ModuleIdPattern.IsMatch(moduleId)) errors.Add("moduleId must be a lowercase ASCII stable ID.");
+            if (string.IsNullOrEmpty(displayName)) errors.Add("displayName is required.");
+            if (ContainsMarkup(data.description)) errors.Add("description must not contain markup.");
+            if (!EntriesFieldPattern.IsMatch(source.Json) || data.entries == null) errors.Add("entries must be present as an array.");
+            if (source.Kind == DashboardSourceKind.Package && moduleId != source.PackageName) errors.Add("Package descriptor moduleId must equal PackageInfo.name.");
+            if (source.Kind == DashboardSourceKind.Project && installedNames.Contains(moduleId)) errors.Add("Project descriptor moduleId must not impersonate an installed package.");
 
             DashboardModuleScope scope = DashboardModuleScope.Universal;
-            string projectId = string.Empty;
-            string projectDisplayName = string.Empty;
+            string projectId = string.Empty, projectDisplayName = string.Empty;
             if (isV2)
             {
-                if (!TryParseScope(data.scope, out scope))
-                    errors.Add("scope must be universal or project.");
-                projectId = Trim(data.projectId);
-                projectDisplayName = Trim(data.projectDisplayName);
+                if (!TryParseScope(data.scope, out scope)) errors.Add("scope must be universal or project.");
+                projectId = Trim(data.projectId); projectDisplayName = Trim(data.projectDisplayName);
                 if (scope == DashboardModuleScope.Project)
                 {
-                    if (!ModuleIdPattern.IsMatch(projectId))
-                        errors.Add("projectId must be a lowercase ASCII stable ID for project scope.");
-                    if (string.IsNullOrEmpty(projectDisplayName) || ContainsMarkup(projectDisplayName))
-                        errors.Add("projectDisplayName is required and must not contain markup for project scope.");
+                    if (!ModuleIdPattern.IsMatch(projectId)) errors.Add("projectId must be a lowercase ASCII stable ID for project scope.");
+                    if (string.IsNullOrEmpty(projectDisplayName) || ContainsMarkup(projectDisplayName)) errors.Add("projectDisplayName is required and must not contain markup for project scope.");
                 }
                 else if (!string.IsNullOrEmpty(projectId) || !string.IsNullOrEmpty(projectDisplayName))
-                {
                     errors.Add("universal scope must not declare projectId or projectDisplayName.");
-                }
             }
 
-            string documentationRoot = isV2 && source.Kind == DashboardSourceKind.Project
-                ? source.ProjectRootPath
-                : source.RootPath;
-            string documentationPath = ValidateDocumentationPath(data.documentationPath, documentationRoot, errors);
-            string documentationUrl = ValidateDocumentationUrl(data.documentationUrl, errors);
+            string docRoot = isV2 && source.Kind == DashboardSourceKind.Project ? source.ProjectRootPath : source.RootPath;
+            string docPath = ValidateDocumentationPath(data.documentationPath, docRoot, errors);
+            string docUrl = ValidateDocumentationUrl(data.documentationUrl, errors);
             var entries = new List<DashboardEntry>();
             var entryIds = new HashSet<string>(StringComparer.Ordinal);
+            if (data.entries != null)
+                for (int i = 0; i < data.entries.Length; i++)
+                {
+                    var e = ParseEntry(data.entries[i], moduleId, source.SourcePath, docRoot, data.schemaVersion, i, errors);
+                    if (e != null) { if (!entryIds.Add(e.Id)) errors.Add($"entries contains duplicate id '{e.Id}'."); entries.Add(e); }
+                }
+
             var panels = new List<DashboardPanel>();
             var panelIds = new HashSet<string>(StringComparer.Ordinal);
-
-            if (data.entries != null)
-            {
-                for (int index = 0; index < data.entries.Length; index++)
-                {
-                    DashboardEntry entry = ParseEntry(
-                        data.entries[index],
-                        moduleId,
-                        source.SourcePath,
-                        documentationRoot,
-                        data.schemaVersion,
-                        index,
-                        errors);
-                    if (entry == null)
-                        continue;
-                    if (!entryIds.Add(entry.Id))
-                        errors.Add("entries contains duplicate id '" + entry.Id + "'.");
-                    entries.Add(entry);
-                }
-            }
-
             if (data.panels != null)
-            {
-                for (int index = 0; index < data.panels.Length; index++)
+                for (int i = 0; i < data.panels.Length; i++)
                 {
-                    DashboardPanel panel = ParsePanel(data.panels[index], moduleId, source.SourcePath, index, errors);
-                    if (panel == null)
-                        continue;
-                    if (!panelIds.Add(panel.Id))
-                        errors.Add("panels contains duplicate id '" + panel.Id + "'.");
-                    panels.Add(panel);
+                    var p = ParsePanel(data.panels[i], moduleId, source.SourcePath, i, errors);
+                    if (p != null) { if (!panelIds.Add(p.Id)) errors.Add($"panels contains duplicate id '{p.Id}'."); panels.Add(p); }
                 }
-            }
 
-            if (errors.Count > 0)
-            {
-                diagnostics.Add(Error(
-                    "descriptor-invalid",
-                    string.Join(" ", errors.Distinct()),
-                    source.SourcePath,
-                    moduleId));
-                return null;
-            }
-
-            if (!isV2)
-            {
-                diagnostics.Add(new DashboardDiagnostic(
-                    DashboardDiagnosticSeverity.Warning,
-                    "legacy-schema-v1",
-                    "Schema v1 entry execution is deprecated and supported only through Dashboard 4.x.",
-                    source.SourcePath,
-                    moduleId));
-            }
-
-            return new DashboardModule(
-                moduleId,
-                displayName,
-                data.description ?? string.Empty,
-                data.order,
-                documentationPath,
-                documentationUrl,
-                source,
-                entries,
-                panels: panels,
-                schemaVersion: data.schemaVersion,
-                scope: scope,
-                projectId: projectId,
-                projectDisplayName: projectDisplayName);
+            if (errors.Count > 0) { diagnostics.Add(Error("descriptor-invalid", string.Join(" ", errors.Distinct()), source.SourcePath, moduleId)); return null; }
+            if (!isV2) diagnostics.Add(new DashboardDiagnostic(DashboardDiagnosticSeverity.Warning, "legacy-schema-v1", "Schema v1 entry execution is deprecated and supported only through Dashboard 4.x.", source.SourcePath, moduleId));
+            return new DashboardModule(moduleId, displayName, data.description ?? string.Empty, data.order, docPath, docUrl, source, entries, panels: panels, schemaVersion: data.schemaVersion, scope: scope, projectId: projectId, projectDisplayName: projectDisplayName);
         }
 
-        private static DashboardEntry ParseEntry(
-            DashboardEntryData data,
-            string moduleId,
-            string sourcePath,
-            string documentationRoot,
-            int schemaVersion,
-            int index,
-            List<string> errors)
+        private static DashboardEntry ParseEntry(DashboardEntryData d, string moduleId, string sourcePath, string docRoot, int schemaVersion, int index, List<string> errors)
         {
-            if (data == null)
-            {
-                errors.Add("entries[" + index + "] must be an object.");
-                return null;
-            }
-
-            string prefix = "entries[" + index + "] ";
-            string id = Trim(data.id);
-            string displayName = Trim(data.displayName);
-            string category = Trim(data.category);
-            string menuPath = Trim(data.menuPath);
-            string confirmation = Trim(data.confirmation);
-            string mountModuleId = Trim(data.mountModuleId);
-            string section = Trim(data.section);
-            string surfaceId = Trim(data.surfaceId);
-            string surfaceDisplayName = Trim(data.surfaceDisplayName);
-            string surfaceActionLabel = Trim(data.surfaceActionLabel);
-            string usage = Trim(data.usage);
-            string providerId = Trim(data.providerId);
-            string actionId = Trim(data.actionId);
+            string px = $"entries[{index}] ";
+            if (d == null) { errors.Add($"entries[{index}] must be an object."); return null; }
+            string id = Trim(d.id), displayName = Trim(d.displayName), category = Trim(d.category), menuPath = Trim(d.menuPath);
+            string confirmation = Trim(d.confirmation), mountMod = Trim(d.mountModuleId), section = Trim(d.section);
+            string surfaceId = Trim(d.surfaceId), surfaceName = Trim(d.surfaceDisplayName), surfaceAct = Trim(d.surfaceActionLabel);
+            string usage = Trim(d.usage), providerId = Trim(d.providerId), actionId = Trim(d.actionId);
             bool isV2 = schemaVersion == 2;
 
-            if (!EntryIdPattern.IsMatch(id))
-                errors.Add(prefix + "id must be lowercase kebab-case.");
-            if (string.IsNullOrEmpty(displayName))
-                errors.Add(prefix + "displayName is required.");
-            if (ContainsMarkup(data.description))
-                errors.Add(prefix + "description must not contain markup.");
-            if (ContainsMarkup(usage))
-                errors.Add(prefix + "usage must not contain markup.");
-            if (!string.IsNullOrEmpty(mountModuleId) && !ModuleIdPattern.IsMatch(mountModuleId))
-                errors.Add(prefix + "mountModuleId must be a lowercase ASCII stable ID.");
-            if (!string.IsNullOrEmpty(surfaceId) && !EntryIdPattern.IsMatch(surfaceId))
-                errors.Add(prefix + "surfaceId must be lowercase kebab-case.");
-            if (ContainsMarkup(section))
-                errors.Add(prefix + "section must not contain markup.");
-            if (ContainsMarkup(surfaceDisplayName))
-                errors.Add(prefix + "surfaceDisplayName must not contain markup.");
-            if (ContainsMarkup(surfaceActionLabel))
-                errors.Add(prefix + "surfaceActionLabel must not contain markup.");
-            if (!(isV2 ? CategoriesV2 : LegacyCategories).Contains(category))
-                errors.Add(prefix + "category is invalid.");
-            if (!TryParseKind(data.kind, out DashboardEntryKind kind))
-                errors.Add(prefix + "kind is invalid.");
-            if (!TryParseSafety(data.safety, out DashboardEntrySafety safety))
-                errors.Add(prefix + "safety is invalid.");
-            if (!TryParseAvailability(data.availability, out DashboardEntryAvailability availability))
-                errors.Add(prefix + "availability is invalid.");
-            if (kind == DashboardEntryKind.Window && safety != DashboardEntrySafety.Navigation)
-                errors.Add(prefix + "window entries must use navigation safety.");
-            if ((safety == DashboardEntrySafety.ProjectWrite || safety == DashboardEntrySafety.Destructive) &&
-                string.IsNullOrEmpty(confirmation))
-            {
-                errors.Add(prefix + "confirmation is required for write-capable entries.");
-            }
+            if (!EntryIdPattern.IsMatch(id)) errors.Add(px + "id must be lowercase kebab-case.");
+            if (string.IsNullOrEmpty(displayName)) errors.Add(px + "displayName is required.");
+            if (ContainsMarkup(d.description)) errors.Add(px + "description must not contain markup.");
+            if (ContainsMarkup(usage)) errors.Add(px + "usage must not contain markup.");
+            if (!string.IsNullOrEmpty(mountMod) && !ModuleIdPattern.IsMatch(mountMod)) errors.Add(px + "mountModuleId must be a lowercase ASCII stable ID.");
+            if (!string.IsNullOrEmpty(surfaceId) && !EntryIdPattern.IsMatch(surfaceId)) errors.Add(px + "surfaceId must be lowercase kebab-case.");
+            if (ContainsMarkup(section)) errors.Add(px + "section must not contain markup.");
+            if (ContainsMarkup(surfaceName)) errors.Add(px + "surfaceDisplayName must not contain markup.");
+            if (ContainsMarkup(surfaceAct)) errors.Add(px + "surfaceActionLabel must not contain markup.");
+            if (!(isV2 ? CategoriesV2 : LegacyCategories).Contains(category)) errors.Add(px + "category is invalid.");
+            if (!TryParseKind(d.kind, out var kind)) errors.Add(px + "kind is invalid.");
+            if (!TryParseSafety(d.safety, out var safety)) errors.Add(px + "safety is invalid.");
+            if (!TryParseAvailability(d.availability, out var availability)) errors.Add(px + "availability is invalid.");
+            if (kind == DashboardEntryKind.Window && safety != DashboardEntrySafety.Navigation) errors.Add(px + "window entries must use navigation safety.");
+            if ((safety == DashboardEntrySafety.ProjectWrite || safety == DashboardEntrySafety.Destructive) && string.IsNullOrEmpty(confirmation))
+                errors.Add(px + "confirmation is required for write-capable entries.");
 
-            DashboardEntryExecutionKind executionKind = DashboardEntryExecutionKind.LegacyMenu;
-            DashboardEntryVisibility visibility = DashboardEntryVisibility.Primary;
-            DashboardEntryContentType contentType = DashboardEntryContentType.Action;
+            var execKind = DashboardEntryExecutionKind.LegacyMenu;
+            var visibility = DashboardEntryVisibility.Primary;
+            var contentType = DashboardEntryContentType.Action;
             if (isV2)
             {
-                if (!string.IsNullOrEmpty(menuPath))
-                    errors.Add(prefix + "menuPath is not allowed in schema v2.");
-                if (!string.Equals(Trim(data.executionKind), "provider", StringComparison.Ordinal))
-                    errors.Add(prefix + "executionKind must be provider in schema v2.");
-                else
-                    executionKind = DashboardEntryExecutionKind.Provider;
-                if (!ModuleIdPattern.IsMatch(providerId))
-                    errors.Add(prefix + "providerId must be a lowercase ASCII stable ID.");
-                if (!EntryIdPattern.IsMatch(actionId))
-                    errors.Add(prefix + "actionId must be lowercase kebab-case.");
-                if (!TryParseVisibility(data.visibility, out visibility))
-                    errors.Add(prefix + "visibility is invalid.");
-                if (!TryParseContentType(data.contentType, out contentType))
-                    errors.Add(prefix + "contentType must be action or reference.");
-                if (safety == DashboardEntrySafety.Destructive && visibility != DashboardEntryVisibility.Maintenance)
-                    errors.Add(prefix + "destructive entries must use maintenance visibility.");
-                if (safety == DashboardEntrySafety.ProjectWrite && visibility == DashboardEntryVisibility.Primary)
-                    errors.Add(prefix + "project-write entries must use advanced or maintenance visibility.");
-                if (contentType == DashboardEntryContentType.Reference &&
-                    safety != DashboardEntrySafety.Navigation && safety != DashboardEntrySafety.ReadOnly)
+                if (!string.IsNullOrEmpty(menuPath)) errors.Add(px + "menuPath is not allowed in schema v2.");
+                if (Trim(d.executionKind) != "provider") errors.Add(px + "executionKind must be provider in schema v2.");
+                else execKind = DashboardEntryExecutionKind.Provider;
+                if (!ModuleIdPattern.IsMatch(providerId)) errors.Add(px + "providerId must be a lowercase ASCII stable ID.");
+                if (!EntryIdPattern.IsMatch(actionId)) errors.Add(px + "actionId must be lowercase kebab-case.");
+                if (!TryParseVisibility(d.visibility, out visibility)) errors.Add(px + "visibility is invalid.");
+                if (!TryParseContentType(d.contentType, out contentType)) errors.Add(px + "contentType must be action or reference.");
+                if (safety == DashboardEntrySafety.Destructive && visibility != DashboardEntryVisibility.Maintenance) errors.Add(px + "destructive entries must use maintenance visibility.");
+                if (safety == DashboardEntrySafety.ProjectWrite && visibility == DashboardEntryVisibility.Primary) errors.Add(px + "project-write entries must use advanced or maintenance visibility.");
+                if (contentType == DashboardEntryContentType.Reference && safety != DashboardEntrySafety.Navigation && safety != DashboardEntrySafety.ReadOnly)
+                    errors.Add(px + "reference entries must use navigation or read-only safety.");
+            }
+            else if (!IsValidMenuPath(menuPath)) errors.Add(px + "menuPath must be a full path without a shortcut suffix.");
+
+            var keywords = new List<string>();
+            if (d.legacyKeywords != null)
+                foreach (string raw in d.legacyKeywords)
                 {
-                    errors.Add(prefix + "reference entries must use navigation or read-only safety.");
+                    string kw = Trim(raw);
+                    if (string.IsNullOrEmpty(kw) || ContainsMarkup(kw)) errors.Add(px + "legacyKeywords must contain non-empty text without markup.");
+                    else if (!keywords.Contains(kw, StringComparer.OrdinalIgnoreCase)) keywords.Add(kw);
                 }
-            }
-            else if (!IsValidMenuPath(menuPath))
-            {
-                errors.Add(prefix + "menuPath must be a full path without a shortcut suffix.");
-            }
 
-            var legacyKeywords = new List<string>();
-            if (data.legacyKeywords != null)
-            {
-                foreach (string rawKeyword in data.legacyKeywords)
+            var docErrs = new List<string>();
+            string docPath = isV2 ? ValidateDocumentationPath(d.documentationPath, docRoot, docErrs) : string.Empty;
+            string docUrl = isV2 ? ValidateDocumentationUrl(d.documentationUrl, docErrs) : string.Empty;
+            foreach (string err in docErrs) errors.Add(px + err);
+
+            var replaces = new List<string>();
+            if (d.replaces != null)
+                foreach (string raw in d.replaces)
                 {
-                    string keyword = Trim(rawKeyword);
-                    if (string.IsNullOrEmpty(keyword) || ContainsMarkup(keyword))
-                    {
-                        errors.Add(prefix + "legacyKeywords must contain non-empty text without markup.");
-                        continue;
-                    }
-                    if (!legacyKeywords.Contains(keyword, StringComparer.OrdinalIgnoreCase))
-                        legacyKeywords.Add(keyword);
+                    string r = Trim(raw);
+                    if (!FullEntryIdPattern.IsMatch(r)) errors.Add(px + $"replaces contains invalid full entry ID '{r}'.");
+                    else if (!replaces.Contains(r, StringComparer.Ordinal)) replaces.Add(r);
                 }
-            }
 
-            var documentationErrors = new List<string>();
-            string documentationPath = isV2
-                ? ValidateDocumentationPath(data.documentationPath, documentationRoot, documentationErrors)
-                : string.Empty;
-            string documentationUrl = isV2
-                ? ValidateDocumentationUrl(data.documentationUrl, documentationErrors)
-                : string.Empty;
-            foreach (string documentationError in documentationErrors)
-                errors.Add(prefix + documentationError);
-
-            var replacements = new List<string>();
-            if (data.replaces != null)
-            {
-                foreach (string rawReplacement in data.replaces)
-                {
-                    string replacement = Trim(rawReplacement);
-                    if (!FullEntryIdPattern.IsMatch(replacement))
-                    {
-                        errors.Add(prefix + "replaces contains invalid full entry ID '" + replacement + "'.");
-                        continue;
-                    }
-
-                    if (!replacements.Contains(replacement, StringComparer.Ordinal))
-                        replacements.Add(replacement);
-                }
-            }
-
-            return new DashboardEntry(
-                moduleId,
-                id,
-                displayName,
-                data.description,
-                category,
-                kind,
-                menuPath,
-                data.order,
-                safety,
-                confirmation,
-                availability,
-                replacements,
-                mountModuleId,
-                sourcePath,
-                section,
-                surfaceId,
-                surfaceDisplayName,
-                surfaceActionLabel,
-                data.surfaceDefault,
-                usage,
-                executionKind,
-                providerId,
-                actionId,
-                visibility,
-                legacyKeywords,
-                documentationPath,
-                documentationUrl,
-                contentType);
+            return new DashboardEntry(moduleId, id, displayName, d.description, category, kind, menuPath, d.order, safety, confirmation, availability, replaces, mountMod, sourcePath, section, surfaceId, surfaceName, surfaceAct, d.surfaceDefault, usage, execKind, providerId, actionId, visibility, keywords, docPath, docUrl, contentType);
         }
 
-        private static DashboardPanel ParsePanel(
-            DashboardPanelData data,
-            string moduleId,
-            string sourcePath,
-            int index,
-            List<string> errors)
+        private static DashboardPanel ParsePanel(DashboardPanelData d, string moduleId, string sourcePath, int index, List<string> errors)
         {
-            if (data == null)
-            {
-                errors.Add("panels[" + index + "] must be an object.");
-                return null;
-            }
-
-            string prefix = "panels[" + index + "] ";
-            string id = Trim(data.id);
-            string displayName = Trim(data.displayName);
-            string description = Trim(data.description);
-            string usage = Trim(data.usage);
-            string section = Trim(data.section);
-            string providerId = Trim(data.providerId);
-            var zeroEngineCapabilityPackages = new List<string>();
-
-            if (data.zeroEngineCapabilityPackages != null)
-            {
-                foreach (string rawPackageName in data.zeroEngineCapabilityPackages)
+            string px = $"panels[{index}] ";
+            if (d == null) { errors.Add($"panels[{index}] must be an object."); return null; }
+            string id = Trim(d.id), displayName = Trim(d.displayName), desc = Trim(d.description), usage = Trim(d.usage), section = Trim(d.section), providerId = Trim(d.providerId);
+            var caps = new List<string>();
+            if (d.zeroEngineCapabilityPackages != null)
+                foreach (string raw in d.zeroEngineCapabilityPackages)
                 {
-                    string packageName = Trim(rawPackageName);
-                    if (!ModuleIdPattern.IsMatch(packageName) ||
-                        !packageName.StartsWith("com.zerogamestudio.zeroengine.", StringComparison.Ordinal))
-                    {
-                        errors.Add(prefix +
-                                   "zeroEngineCapabilityPackages must contain ZeroEngine package IDs.");
-                        continue;
-                    }
-
-                    if (!zeroEngineCapabilityPackages.Contains(packageName, StringComparer.Ordinal))
-                        zeroEngineCapabilityPackages.Add(packageName);
+                    string p = Trim(raw);
+                    if (!ModuleIdPattern.IsMatch(p) || !p.StartsWith("com.zerogamestudio.zeroengine.", StringComparison.Ordinal))
+                        errors.Add(px + "zeroEngineCapabilityPackages must contain ZeroEngine package IDs.");
+                    else if (!caps.Contains(p, StringComparer.Ordinal)) caps.Add(p);
                 }
-            }
 
-            if (!EntryIdPattern.IsMatch(id))
-                errors.Add(prefix + "id must be lowercase kebab-case.");
-            if (string.IsNullOrEmpty(displayName))
-                errors.Add(prefix + "displayName is required.");
-            if (ContainsMarkup(displayName) || ContainsMarkup(description) || ContainsMarkup(usage) || ContainsMarkup(section))
-                errors.Add(prefix + "display text must not contain markup.");
-            if (!ModuleIdPattern.IsMatch(providerId))
-                errors.Add(prefix + "providerId must be a lowercase ASCII stable ID.");
-            if (!TryParseSafety(data.safety, out DashboardEntrySafety safety))
-                errors.Add(prefix + "safety is invalid.");
-            if (!TryParseAvailability(data.availability, out DashboardEntryAvailability availability))
-                errors.Add(prefix + "availability is invalid.");
-
-            return new DashboardPanel(
-                moduleId,
-                id,
-                displayName,
-                description,
-                usage,
-                section,
-                providerId,
-                data.order,
-                safety,
-                availability,
-                sourcePath,
-                zeroEngineCapabilityPackages);
+            if (!EntryIdPattern.IsMatch(id)) errors.Add(px + "id must be lowercase kebab-case.");
+            if (string.IsNullOrEmpty(displayName)) errors.Add(px + "displayName is required.");
+            if (ContainsMarkup(displayName) || ContainsMarkup(desc) || ContainsMarkup(usage) || ContainsMarkup(section)) errors.Add(px + "display text must not contain markup.");
+            if (!ModuleIdPattern.IsMatch(providerId)) errors.Add(px + "providerId must be a lowercase ASCII stable ID.");
+            if (!TryParseSafety(d.safety, out var safety)) errors.Add(px + "safety is invalid.");
+            if (!TryParseAvailability(d.availability, out var availability)) errors.Add(px + "availability is invalid.");
+            return new DashboardPanel(moduleId, id, displayName, desc, usage, section, providerId, d.order, safety, availability, sourcePath, caps);
         }
     }
 }

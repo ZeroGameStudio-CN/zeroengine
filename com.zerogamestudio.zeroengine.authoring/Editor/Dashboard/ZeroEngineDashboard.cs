@@ -21,39 +21,34 @@ namespace ZeroEngine.Editor
         private const float WorkspaceSidebarMaximumFraction = 0.42f;
         private const float WorkspaceSidebarSplitterWidth = 6f;
         private const float DashboardPageHorizontalInset = 12f;
-        private const float WorkspaceNavigationRightInset = 8f;
-        private const float WorkspacePanelHandleInset = 12f;
-        private const float WorkspacePanelHandleWidth = 14f;
-        private const float WorkspacePanelGap = 2f;
-        private const float WorkspacePanelVerticalInset = 4f;
-        private const float WorkspaceSelectionBarWidth = 3f;
         private const float WorkspaceOriginBadgeGap = 4f;
-        private const float WorkspaceOriginBadgeHorizontalPadding = 8f;
         private const float StableScrollbarVisibilityEpsilon = 0.5f;
-        private const float ContextDrawerWidth = 320f;
-        private const float CompactContextDrawerMaxHeight = 240f;
+        private const float ContextDrawerWidth = 308f;
 
         private static readonly GUIContent[] PageNames =
         {
-            new GUIContent(DashboardText.Home, DashboardText.HomeTooltip),
-            new GUIContent(DashboardText.System, DashboardText.SystemTooltip)
+            new(DashboardText.Home, DashboardText.HomeTooltip),
+            new(DashboardText.System, DashboardText.SystemTooltip)
         };
 
-        private readonly Dictionary<string, DashboardDiagnostic> _runtimeDiagnostics =
-            new Dictionary<string, DashboardDiagnostic>(StringComparer.Ordinal);
-        private readonly List<string> _workspaceModuleOrder = new List<string>();
-        private readonly List<string> _workspacePanelOrder = new List<string>();
-        private readonly HashSet<string> _collapsedWorkspaceModules = new HashSet<string>(StringComparer.Ordinal);
-        private readonly Dictionary<string, WorkspacePanelView> _workspacePanelsById =
-            new Dictionary<string, WorkspacePanelView>(StringComparer.Ordinal);
-        private readonly Dictionary<string, WorkspacePanelView[]> _workspacePanelsByModule =
-            new Dictionary<string, WorkspacePanelView[]>(StringComparer.Ordinal);
+        private readonly Dictionary<string, DashboardDiagnostic> _runtimeDiagnostics = new(StringComparer.Ordinal);
+        private readonly List<string> _workspaceModuleOrder = new();
+        private readonly List<string> _workspacePanelOrder = new();
+        private readonly List<string> _pinnedPanels = new();
+        private readonly List<string> _recentPanels = new();
+        private readonly HashSet<string> _collapsedWorkspaceModules = new(StringComparer.Ordinal);
+        private int _sidebarScopeFilter;
+        private readonly Dictionary<string, WorkspacePanelView> _workspacePanelsById = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, WorkspacePanelView[]> _workspacePanelsByModule = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _failedWorkspacePanels = new(StringComparer.Ordinal);
+
         private DashboardModule[] _orderedWorkspaceModules = Array.Empty<DashboardModule>();
         private WorkspacePanelView[] _orderedWorkspacePanels = Array.Empty<WorkspacePanelView>();
         private DashboardModule[] _visibleWorkspaceModules = Array.Empty<DashboardModule>();
         private WorkspaceModuleView[] _visibleWorkspaceModuleViews = Array.Empty<WorkspaceModuleView>();
         private WorkspacePanelView[] _visibleWorkspacePanels = Array.Empty<WorkspacePanelView>();
         private SystemPackageView[] _systemPackageViews = Array.Empty<SystemPackageView>();
+
         private DashboardCatalog _workspaceViewCatalog;
         private DashboardWorkspaceRegistry _workspaceViewRegistry;
         private string _workspaceViewSearch;
@@ -63,23 +58,9 @@ namespace ZeroEngine.Editor
         private int _page;
         private string _search = string.Empty;
         private bool _focusSearch;
-        private Vector2 _systemScroll;
-        private Vector2 _workspaceNavigationScroll;
-        private Vector2 _workspaceContentScroll;
-        private Vector2 _contextScroll;
-        private bool _systemScrollHasVerticalOverflow;
-        private bool _workspaceNavigationScrollHasVerticalOverflow;
-        private bool _workspaceContentScrollHasVerticalOverflow;
-        private bool _contextScrollHasVerticalOverflow;
+        private Vector2 _systemScroll, _workspaceNavigationScroll, _workspaceContentScroll, _contextScroll;
         private float _workspaceSidebarWidth = DashboardViewState.DefaultWorkspaceSidebarWidth;
-        private bool _showInstalledPackages = true;
-        private bool _showConnectedPackages = true;
-        private bool _showPackageIssues = true;
-        private bool _showPackagesWithoutWorkspaceEntry = true;
-        private bool _showAvailablePackages = true;
-        private bool _showProjectAdapters;
-        private bool _showContext;
-        private bool _showDeveloperInfo;
+        private bool _showContext, _showDeveloperInfo;
         private string _selectedPanelFullId = string.Empty;
         private DashboardModule _helpModule;
         private DashboardSurface _helpSurface;
@@ -90,21 +71,10 @@ namespace ZeroEngine.Editor
         private IEditorWorkspacePanel _activePanel;
         private EditorWorkspacePanelContext _activePanelContext;
         private double _nextPanelTick;
-        private bool _catalogLoading;
-        private bool _catalogRefreshQueued;
-        private bool _hasDrawnShell;
-        private bool _deferRestoredPanelActivation;
+        private bool _catalogLoading, _catalogRefreshQueued, _hasDrawnShell, _deferRestoredPanelActivation;
         private AddAndRemoveRequest _packageOperation;
-        private string _packageOperationLabel = string.Empty;
-        private string _packageOperationMessage = string.Empty;
+        private string _packageOperationLabel = string.Empty, _packageOperationMessage = string.Empty;
         private MessageType _packageOperationMessageType;
-        private string _pressedWorkspaceModuleId = string.Empty;
-        private string _pressedWorkspacePanelId = string.Empty;
-        private string _workspaceModuleDropTargetId = string.Empty;
-        private bool _workspaceModuleDropBefore;
-        private string _workspaceDropTargetId = string.Empty;
-        private bool _workspaceDropBefore;
-        private readonly HashSet<string> _failedWorkspacePanels = new HashSet<string>(StringComparer.Ordinal);
         private EditorWorkspaceRoute _pendingWorkspaceRoute;
         private EditorWorkspaceRouteSource _workspaceRouteSource;
         private string _workspaceRouteMessage = string.Empty;
@@ -112,7 +82,7 @@ namespace ZeroEngine.Editor
         [MenuItem("ZGS/工作台")]
         public static void ShowWindow()
         {
-            ZeroEngineDashboard window = GetWindow<ZeroEngineDashboard>(DashboardText.WindowTitle);
+            var window = GetWindow<ZeroEngineDashboard>(DashboardText.WindowTitle);
             window.titleContent = new GUIContent(DashboardText.WindowTitle, DashboardText.HomeTooltip);
             window.minSize = new Vector2(980f, 560f);
             window._focusSearch = true;
@@ -123,7 +93,7 @@ namespace ZeroEngine.Editor
         public static void ShowWorkspace(string moduleId, string panelId)
         {
             ShowWindow();
-            ZeroEngineDashboard window = GetWindow<ZeroEngineDashboard>(DashboardText.WindowTitle);
+            var window = GetWindow<ZeroEngineDashboard>(DashboardText.WindowTitle);
             window.TryShowWorkspaceInternal(moduleId, panelId);
             window.Show();
             window.Focus();
@@ -139,10 +109,8 @@ namespace ZeroEngine.Editor
             RestoreViewState();
             _hasDrawnShell = false;
             _deferRestoredPanelActivation = !string.IsNullOrEmpty(_selectedPanelFullId);
-            if (DashboardCatalogSession.TryGet(out DashboardCatalog cachedCatalog))
-                ApplyCatalog(cachedCatalog);
-            else
-                QueueCatalogRefresh();
+            if (DashboardCatalogSession.TryGet(out DashboardCatalog cached)) ApplyCatalog(cached);
+            else QueueCatalogRefresh();
         }
 
         private void OnDisable()
@@ -150,17 +118,13 @@ namespace ZeroEngine.Editor
             UnityEditor.PackageManager.Events.registeredPackages -= OnRegisteredPackages;
             DashboardDescriptorAssetPostprocessor.DescriptorsChanged -= InvalidateAndQueueCatalogRefresh;
             EditorApplication.update -= OnEditorUpdate;
-            _catalogRefreshQueued = false;
-            _hostSyncQueued = false;
+            _catalogRefreshQueued = _hostSyncQueued = false;
             SaveViewState();
             DeactivateWorkspacePanel();
             _actionRegistry = null;
         }
 
-        private void OnRegisteredPackages(PackageRegistrationEventArgs eventArgs)
-        {
-            InvalidateAndQueueCatalogRefresh();
-        }
+        private void OnRegisteredPackages(PackageRegistrationEventArgs _) => InvalidateAndQueueCatalogRefresh();
 
         private void InvalidateAndQueueCatalogRefresh()
         {
@@ -170,8 +134,7 @@ namespace ZeroEngine.Editor
 
         private void QueueCatalogRefresh()
         {
-            if (_catalogRefreshQueued)
-                return;
+            if (_catalogRefreshQueued) return;
             _catalogLoading = true;
             _catalogRefreshQueued = true;
             Repaint();
@@ -186,22 +149,12 @@ namespace ZeroEngine.Editor
                 catalog = DashboardCatalogDiscovery.Discover();
                 DashboardCatalogSession.Store(catalog);
             }
-            catch (Exception exception)
+            catch (Exception ex)
             {
-                Debug.LogException(exception);
-                catalog = new DashboardCatalog(
-                    Array.Empty<DashboardModule>(),
-                    Array.Empty<DashboardInstalledPackage>(),
-                    new[]
-                    {
-                        new DashboardDiagnostic(
-                            DashboardDiagnosticSeverity.Error,
-                            "catalog-refresh-failed",
-                            exception.Message,
-                            string.Empty)
-                    });
+                Debug.LogException(ex);
+                catalog = new DashboardCatalog(Array.Empty<DashboardModule>(), Array.Empty<DashboardInstalledPackage>(),
+                    new[] { new DashboardDiagnostic(DashboardDiagnosticSeverity.Error, "catalog-refresh-failed", ex.Message, string.Empty) });
             }
-
             ApplyCatalog(catalog);
         }
 
@@ -215,23 +168,16 @@ namespace ZeroEngine.Editor
 
             _runtimeDiagnostics.Clear();
             _failedWorkspacePanels.Clear();
+            _sidebarRenderedKey = _renderedContextKey = _systemPageRenderedKey = string.Empty;
             _workspaceRegistry = DashboardWorkspaceRegistry.Build(_catalog);
             _actionRegistry = DashboardActionRegistry.Build(_catalog);
-            foreach (DashboardDiagnostic diagnostic in _workspaceRegistry.Diagnostics)
-                _runtimeDiagnostics["workspace/" + diagnostic.ModuleId + "/" + diagnostic.EntryId + "/" + diagnostic.Code] = diagnostic;
-            foreach (DashboardDiagnostic diagnostic in _actionRegistry.Diagnostics)
-                _runtimeDiagnostics["action/" + diagnostic.ModuleId + "/" + diagnostic.EntryId + "/" + diagnostic.Code] = diagnostic;
+            foreach (var d in _workspaceRegistry.Diagnostics) _runtimeDiagnostics["workspace/" + d.ModuleId + "/" + d.EntryId + "/" + d.Code] = d;
+            foreach (var d in _actionRegistry.Diagnostics) _runtimeDiagnostics["action/" + d.ModuleId + "/" + d.EntryId + "/" + d.Code] = d;
             if (_catalog.Diagnostics.Count > 0)
-            {
-                Debug.LogWarning(
-                    "[ZeroEngine Dashboard] Catalog refreshed with " +
-                    _catalog.Diagnostics.Count +
-                    " diagnostic(s). Open the Diagnostics page for details.");
-            }
+                Debug.LogWarning($"[ZeroEngine Dashboard] Catalog refreshed with {_catalog.Diagnostics.Count} diagnostic(s).");
 
             if (!string.IsNullOrEmpty(_selectedPanelFullId) &&
-                !_catalog.VisibleWorkspaceModules.SelectMany(module => module.Panels)
-                    .Any(panel => string.Equals(panel.FullId, _selectedPanelFullId, StringComparison.Ordinal)))
+                !_catalog.VisibleWorkspaceModules.SelectMany(m => m.Panels).Any(p => string.Equals(p.FullId, _selectedPanelFullId, StringComparison.Ordinal)))
             {
                 _selectedPanelFullId = string.Empty;
                 DeactivateWorkspacePanel();
@@ -239,10 +185,9 @@ namespace ZeroEngine.Editor
             }
             if (_workspaceRouteSource != null)
             {
-                string sourceFullId = _workspaceRouteSource.ModuleId + "/" + _workspaceRouteSource.PanelId;
-                bool sourceExists = _catalog.VisibleWorkspaceModules.SelectMany(module => module.Panels)
-                    .Any(panel => string.Equals(panel.FullId, sourceFullId, StringComparison.Ordinal));
-                if (!sourceExists || string.Equals(_selectedPanelFullId, sourceFullId, StringComparison.Ordinal))
+                string srcFull = _workspaceRouteSource.ModuleId + "/" + _workspaceRouteSource.PanelId;
+                bool exists = _catalog.VisibleWorkspaceModules.SelectMany(m => m.Panels).Any(p => string.Equals(p.FullId, srcFull, StringComparison.Ordinal));
+                if (!exists || string.Equals(_selectedPanelFullId, srcFull, StringComparison.Ordinal))
                     _workspaceRouteSource = null;
             }
             SyncDashboardHostState();
@@ -251,441 +196,182 @@ namespace ZeroEngine.Editor
 
         private void OnEditorUpdate()
         {
-            PollPackageOperation();
-            if (_catalogRefreshQueued && _hasDrawnShell)
-            {
-                RefreshCatalogNow();
-                return;
-            }
-            if (_page == 0 && _hasDrawnShell)
-            {
-                if (_activePanelDescriptor != null && !IsAvailable(_activePanelDescriptor))
-                {
-                    DeactivateWorkspacePanel();
-                    SyncDashboardHostState();
-                    return;
-                }
+            if (_packageOperation != null) PollPackageOperation();
+            if (_catalogRefreshQueued && _hasDrawnShell) { RefreshCatalogNow(); return; }
+            if (_page == 0 && _hasDrawnShell && SyncPendingWorkspacePanelActivation()) return;
+            TickActiveWorkspacePanel();
+        }
 
-                if (_activePanel == null &&
-                    !string.IsNullOrEmpty(_selectedPanelFullId) &&
-                    !_failedWorkspacePanels.Contains(_selectedPanelFullId) &&
-                    _workspacePanelsById.TryGetValue(_selectedPanelFullId, out WorkspacePanelView selectedView) &&
-                    CanNavigateToWorkspacePanel(selectedView.Panel))
-                {
-                    SyncDashboardHostState();
-                }
+        private bool SyncPendingWorkspacePanelActivation()
+        {
+            if (_activePanelDescriptor != null && !IsAvailable(_activePanelDescriptor))
+            {
+                DeactivateWorkspacePanel();
+                SyncDashboardHostState();
+                return true;
             }
-            if (_page != 0 || _activePanel == null || _activePanelContext == null)
-                return;
+            if (_activePanel == null && !string.IsNullOrEmpty(_selectedPanelFullId) &&
+                !_failedWorkspacePanels.Contains(_selectedPanelFullId) &&
+                _workspacePanelsById.TryGetValue(_selectedPanelFullId, out var selectedView) &&
+                CanNavigateToWorkspacePanel(selectedView.Panel))
+            {
+                SyncDashboardHostState();
+            }
+            return false;
+        }
+
+        private void TickActiveWorkspacePanel()
+        {
+            if (_page != 0 || _activePanel == null || _activePanelContext == null) return;
             float interval = _activePanel.RefreshInterval;
-            if (interval <= 0f || EditorApplication.timeSinceStartup < _nextPanelTick)
-                return;
+            if (interval <= 0f || EditorApplication.timeSinceStartup < _nextPanelTick) return;
 
-            IEditorWorkspacePanel tickedPanel = _activePanel;
-            DashboardPanel tickedDescriptor = _activePanelDescriptor;
-            int expectedGeneration = _panelActivationGeneration;
+            var tickedPanel = _activePanel;
+            var tickedDescriptor = _activePanelDescriptor;
+            int expectedGen = _panelActivationGeneration;
             try
             {
                 tickedPanel.Tick(_activePanelContext, EditorApplication.timeSinceStartup);
-                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGeneration)
+                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGen)
                 {
                     _nextPanelTick = EditorApplication.timeSinceStartup + interval;
-                    Repaint();
+                    if (_mountedNativeView == null) _legacyPanelContainer?.MarkDirtyRepaint();
                 }
             }
-            catch (Exception exception)
+            catch (Exception ex)
             {
-                RethrowIfExitGui(exception);
-                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGeneration)
-                {
-                    RecordWorkspaceFailure("workspace-panel-tick-failed", exception);
-                }
+                RethrowIfExitGui(ex);
+                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGen)
+                    RecordWorkspaceFailure("workspace-panel-tick-failed", ex);
                 else
-                {
-                    RecordWorkspaceFailureForDescriptor(tickedDescriptor, "workspace-panel-tick-failed", exception);
-                }
+                    RecordWorkspaceFailureForDescriptor(tickedDescriptor, "workspace-panel-tick-failed", ex);
             }
         }
 
-        private void DrawHeader()
-        {
-            bool compact = EditorUiGUILayout.ResponsiveMode(position.width) == EditorUiResponsiveMode.Compact;
-            EditorUiGUILayout.CompactHeader(
-                DashboardText.WindowTitle,
-                compact ? string.Empty : DashboardText.HeaderSubtitle,
-                drawTrailing: () =>
-                {
-                    int diagnosticCount = _catalog.Diagnostics.Count + _runtimeDiagnostics.Count;
-                    DrawInlineMetric(DashboardText.IssueCount(diagnosticCount), diagnosticCount == 0 ? SuccessColor : WarningColor);
-                    if (GUILayout.Button(
-                            EditorGUIUtility.IconContent("Refresh", DashboardText.RefreshTooltip),
-                            GUILayout.Width(30f),
-                            GUILayout.Height(24f)))
-                    {
-                        InvalidateAndQueueCatalogRefresh();
-                    }
-                });
-        }
+        // --- Preserved Static/Internal Layout & Origin Contracts (tested by ZE & POB) ---
+        internal static DashboardWorkspaceSplitLayout CalculateWorkspaceSplitLayout(float windowWidth, float preferredSidebarWidth) =>
+            DashboardWorkspaceLayout.CalculateSplitLayout(
+                windowWidth, preferredSidebarWidth,
+                DashboardPageHorizontalInset * 2f + WorkspaceSidebarSplitterWidth + EditorUiTokens.SpaceSm + 16f,
+                WorkspaceSidebarMinWidth, WorkspaceSidebarMaxWidth, WorkspaceSidebarMaximumFraction);
 
-        private void DrawNavigation()
-        {
-            EditorGUILayout.Space(4f);
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                GUILayout.Space(DashboardPageHorizontalInset);
-                DrawPageNavigation(GUILayout.ExpandWidth(true), GUILayout.Height(24f));
-                GUILayout.Space(DashboardPageHorizontalInset);
-            }
-            EditorGUILayout.Space(6f);
-        }
-
-        private void DrawPageNavigation(params GUILayoutOption[] options)
-        {
-            int nextPage = GUILayout.Toolbar(_page, PageNames, options);
-            if (nextPage == _page)
-                return;
-
-            _page = nextPage;
-            _showContext = false;
-            SaveViewState();
-            QueueHostStateSync();
-        }
-
-        private void DrawWorkspaceSearchControls(float sidebarWidth)
-        {
-            GUIStyle searchStyle = GUI.skin.FindStyle("ToolbarSearchTextField") ??
-                                   GUI.skin.FindStyle("ToolbarSeachTextField") ??
-                                   EditorStyles.textField;
-            bool compact = sidebarWidth < 196f;
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                DrawSearchField(searchStyle);
-                using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(_search)))
-                {
-                    if (GUILayout.Button(
-                            compact
-                                ? new GUIContent("×", DashboardText.ClearTooltip)
-                                : new GUIContent(DashboardText.Clear, DashboardText.ClearTooltip),
-                            GUILayout.Width(compact ? 24f : 48f),
-                            GUILayout.Height(22f)))
-                    {
-                        _search = string.Empty;
-                    }
-                }
-            }
-        }
+        internal static bool UsesWorkspaceSearch(int page, string search) => page == 0 && !string.IsNullOrWhiteSpace(search);
+        internal static bool ReservesWorkspaceNavigationScrollbar() => true;
+        internal static bool ShouldShowStableVerticalScrollbar(float contentHeight, float viewportHeight) =>
+            contentHeight > viewportHeight + StableScrollbarVisibilityEpsilon;
+        internal static bool ShouldShowWorkspaceModuleOriginBadge(float buttonWidth, float titleWidth, float badgeWidth) =>
+            buttonWidth >= titleWidth + badgeWidth + WorkspaceOriginBadgeGap + 12f;
 
         private bool HasWorkspaceSearch => UsesWorkspaceSearch(_page, _search);
+        private static bool UsesFullWidthWorkspaceLayout(IEditorWorkspacePanel panel) => panel is IEditorWorkspaceFullWidthPanel;
+        private static GUIContent SafetyStatusContent(DashboardEntrySafety safety) => MetadataStatusContent(SafetyLabel(safety), SafetyTooltip(safety));
+        private static GUIContent MetadataStatusContent(string label, string tooltip) => new("● " + label, tooltip);
 
-        private void DrawSearchField(GUIStyle searchStyle)
+        private static string SafetyLabel(DashboardEntrySafety safety) => safety switch
         {
-            GUI.SetNextControlName("ZGS.Workbench.Search");
-            Rect rect = GUILayoutUtility.GetRect(
-                140f,
-                22f,
-                searchStyle,
-                GUILayout.MinWidth(80f),
-                GUILayout.ExpandWidth(true),
-                GUILayout.Height(22f));
-            _search = GUI.TextField(rect, _search ?? string.Empty, searchStyle);
-            GUIContent overlay = string.IsNullOrEmpty(_search)
-                ? new GUIContent(DashboardText.SearchPlaceholder, DashboardText.SearchTooltip)
-                : new GUIContent(string.Empty, DashboardText.SearchTooltip);
-            GUI.Label(rect, overlay, EditorStyles.centeredGreyMiniLabel);
-            if (_focusSearch)
+            DashboardEntrySafety.ReadOnly => DashboardText.ReadOnly,
+            DashboardEntrySafety.ProjectWrite => DashboardText.ProjectWrite,
+            DashboardEntrySafety.Destructive => DashboardText.Destructive,
+            _ => DashboardText.Navigation
+        };
+
+        private static string SafetyTooltip(DashboardEntrySafety safety) => safety switch
+        {
+            DashboardEntrySafety.ReadOnly => DashboardText.ReadOnlyTooltip,
+            DashboardEntrySafety.ProjectWrite => DashboardText.ProjectWriteTooltip,
+            DashboardEntrySafety.Destructive => DashboardText.DestructiveTooltip,
+            _ => DashboardText.NavigationTooltip
+        };
+
+        internal static DashboardWorkspaceOriginPresentation ResolveWorkspaceModuleOrigin(DashboardModule module, IReadOnlyList<DashboardInstalledPackage> installed)
+        {
+            if (module == null) return new DashboardWorkspaceOriginPresentation("EXT", "外部模块", "归属：外部模块");
+            string pkg = module.Source.PackageName, project = ProjectOriginName(module);
+            if (module.Source.Kind == DashboardSourceKind.Project)
+                return new DashboardWorkspaceOriginPresentation(project, project, BuildModuleOriginTooltip(module, project));
+
+            if (module.Scope == DashboardModuleScope.Project || IsPobProjectPackage(pkg))
             {
-                EditorGUI.FocusTextInControl("ZGS.Workbench.Search");
-                _focusSearch = false;
+                var caps = ResolveZeroEngineCapabilityDeps(pkg, installed);
+                return caps.Length > 0 ? BuildProjectAdapterOrigin(module, caps, installed)
+                    : new DashboardWorkspaceOriginPresentation(project, project, BuildModuleOriginTooltip(module, project));
             }
+            if (IsZeroEnginePackage(pkg)) return new DashboardWorkspaceOriginPresentation("ZE", "ZE", BuildModuleOriginTooltip(module, "ZE"));
+            if (!string.IsNullOrEmpty(pkg) && pkg.StartsWith("com.zerogamestudio.", StringComparison.Ordinal))
+                return new DashboardWorkspaceOriginPresentation("ZGS", "ZGS 模块", BuildModuleOriginTooltip(module, "ZGS 模块"));
+            return new DashboardWorkspaceOriginPresentation("EXT", "外部模块", BuildModuleOriginTooltip(module, "外部模块"));
         }
 
-        private IEnumerable<SurfaceView> BuildSurfaceViews(
-            IEnumerable<DashboardModule> modules,
-            bool primaryOnly)
+        internal static DashboardWorkspaceOriginPresentation ResolveWorkspacePanelOrigin(DashboardModule module, DashboardPanel panel, IReadOnlyList<DashboardInstalledPackage> installed)
         {
-            bool hasSearch = !string.IsNullOrEmpty(_search);
-            foreach (DashboardModule module in modules)
+            if (module == null) return ResolveWorkspaceModuleOrigin(null, installed);
+            string[] caps = (panel?.ZeroEngineCapabilityPackages ?? Array.Empty<string>()).Where(IsZeroEngineCapabilityPackage).Distinct(StringComparer.Ordinal).ToArray();
+            return caps.Length == 0 ? ResolveWorkspaceModuleOrigin(module, installed) : BuildProjectAdapterOrigin(module, caps, installed);
+        }
+
+        internal static string BuildWorkspacePanelTooltip(DashboardWorkspaceOriginPresentation origin, DashboardPanel panel) =>
+            string.IsNullOrEmpty(panel?.Description) ? origin.Tooltip : panel.Description + "\n" + origin.Tooltip;
+
+        private static DashboardWorkspaceOriginPresentation BuildProjectAdapterOrigin(DashboardModule module, IReadOnlyList<string> caps, IReadOnlyList<DashboardInstalledPackage> installed)
+        {
+            string project = ProjectOriginName(module);
+            string capLabel = string.Join("、", caps.Select(c => CapabilitySourceLabel(c, installed)));
+            string src = module.Source.Kind == DashboardSourceKind.Package ? "来源包：" + module.Source.PackageName : "来源模块：" + module.ModuleId;
+            return new DashboardWorkspaceOriginPresentation("ZE", "ZE", $"归属：ZE\n能力来源：{capLabel}\n项目接入：{project} 适配\n{src}");
+        }
+
+        private static string BuildModuleOriginTooltip(DashboardModule module, string longLabel) =>
+            $"归属：{longLabel}\n{(module.Source.Kind == DashboardSourceKind.Package ? "来源包：" + module.Source.PackageName : "来源模块：" + module.ModuleId)}";
+
+        private static string ProjectOriginName(DashboardModule m) =>
+            !string.IsNullOrEmpty(m.ProjectDisplayName) ? m.ProjectDisplayName : !string.IsNullOrEmpty(m.ProjectId) ? m.ProjectId : IsPobProjectPackage(m.Source.PackageName) ? "POB" : "项目";
+
+        private static string[] ResolveZeroEngineCapabilityDeps(string pkg, IReadOnlyList<DashboardInstalledPackage> installed)
+        {
+            var owner = FindInstalledPackage(pkg, installed);
+            return owner == null ? Array.Empty<string>() : owner.Dependencies.Where(IsZeroEngineCapabilityPackage).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        }
+
+        private static string CapabilitySourceLabel(string pkg, IReadOnlyList<DashboardInstalledPackage> installed)
+        {
+            var p = FindInstalledPackage(pkg, installed);
+            return p == null || string.IsNullOrEmpty(p.DisplayName) || p.DisplayName == pkg ? pkg : $"{p.DisplayName}（{pkg}）";
+        }
+
+        private static DashboardInstalledPackage FindInstalledPackage(string pkg, IReadOnlyList<DashboardInstalledPackage> installed) =>
+            string.IsNullOrEmpty(pkg) || installed == null ? null : installed.FirstOrDefault(i => string.Equals(i.Name, pkg, StringComparison.Ordinal));
+
+        private static bool IsZeroEnginePackage(string pkg) =>
+            pkg == "com.zerogamestudio.zeroengine" || (!string.IsNullOrEmpty(pkg) && pkg.StartsWith("com.zerogamestudio.zeroengine.", StringComparison.Ordinal));
+
+        private static bool IsZeroEngineCapabilityPackage(string pkg) => IsZeroEnginePackage(pkg) &&
+            pkg != "com.zerogamestudio.zeroengine" && pkg != "com.zerogamestudio.zeroengine.core" &&
+            pkg != "com.zerogamestudio.zeroengine.authoring" && pkg != "com.zerogamestudio.zeroengine.dashboard" && pkg != "com.zerogamestudio.zeroengine.editor-ui";
+
+        private static bool IsPobProjectPackage(string pkg) => !string.IsNullOrEmpty(pkg) && pkg.StartsWith("com.zerogamestudio.pob.", StringComparison.Ordinal);
+
+        private bool Matches(string value) => !HasWorkspaceSearch || (!string.IsNullOrEmpty(value) && value.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0);
+
+        private static bool IsBelow(string candidate, string root)
+        {
+            if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(root)) return false;
+            try
             {
-                foreach (DashboardSurface surface in module.VisibleSurfaces)
-                {
-                    DashboardEntry[] entries = surface.Entries
-                        .Where(entry => entry.ContentType == DashboardEntryContentType.Action)
-                        .Where(entry => !IsWorkspaceNavigationDuplicate(entry))
-                        .Where(entry => !primaryOnly || entry.Visibility == DashboardEntryVisibility.Primary)
-                        .ToArray();
-                    if (entries.Length == 0)
-                        continue;
-
-                    if (hasSearch)
-                    {
-                        bool surfaceOrModuleMatches = SurfaceMatchesSearch(surface) || ModuleTextMatchesSearch(module);
-                        DashboardEntry[] matchingEntries = entries.Where(EntryMatchesSearch).ToArray();
-                        if (!surfaceOrModuleMatches && matchingEntries.Length == 0)
-                            continue;
-                        if (matchingEntries.Length > 0)
-                            entries = matchingEntries;
-                    }
-
-                    DashboardEntry defaultEntry = entries.Contains(surface.DefaultEntry)
-                        ? surface.DefaultEntry
-                        : entries[0];
-                    yield return new SurfaceView(module, surface, entries, defaultEntry);
-                }
+                string fc = Path.GetFullPath(candidate);
+                string fr = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return fc.StartsWith(fr, StringComparison.OrdinalIgnoreCase);
             }
+            catch { return false; }
         }
 
-        private void DrawSurfaceRow(SurfaceView view)
+        private void OpenLocalDocumentation(DashboardModule module, string path, string keySuffix)
         {
-            ActionUiState defaultState = EvaluateAction(view.DefaultEntry);
-            using (new EditorGUILayout.VerticalScope(EditorUiStyles.Card))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    using (new EditorGUILayout.VerticalScope(GUILayout.ExpandWidth(true)))
-                    {
-                        using (new EditorGUILayout.HorizontalScope())
-                        {
-                            GUILayout.Label(view.Surface.DisplayName, EditorStyles.boldLabel);
-                            GUILayout.FlexibleSpace();
-                            if (GUILayout.Button(
-                                    new GUIContent(DashboardText.Context, DashboardText.ContextTooltip),
-                                    EditorStyles.miniButton,
-                                    GUILayout.Width(48f)))
-                            {
-                                OpenContext(view.Module, view.Surface, null);
-                            }
-                        }
-                        using (new EditorGUILayout.HorizontalScope())
-                        {
-                            DrawMetadataStatus(
-                                MetadataStatusContent(view.Module.DisplayName, view.Module.Description),
-                                AccentColor);
-                            string owner = SurfaceContextLabel(view.Surface);
-                            if (!string.IsNullOrEmpty(owner))
-                                DrawMetadataStatus(
-                                    MetadataStatusContent(owner, view.Surface.Description),
-                                    EditorUiPalette.Current.MutedText);
-                            if (view.Entries.Any(entry => entry.IsLegacy))
-                                DrawMetadataStatus(
-                                    MetadataStatusContent(DashboardText.LegacyEntry, DashboardText.LegacyEntryTooltip),
-                                    WarningColor);
-                            if (view.DefaultEntry.Safety != DashboardEntrySafety.Navigation)
-                                DrawSafetyStatus(view.DefaultEntry.Safety);
-                        }
-                    }
-
-                    using (new EditorGUILayout.VerticalScope(GUILayout.Width(view.Entries.Count > 1 ? 190f : 112f)))
-                    {
-                        DrawPrimaryAction(view.DefaultEntry, defaultState);
-                        if (view.Entries.Count > 1)
-                            DrawMoreActions(view);
-                    }
-                }
-
-                if (!defaultState.Enabled && !string.IsNullOrWhiteSpace(defaultState.DisabledReason))
-                    GUILayout.Label(defaultState.DisabledReason, EditorStyles.wordWrappedMiniLabel);
-            }
+            if (File.Exists(path) || Directory.Exists(path)) { EditorUtility.RevealInFinder(path); return; }
+            _runtimeDiagnostics[module.ModuleId + "/documentation/" + (keySuffix ?? string.Empty)] =
+                new DashboardDiagnostic(DashboardDiagnosticSeverity.Warning, "documentation-missing", DashboardText.DocumentationMissing(path), module.Source.SourcePath, module.ModuleId);
         }
 
-        private void DrawPrimaryAction(DashboardEntry entry, ActionUiState state)
-        {
-            string label = state.IsChecked ? "✓ " + ActionLabel(entry) : ActionLabel(entry);
-            string tooltip = string.IsNullOrWhiteSpace(state.DisabledReason)
-                ? entry.Description
-                : entry.Description + "\n" + state.DisabledReason;
-            using (new EditorGUI.DisabledScope(!state.Enabled))
-            {
-                if (EditorUiGUILayout.PrimaryButton(
-                        new GUIContent(label, tooltip),
-                        GUILayout.ExpandWidth(true),
-                        GUILayout.Height(EditorUiTokens.PrimaryButtonHeight)))
-                {
-                    ExecuteEntry(entry);
-                }
-            }
-        }
-
-        private void DrawMoreActions(SurfaceView view)
-        {
-            if (!GUILayout.Button(
-                    new GUIContent(DashboardText.More, DashboardText.MoreTooltip),
-                    GUILayout.ExpandWidth(true),
-                    GUILayout.Height(EditorUiTokens.PrimaryButtonHeight)))
-            {
-                return;
-            }
-
-            var menu = new GenericMenu();
-            foreach (DashboardEntry entry in view.Entries.Where(entry => entry != view.DefaultEntry))
-            {
-                DashboardEntry captured = entry;
-                ActionUiState state = EvaluateAction(captured);
-                string label = ActionLabel(captured) + " · " + SafetyLabel(captured.Safety);
-                GUIContent content = new GUIContent(label);
-                if (state.Enabled)
-                    menu.AddItem(content, state.IsChecked, () => ExecuteEntry(captured));
-                else
-                    menu.AddDisabledItem(content, state.IsChecked);
-            }
-            menu.ShowAsContext();
-        }
-
-        private ActionUiState EvaluateAction(DashboardEntry entry)
-        {
-            bool enabled = IsAvailable(entry);
-            bool isChecked = false;
-            string disabledReason = enabled
-                ? string.Empty
-                : entry.Availability == DashboardEntryAvailability.EditMode
-                    ? DashboardText.EditModeOnly(entry.DisplayName)
-                    : DashboardText.PlayModeOnly(entry.DisplayName);
-
-            DashboardDiagnostic existing = FindActionDiagnostic(entry);
-            if (existing != null)
-                return new ActionUiState(false, false, existing.Message);
-
-            if (entry.ExecutionKind == DashboardEntryExecutionKind.Provider && _actionRegistry != null)
-            {
-                if (_actionRegistry.TryGetState(entry, out EditorToolActionState state, out DashboardDiagnostic diagnostic))
-                {
-                    enabled &= state.Enabled;
-                    isChecked = state.IsChecked;
-                    if (!state.Enabled)
-                        disabledReason = string.IsNullOrWhiteSpace(state.DisabledReason)
-                            ? DashboardText.Unavailable
-                            : state.DisabledReason;
-                }
-                else
-                {
-                    RecordActionDiagnostic(entry, diagnostic);
-                    enabled = false;
-                    disabledReason = diagnostic?.Message ?? DashboardText.Unavailable;
-                }
-            }
-            return new ActionUiState(enabled, isChecked, disabledReason);
-        }
-
-        private void DrawReferenceSearchResults(IEnumerable<DashboardModule> modules)
-        {
-            if (string.IsNullOrEmpty(_search))
-                return;
-            var matches = modules
-                .SelectMany(module => module.VisibleReferences
-                    .Where(EntryMatchesSearch)
-                    .Select(entry => new ReferenceView(module, entry)))
-                .ToArray();
-            if (matches.Length == 0)
-                return;
-
-            EditorGUILayout.Space(EditorUiTokens.SpaceSm);
-            GUILayout.Label(new GUIContent(DashboardText.ReferenceResults, DashboardText.ReferenceResultsTooltip), EditorUiStyles.SectionTitle);
-            foreach (ReferenceView match in matches)
-            {
-                using (new EditorGUILayout.HorizontalScope(EditorUiStyles.Card))
-                {
-                    using (new EditorGUILayout.VerticalScope())
-                    {
-                        GUILayout.Label(match.Entry.DisplayName, EditorStyles.boldLabel);
-                        GUILayout.Label(match.Entry.Description, EditorStyles.wordWrappedMiniLabel);
-                        GUILayout.Label(match.Module.DisplayName, EditorStyles.miniLabel);
-                    }
-                    GUILayout.FlexibleSpace();
-                    DrawReferenceAction(match.Entry);
-                }
-            }
-        }
-
-        private void DrawReferenceAction(DashboardEntry entry)
-        {
-            ActionUiState state = EvaluateAction(entry);
-            string tooltip = string.IsNullOrWhiteSpace(state.DisabledReason)
-                ? DashboardText.OpenReferenceTooltip
-                : DashboardText.OpenReferenceTooltip + "\n" + state.DisabledReason;
-            using (new EditorGUILayout.VerticalScope(GUILayout.Width(120f)))
-            {
-                using (new EditorGUI.DisabledScope(!state.Enabled))
-                {
-                    if (GUILayout.Button(
-                            new GUIContent(DashboardText.OpenReference, tooltip),
-                            GUILayout.ExpandWidth(true),
-                            GUILayout.Height(EditorUiTokens.PrimaryButtonHeight)))
-                    {
-                        ExecuteEntry(entry);
-                    }
-                }
-                if (!state.Enabled && !string.IsNullOrWhiteSpace(state.DisabledReason))
-                    GUILayout.Label(state.DisabledReason, EditorStyles.wordWrappedMiniLabel);
-            }
-        }
-
-        private void ExecuteEntry(DashboardEntry entry)
-        {
-            DashboardExecutionResult result = entry.ExecutionKind == DashboardEntryExecutionKind.Provider
-                ? DashboardEntryExecutor.Execute(entry, _actionRegistry, this)
-                : DashboardEntryExecutor.Execute(entry);
-            if (result.Status != DashboardExecutionStatus.MenuMissing &&
-                result.Status != DashboardExecutionStatus.Failed)
-            {
-                return;
-            }
-
-            RecordActionDiagnostic(
-                entry,
-                result.Diagnostic ?? new DashboardDiagnostic(
-                    DashboardDiagnosticSeverity.Error,
-                    result.Status == DashboardExecutionStatus.MenuMissing ? "menu-execution-failed" : "action-execution-failed",
-                    result.Message,
-                    entry.SourcePath,
-                    entry.ModuleId,
-                    entry.Id,
-                    entry.MenuPath));
-            Repaint();
-        }
-
-        private static string ActionLabel(DashboardEntry entry)
-        {
-            return string.IsNullOrEmpty(entry.SurfaceActionLabel)
-                ? entry.Kind == DashboardEntryKind.Window ? DashboardText.Open : DashboardText.Run
-                : entry.SurfaceActionLabel;
-        }
-
-        private static string EntryTechnicalRoute(DashboardEntry entry)
-        {
-            return entry.IsLegacy
-                ? entry.FullId + "  ·  " + entry.MenuPath
-                : entry.FullId + "  ·  " + entry.ProviderId + "/" + entry.ActionId;
-        }
-
-        private DashboardDiagnostic FindActionDiagnostic(DashboardEntry entry)
-        {
-            return _runtimeDiagnostics.Values.FirstOrDefault(item =>
-                item.Severity == DashboardDiagnosticSeverity.Error &&
-                string.Equals(item.ModuleId, entry.ModuleId, StringComparison.Ordinal) &&
-                string.Equals(item.EntryId, entry.Id, StringComparison.Ordinal));
-        }
-
-        private void RecordActionDiagnostic(DashboardEntry entry, DashboardDiagnostic diagnostic)
-        {
-            if (diagnostic == null)
-                return;
-            _runtimeDiagnostics["action/" + entry.FullId + "/" + diagnostic.Code] = diagnostic;
-        }
-
-        private void OpenLocalDocumentation(DashboardModule module, string documentationPath, string keySuffix)
-        {
-            if (File.Exists(documentationPath) || Directory.Exists(documentationPath))
-            {
-                EditorUtility.RevealInFinder(documentationPath);
-                return;
-            }
-
-            string key = module.ModuleId + "/documentation/" + (keySuffix ?? string.Empty);
-            _runtimeDiagnostics[key] = new DashboardDiagnostic(
-                DashboardDiagnosticSeverity.Warning,
-                "documentation-missing",
-                DashboardText.DocumentationMissing(documentationPath),
-                module.Source.SourcePath,
-                module.ModuleId);
-        }
+        private sealed class WorkspacePanelView { internal WorkspacePanelView(DashboardModule m, DashboardPanel p) { Module = m; Panel = p; } internal DashboardModule Module { get; } internal DashboardPanel Panel { get; } }
+        private sealed class WorkspaceModuleView { internal WorkspaceModuleView(DashboardModule m, WorkspacePanelView[] p) { Module = m; Panels = p ?? Array.Empty<WorkspacePanelView>(); } internal DashboardModule Module { get; } internal WorkspacePanelView[] Panels { get; } }
     }
 }

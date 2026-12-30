@@ -1,51 +1,27 @@
-using System;
 using System.Collections.Generic;
 using System.Threading;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.UIElements;
 
 namespace ZeroEngine.Favorites.Editor
 {
-    /// <summary>
-    /// Flagship dockable UI Toolkit window for ZeroEngine Favorites.
-    /// Built on the ZeroEngine Editor UI 2.0 Precision Studio Design System
-    /// and sharing <see cref="FavoritesWorkspaceView"/> with the Dashboard workspace panel.
-    /// </summary>
     public sealed class FavoritesWindow : EditorWindow
     {
         private FavoritesWorkspaceView _workspaceView;
         private int _pendingMainThreadRebuild;
         private volatile bool _isEnabled;
 
-        internal bool HasPendingMainThreadRebuild =>
-            _workspaceView != null
-                ? _workspaceView.HasPendingMainThreadRebuild
-                : Volatile.Read(ref _pendingMainThreadRebuild) != 0;
+        internal bool HasPendingMainThreadRebuild => _workspaceView != null ? _workspaceView.HasPendingMainThreadRebuild : Volatile.Read(ref _pendingMainThreadRebuild) != 0;
 
         internal void SimulateStoreChangedForTest()
         {
-            if (_workspaceView != null)
-            {
-                _workspaceView.SimulateStoreChangedForTest();
-                return;
-            }
-            if (_isEnabled)
-                Interlocked.Exchange(ref _pendingMainThreadRebuild, 1);
+            if (_workspaceView != null) { _workspaceView.SimulateStoreChangedForTest(); return; }
+            if (_isEnabled) Interlocked.Exchange(ref _pendingMainThreadRebuild, 1);
         }
 
         internal void PumpMainThreadRefreshForTest()
         {
-            if (_workspaceView != null)
-            {
-                _workspaceView.PumpMainThreadRefreshForTest();
-                return;
-            }
-            if (!_isEnabled)
-            {
-                Interlocked.Exchange(ref _pendingMainThreadRebuild, 0);
-                return;
-            }
+            if (_workspaceView != null) { _workspaceView.PumpMainThreadRefreshForTest(); return; }
             Interlocked.Exchange(ref _pendingMainThreadRebuild, 0);
         }
 
@@ -66,33 +42,20 @@ namespace ZeroEngine.Favorites.Editor
 
         internal static void NotifyAction(string message, EditorWindow preferredHost = null)
         {
-            if (string.IsNullOrEmpty(message))
-                return;
-
-            bool shownVisibly = false;
-            if (preferredHost != null)
-            {
-                preferredHost.ShowNotification(new GUIContent(message), 2.5);
-                shownVisibly = true;
-            }
-
+            if (string.IsNullOrEmpty(message)) return;
+            bool shown = false;
+            if (preferredHost != null) { preferredHost.ShowNotification(new GUIContent(message), 2.5); shown = true; }
             foreach (var win in Resources.FindObjectsOfTypeAll<FavoritesWindow>())
             {
-                if (win != null)
-                {
-                    win.ShowToast(message);
-                    if (win.hasFocus || EditorWindow.focusedWindow == win)
-                        shownVisibly = true;
-                }
+                if (win == null) continue;
+                win.ShowToast(message);
+                if (win.hasFocus || focusedWindow == win) shown = true;
             }
-
-            if (!shownVisibly)
+            if (!shown)
             {
-                var host = EditorWindow.focusedWindow ?? (EditorWindow)SceneView.lastActiveSceneView;
-                if (host != null)
-                    host.ShowNotification(new GUIContent(message), 2.5);
-                else
-                    Debug.Log($"[ZE Favorites] {message}");
+                var host = focusedWindow ?? (EditorWindow)SceneView.lastActiveSceneView;
+                if (host != null) host.ShowNotification(new GUIContent(message), 2.5);
+                else Debug.Log($"[ZE Favorites] {message}");
             }
         }
 
@@ -107,17 +70,15 @@ namespace ZeroEngine.Favorites.Editor
         {
             _isEnabled = false;
             Interlocked.Exchange(ref _pendingMainThreadRebuild, 0);
-            _workspaceView?.Dispose();
-            _workspaceView = null;
+            _workspaceView?.Dispose(); _workspaceView = null;
         }
 
         public void CreateGUI()
         {
-            var root = rootVisualElement;
-            root.Clear();
+            rootVisualElement.Clear();
             _workspaceView?.Dispose();
             _workspaceView = new FavoritesWorkspaceView(isEmbedded: false);
-            root.Add(_workspaceView);
+            rootVisualElement.Add(_workspaceView);
         }
 
         public void SetActiveTab(int tabIndex) => _workspaceView?.SetActiveTab(tabIndex);
@@ -126,45 +87,19 @@ namespace ZeroEngine.Favorites.Editor
         public void SetKindFilter(FavoriteAssetKind? kind) => _workspaceView?.SetKindFilter(kind);
         private void ShowToast(string message) => _workspaceView?.ShowToast(message);
 
-        internal static bool TryExtractExternalDropPayload(
-            UnityEngine.Object[] refs,
-            string[] paths,
-            out List<UnityEngine.Object> validObjects,
-            out List<string> validPaths)
+        internal static bool TryExtractExternalDropPayload(Object[] refs, string[] paths, out List<Object> validObjects, out List<string> validPaths)
         {
-            validObjects = null;
-            validPaths = null;
-
+            validObjects = null; validPaths = null;
             if (refs != null)
-            {
-                for (int i = 0; i < refs.Length; i++)
-                {
-                    var obj = refs[i];
+                foreach (var obj in refs)
                     if (AssetIdentityUtility.TryCaptureFromObject(obj, out _, out _, out _, out _, out _, out _))
-                    {
-                        validObjects ??= new List<UnityEngine.Object>();
-                        validObjects.Add(obj);
-                    }
-                }
-            }
-
-            if (validObjects != null && validObjects.Count > 0)
-                return true;
-
+                        (validObjects ??= new()).Add(obj);
+            if (validObjects is { Count: > 0 }) return true;
             if (paths != null)
-            {
-                for (int i = 0; i < paths.Length; i++)
-                {
-                    string path = paths[i];
-                    if (AssetIdentityUtility.TryCaptureFromPath(path, out _, out _, out _, out _, out _, out _))
-                    {
-                        validPaths ??= new List<string>();
-                        validPaths.Add(path);
-                    }
-                }
-            }
-
-            return validPaths != null && validPaths.Count > 0;
+                foreach (string p in paths)
+                    if (AssetIdentityUtility.TryCaptureFromPath(p, out _, out _, out _, out _, out _, out _))
+                        (validPaths ??= new()).Add(p);
+            return validPaths is { Count: > 0 };
         }
     }
 }

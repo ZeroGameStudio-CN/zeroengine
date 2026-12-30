@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.authoring",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "displayName": "ZeroEngine Authoring",
   "description": "Consolidated editor authoring and engineering suite: Dashboard, Favorites, Asset Budget, Data Toolkit, Inspector, Preview, Asset Catalog, Particle Catalog, and Capture.",
   "unity": "6000.6",

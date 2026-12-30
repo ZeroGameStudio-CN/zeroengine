@@ -9,129 +9,52 @@ namespace ZeroEngine.Editor.Dashboard
     internal sealed class DashboardWorkspaceRegistry
     {
         private readonly IReadOnlyDictionary<string, Type> _providers;
-
-        private DashboardWorkspaceRegistry(
-            IReadOnlyDictionary<string, Type> providers,
-            IReadOnlyList<DashboardDiagnostic> diagnostics)
-        {
-            _providers = providers;
-            Diagnostics = diagnostics;
-        }
-
+        private DashboardWorkspaceRegistry(IReadOnlyDictionary<string, Type> providers, IReadOnlyList<DashboardDiagnostic> diagnostics) { _providers = providers; Diagnostics = diagnostics; }
         internal IReadOnlyList<DashboardDiagnostic> Diagnostics { get; }
+        internal static DashboardWorkspaceRegistry Build(DashboardCatalog catalog) => Build(catalog, TypeCache.GetTypesDerivedFrom<IEditorWorkspacePanelProvider>());
 
-        internal static DashboardWorkspaceRegistry Build(DashboardCatalog catalog)
-        {
-            return Build(catalog, TypeCache.GetTypesDerivedFrom<IEditorWorkspacePanelProvider>());
-        }
-
-        internal static DashboardWorkspaceRegistry Build(
-            DashboardCatalog catalog,
-            IEnumerable<Type> providerTypes)
+        internal static DashboardWorkspaceRegistry Build(DashboardCatalog catalog, IEnumerable<Type> providerTypes)
         {
             var diagnostics = new List<DashboardDiagnostic>();
-            var candidates = new List<KeyValuePair<string, Type>>();
-            foreach (Type type in (providerTypes ?? Array.Empty<Type>())
-                         .Where(type => type != null && !type.IsAbstract && !type.IsInterface)
-                         .Where(type => typeof(IEditorWorkspacePanelProvider).IsAssignableFrom(type))
-                         .OrderBy(type => type.AssemblyQualifiedName, StringComparer.Ordinal))
-            {
-                var attribute = (EditorWorkspacePanelProviderAttribute)Attribute.GetCustomAttribute(
-                    type,
-                    typeof(EditorWorkspacePanelProviderAttribute),
-                    false);
-                if (attribute == null || string.IsNullOrWhiteSpace(attribute.ProviderId))
-                    continue;
-                candidates.Add(new KeyValuePair<string, Type>(attribute.ProviderId.Trim(), type));
-            }
+            var candidates = (providerTypes ?? Array.Empty<Type>())
+                .Where(t => t != null && !t.IsAbstract && !t.IsInterface && typeof(IEditorWorkspacePanelProvider).IsAssignableFrom(t))
+                .OrderBy(t => t.AssemblyQualifiedName, StringComparer.Ordinal)
+                .Select(t => (Attr: (EditorWorkspacePanelProviderAttribute)Attribute.GetCustomAttribute(t, typeof(EditorWorkspacePanelProviderAttribute), false), Type: t))
+                .Where(x => x.Attr != null && !string.IsNullOrWhiteSpace(x.Attr.ProviderId))
+                .Select(x => new KeyValuePair<string, Type>(x.Attr.ProviderId.Trim(), x.Type)).ToArray();
 
             var providers = new Dictionary<string, Type>(StringComparer.Ordinal);
-            foreach (IGrouping<string, KeyValuePair<string, Type>> group in candidates.GroupBy(item => item.Key, StringComparer.Ordinal))
+            var allPanels = catalog.Modules.SelectMany(m => m.Panels).ToArray();
+            foreach (var grp in candidates.GroupBy(x => x.Key, StringComparer.Ordinal))
             {
-                KeyValuePair<string, Type>[] matches = group.ToArray();
-                if (matches.Length == 1)
-                {
-                    providers[group.Key] = matches[0].Value;
-                    continue;
-                }
-
-                foreach (DashboardPanel panel in catalog.Modules.SelectMany(module => module.Panels)
-                             .Where(panel => string.Equals(panel.ProviderId, group.Key, StringComparison.Ordinal)))
-                {
-                    diagnostics.Add(PanelError(
-                        "workspace-provider-duplicate",
-                        "Workspace provider ID '" + group.Key + "' is declared by multiple types; the panel is hidden.",
-                        panel));
-                }
+                var matches = grp.ToArray();
+                if (matches.Length == 1) { providers[grp.Key] = matches[0].Value; continue; }
+                foreach (var p in allPanels.Where(p => string.Equals(p.ProviderId, grp.Key, StringComparison.Ordinal)))
+                    diagnostics.Add(PanelError("workspace-provider-duplicate", $"Workspace provider ID '{grp.Key}' is declared by multiple types; the panel is hidden.", p));
             }
-
-            foreach (DashboardPanel panel in catalog.Modules.SelectMany(module => module.Panels))
-            {
-                if (providers.ContainsKey(panel.ProviderId))
-                    continue;
-                if (diagnostics.Any(item => item.EntryId == panel.Id && item.ModuleId == panel.ModuleId))
-                    continue;
-                diagnostics.Add(PanelError(
-                    "workspace-provider-missing",
-                    "Workspace provider '" + panel.ProviderId + "' is not available; the panel is hidden.",
-                    panel));
-            }
-
-            return new DashboardWorkspaceRegistry(providers, diagnostics);
+            foreach (var p in allPanels)
+                if (!providers.ContainsKey(p.ProviderId) && !diagnostics.Any(d => d.EntryId == p.Id && d.ModuleId == p.ModuleId))
+                    diagnostics.Add(PanelError("workspace-provider-missing", $"Workspace provider '{p.ProviderId}' is not available; the panel is hidden.", p));
+            return new(providers, diagnostics);
         }
 
-        internal bool IsAvailable(DashboardPanel panel)
-        {
-            return panel != null && _providers.ContainsKey(panel.ProviderId);
-        }
+        internal bool IsAvailable(DashboardPanel panel) => panel != null && _providers.ContainsKey(panel.ProviderId);
 
-        internal bool TryCreate(
-            DashboardPanel descriptor,
-            out IEditorWorkspacePanel panel,
-            out DashboardDiagnostic diagnostic)
+        internal bool TryCreate(DashboardPanel d, out IEditorWorkspacePanel panel, out DashboardDiagnostic diagnostic)
         {
-            panel = null;
-            diagnostic = null;
-            if (descriptor == null || !_providers.TryGetValue(descriptor.ProviderId, out Type providerType))
-            {
-                diagnostic = PanelError(
-                    "workspace-provider-missing",
-                    "Workspace provider is unavailable.",
-                    descriptor);
-                return false;
-            }
-
+            panel = null; diagnostic = null;
+            if (d == null || !_providers.TryGetValue(d.ProviderId, out Type type)) { diagnostic = PanelError("workspace-provider-missing", "Workspace provider is unavailable.", d); return false; }
             try
             {
-                var provider = (IEditorWorkspacePanelProvider)Activator.CreateInstance(providerType);
-                panel = provider.CreatePanel(descriptor.Id);
-                if (panel != null)
-                    return true;
-                diagnostic = PanelError(
-                    "workspace-panel-not-created",
-                    "Provider '" + descriptor.ProviderId + "' did not create panel '" + descriptor.Id + "'.",
-                    descriptor);
+                panel = ((IEditorWorkspacePanelProvider)Activator.CreateInstance(type)).CreatePanel(d.Id);
+                if (panel != null) return true;
+                diagnostic = PanelError("workspace-panel-not-created", $"Provider '{d.ProviderId}' did not create panel '{d.Id}'.", d);
                 return false;
             }
-            catch (Exception exception)
-            {
-                diagnostic = PanelError(
-                    "workspace-provider-failed",
-                    exception.GetBaseException().Message,
-                    descriptor);
-                return false;
-            }
+            catch (Exception ex) { diagnostic = PanelError("workspace-provider-failed", ex.GetBaseException().Message, d); return false; }
         }
 
-        private static DashboardDiagnostic PanelError(string code, string message, DashboardPanel panel)
-        {
-            return new DashboardDiagnostic(
-                DashboardDiagnosticSeverity.Error,
-                code,
-                message,
-                panel?.SourcePath ?? string.Empty,
-                panel?.ModuleId,
-                panel?.Id);
-        }
+        private static DashboardDiagnostic PanelError(string code, string message, DashboardPanel p) =>
+            new(DashboardDiagnosticSeverity.Error, code, message, p?.SourcePath ?? string.Empty, p?.ModuleId, p?.Id);
     }
 }

@@ -1,0 +1,205 @@
+/* ZeroEngine Workbench — Precision Studio Morandi UI Toolkit Shell (.ze-root) */
+
+.ze-root.ze-dash-root,
+.ze-root .ze-dash-root { flex-direction: column; flex-grow: 1; min-width: 0; min-height: 0; background-color: var(--ze-bg-base); }
+.ze-root.ze-dash-root Label, .ze-root.ze-dash-root Button,
+.ze-root .ze-dash-root Label, .ze-root .ze-dash-root Button { -unity-font-style: normal; }
+
+/* --- Top Studio Bar (40px) --- */
+.ze-root .ze-dash-topbar {
+    flex-direction: row; align-items: center; justify-content: space-between; flex-shrink: 0;
+    height: 40px; padding: 0 12px; background-color: var(--ze-bg-chrome);
+    border-bottom-width: 1px; border-bottom-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-topbar__left, .ze-root .ze-dash-topbar__right { flex-direction: row; align-items: center; flex-shrink: 0; }
+.ze-root .ze-dash-topbar__center { flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; width: 204px; margin: 0 12px; }
+.ze-root .ze-dash-brand-icon {
+    width: 22px; height: 22px; border-radius: var(--ze-radius-sm); margin-right: 8px;
+    background-color: var(--ze-accent-soft); color: var(--ze-accent-text);
+    align-items: center; justify-content: center;
+}
+.ze-root .ze-dash-brand-title { font-size: 13.5px; color: var(--ze-text-primary); white-space: nowrap; }
+
+.ze-root .ze-dash-pill-btn {
+    height: 24px; padding: 0 8px; margin-left: 6px; border-radius: var(--ze-radius-sm);
+    border-width: 1px; border-color: var(--ze-border-subtle); background-color: var(--ze-bg-surface);
+    color: var(--ze-text-secondary); font-size: var(--ze-font-sm); flex-direction: row; align-items: center; justify-content: center;
+}
+.ze-root .ze-dash-pill-btn:hover { background-color: var(--ze-bg-hover); border-color: var(--ze-border-strong); color: var(--ze-text-primary); }
+.ze-root .ze-dash-pill-btn--active { background-color: var(--ze-accent-soft); border-color: var(--ze-accent); color: var(--ze-accent-text); }
+.ze-root .ze-dash-pill-btn--pin { background-color: var(--ze-warning-soft); border-color: var(--ze-warning); color: var(--ze-warning); }
+.ze-root .ze-dash-pill-btn--ok { background-color: var(--ze-success-soft); border-color: transparent; color: var(--ze-success); }
+.ze-root .ze-dash-pill-btn--warn { background-color: var(--ze-warning-soft); border-color: transparent; color: var(--ze-warning); }
+.ze-root .ze-dash-icon-btn {
+    width: 24px; height: 24px; padding: 0; margin-left: 4px; border-radius: var(--ze-radius-sm);
+    border-width: 1px; border-color: var(--ze-border-subtle); background-color: var(--ze-bg-surface);
+    color: var(--ze-text-secondary); font-size: 11px; -unity-text-align: middle-center; align-items: center; justify-content: center;
+}
+.ze-root .ze-dash-icon-btn:hover { background-color: var(--ze-bg-hover); border-color: var(--ze-border-strong); color: var(--ze-text-primary); }
+
+/* --- Body Split --- */
+.ze-root .ze-dash-body, .ze-root .ze-dash-home { flex-direction: row; flex-grow: 1; min-width: 0; min-height: 0; }
+
+/* --- High-Readability Sidebar Navigation Rail --- */
+.ze-root .ze-dash-sidebar {
+    flex-direction: column; flex-shrink: 0; min-height: 0; background-color: var(--ze-bg-chrome);
+    border-right-width: 1px; border-right-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-sidebar__hdr {
+    flex-direction: row; align-items: center; justify-content: space-between; flex-shrink: 0;
+    padding: 8px 8px 6px 10px;
+}
+.ze-root .ze-dash-sidebar__title { font-size: 11.5px; color: var(--ze-text-secondary); letter-spacing: 0.4px; }
+.ze-root .ze-dash-sidebar__tools { flex-direction: row; align-items: center; }
+.ze-root .ze-dash-sidebar__search { flex-shrink: 0; padding: 0 8px 6px 8px; }
+.ze-root .ze-dash-scope-bar {
+    flex-direction: row; align-items: center; flex-shrink: 0;
+    padding: 0 8px 7px 8px; border-bottom-width: 1px; border-bottom-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-scope-chip {
+    height: 21px; padding: 0 7px; margin: 0 4px 0 0; border-radius: var(--ze-radius-sm);
+    border-width: 1px; border-color: var(--ze-border-subtle); background-color: transparent;
+    color: var(--ze-text-muted); font-size: 10.5px; -unity-text-align: middle-center;
+}
+.ze-root .ze-dash-scope-chip:hover { background-color: var(--ze-bg-hover); color: var(--ze-text-primary); }
+.ze-root .ze-dash-scope-chip--active { background-color: var(--ze-accent-soft); border-color: var(--ze-accent); color: var(--ze-accent-text); }
+.ze-root .ze-dash-scope-chip--pin.ze-dash-scope-chip--active { background-color: var(--ze-warning-soft); border-color: var(--ze-warning); color: var(--ze-warning); }
+
+.ze-root .ze-dash-sidebar__scroll { flex-grow: 1; min-height: 0; padding: 6px 6px 10px 6px; }
+
+/* Quick Access Sections (Pinned + Recent) */
+.ze-root .ze-dash-quick-sec {
+    flex-direction: column; margin-bottom: 8px; padding: 5px 4px 4px 4px;
+    border-radius: 5px; background-color: var(--ze-bg-surface);
+    border-width: 1px; border-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-quick-sec--pin { border-left-width: 3px; border-left-color: var(--ze-warning); }
+.ze-root .ze-dash-quick-hdr {
+    flex-direction: row; align-items: center; padding: 1px 6px 4px 5px;
+}
+.ze-root .ze-dash-quick-icon { color: var(--ze-warning); margin-right: 5px; flex-shrink: 0; }
+.ze-root .ze-dash-quick-icon--muted { color: var(--ze-text-muted); }
+.ze-root .ze-dash-quick-title { flex-grow: 1; font-size: 10.5px; color: var(--ze-text-secondary); }
+.ze-root .ze-dash-quick-sub { font-size: 9.5px; color: var(--ze-text-muted); margin-left: 4px; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 72px; }
+.ze-root .ze-dash-empty-pin { padding: 12px 10px; font-size: 11px; color: var(--ze-text-muted); white-space: normal; }
+
+/* Module Group Section Headers (Clean Visual Hierarchy — distinct from panel rows) */
+.ze-root .ze-dash-mod-hdr {
+    flex-direction: row; align-items: center; min-height: 24px; padding: 2px 5px 2px 2px; margin-top: 9px; margin-bottom: 2px;
+    border-radius: var(--ze-radius-sm); background-color: transparent;
+    border-bottom-width: 1px; border-bottom-color: rgba(128, 128, 128, 0.14);
+}
+.ze-root .ze-dash-mod-hdr--first { margin-top: 2px; }
+.ze-root .ze-dash-mod-hdr:hover { background-color: var(--ze-bg-hover); }
+.ze-root .ze-dash-mod-hdr--drop-before { border-top-width: 2px; border-top-color: var(--ze-accent); }
+.ze-root .ze-dash-mod-hdr--drop-after { border-bottom-width: 2px; border-bottom-color: var(--ze-accent); }
+.ze-root .ze-dash-mod-dot { width: 5px; height: 5px; border-radius: 3px; margin-right: 5px; flex-shrink: 0; background-color: var(--ze-cat-general); }
+.ze-root .ze-dash-mod-dot--1 { background-color: var(--ze-cat-timing); }
+.ze-root .ze-dash-mod-dot--2 { background-color: var(--ze-cat-motion); }
+.ze-root .ze-dash-mod-dot--3 { background-color: var(--ze-cat-media); }
+.ze-root .ze-dash-mod-dot--4 { background-color: var(--ze-cat-resource); }
+.ze-root .ze-dash-mod-dot--5 { background-color: var(--ze-cat-combat); }
+.ze-root .ze-dash-mod-chev { color: var(--ze-text-muted); margin-right: 3px; flex-shrink: 0; }
+.ze-root .ze-dash-mod-name { flex-grow: 1; min-width: 0; font-size: 11px; color: var(--ze-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ze-root .ze-dash-mod-hdr:hover .ze-dash-mod-name { color: var(--ze-text-secondary); }
+.ze-root .ze-dash-mod-cnt { font-size: 9.5px; color: var(--ze-text-muted); flex-shrink: 0; margin-left: 4px; opacity: 0.78; }
+
+/* Hover-Only Drag Handles (Zero Resting Noise) */
+.ze-root .ze-dash-drag-handle { width: 11px; font-size: 10px; color: var(--ze-text-muted); opacity: 0; -unity-text-align: middle-center; flex-shrink: 0; }
+.ze-root .ze-dash-mod-hdr:hover .ze-dash-drag-handle,
+.ze-root .ze-dash-panel-row:hover .ze-dash-drag-handle { opacity: 0.75; }
+
+/* Panel Rows (High-Contrast Primary Legibility + Indented Under Group) */
+.ze-root .ze-dash-panel-row {
+    flex-direction: row; align-items: center; min-height: 29px; padding: 3px 5px 3px 6px; margin: 1px 0 1px 4px;
+    border-radius: 4px; border-left-width: 3px; border-left-color: transparent;
+    border-top-width: 1px; border-bottom-width: 1px; border-right-width: 1px;
+    border-top-color: transparent; border-bottom-color: transparent; border-right-color: transparent;
+    background-color: transparent;
+}
+.ze-root .ze-dash-panel-row--quick { margin-left: 0; min-height: 27px; padding-left: 4px; }
+.ze-root .ze-dash-panel-row:hover { background-color: var(--ze-bg-hover); }
+.ze-root .ze-dash-panel-row--selected {
+    background-color: var(--ze-accent-soft); border-left-color: var(--ze-accent);
+    border-top-color: var(--ze-border-subtle); border-bottom-color: var(--ze-border-subtle); border-right-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-panel-row--drop-before { border-top-width: 2px; border-top-color: var(--ze-accent); }
+.ze-root .ze-dash-panel-row--drop-after { border-bottom-width: 2px; border-bottom-color: var(--ze-accent); }
+.ze-root .ze-dash-panel-name {
+    flex-grow: 1; min-width: 0; font-size: 12.5px; color: var(--ze-text-primary);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 2px;
+}
+.ze-root .ze-dash-panel-row--selected .ze-dash-panel-name { color: var(--ze-accent-text); }
+
+/* Per-Panel Star Pin Button (Always visible when pinned, hover-only when unpinned) */
+.ze-root .ze-dash-star-btn {
+    width: 20px; height: 20px; padding: 0; margin-left: 2px; border-width: 0; border-radius: 3px;
+    background-color: transparent; color: var(--ze-text-muted); font-size: 12px;
+    -unity-text-align: middle-center; flex-shrink: 0; opacity: 0;
+}
+.ze-root .ze-dash-panel-row:hover .ze-dash-star-btn,
+.ze-root .ze-dash-panel-row--selected .ze-dash-star-btn { opacity: 0.72; }
+.ze-root .ze-dash-star-btn:hover { background-color: var(--ze-bg-active); color: var(--ze-warning); opacity: 1; }
+.ze-root .ze-dash-star-btn--pinned { color: var(--ze-warning); opacity: 0.92; }
+
+.ze-root .ze-dash-origin-tag {
+    padding: 1px 5px; margin-left: 4px; border-radius: 3px; font-size: 9px; flex-shrink: 0;
+    background-color: var(--ze-bg-inset); color: var(--ze-text-muted);
+}
+.ze-root .ze-dash-origin-tag--ze { background-color: var(--ze-info-soft); color: var(--ze-info); }
+.ze-root .ze-dash-origin-tag--pob { background-color: var(--ze-accent-soft); color: var(--ze-accent-text); }
+
+/* --- Resizable Splitter --- */
+.ze-root .ze-dash-splitter { width: 5px; flex-shrink: 0; background-color: transparent; cursor: resize-horizontal; }
+.ze-root .ze-dash-splitter:hover, .ze-root .ze-dash-splitter--active { background-color: var(--ze-accent); opacity: 0.65; }
+
+/* --- Content Area & Unified Panel Header --- */
+.ze-root .ze-dash-content-col, .ze-root .ze-dash-panel-col, .ze-root .ze-dash-native-shell { flex-direction: column; flex-grow: 1; min-width: 0; min-height: 0; }
+.ze-root .ze-dash-content-row { flex-direction: row; flex-grow: 1; min-width: 0; min-height: 0; }
+
+.ze-root .ze-dash-panel-hdr {
+    flex-direction: row; align-items: center; justify-content: space-between; flex-shrink: 0;
+    min-height: 36px; padding: 4px 12px; background-color: var(--ze-bg-chrome);
+    border-bottom-width: 1px; border-bottom-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-panel-hdr__left, .ze-root .ze-dash-panel-hdr__right { flex-direction: row; align-items: center; min-width: 0; }
+.ze-root .ze-dash-panel-hdr__title { font-size: 13.5px; color: var(--ze-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ze-root .ze-dash-route-bar {
+    flex-direction: row; align-items: center; justify-content: space-between; flex-shrink: 0;
+    padding: 4px 12px; background-color: var(--ze-accent-soft);
+    border-bottom-width: 1px; border-bottom-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-route-text { font-size: var(--ze-font-sm); color: var(--ze-accent-text); }
+.ze-root .ze-dash-safety-pill { padding: 2px 7px; border-radius: 3px; font-size: 10px; margin-left: 6px; flex-shrink: 0; }
+.ze-root .ze-dash-safety--ro { background-color: var(--ze-bg-surface); color: var(--ze-text-secondary); }
+.ze-root .ze-dash-safety--write { background-color: var(--ze-warning-soft); color: var(--ze-warning); }
+.ze-root .ze-dash-safety--danger { background-color: var(--ze-danger-soft); color: var(--ze-danger); }
+.ze-root .ze-dash-safety--nav { background-color: var(--ze-info-soft); color: var(--ze-info); }
+
+.ze-root .ze-dash-legacy-host { flex-grow: 1; min-width: 0; min-height: 0; padding: 6px 12px; }
+.ze-root .ze-dash-native-viewport { flex-direction: column; flex-grow: 1; min-width: 0; min-height: 0; overflow: hidden; }
+
+/* --- Context Drawer --- */
+.ze-root .ze-dash-context {
+    flex-direction: column; flex-shrink: 0; background-color: var(--ze-bg-chrome);
+    border-left-width: 1px; border-left-color: var(--ze-border-subtle); padding: 10px 12px;
+}
+.ze-root .ze-dash-context--top { border-left-width: 0; border-bottom-width: 1px; border-bottom-color: var(--ze-border-subtle); max-height: 240px; }
+.ze-root .ze-dash-ctx-lbl { font-size: var(--ze-font-xs); color: var(--ze-text-muted); margin-top: 8px; margin-bottom: 2px; }
+.ze-root .ze-dash-ctx-val { font-size: var(--ze-font-sm); color: var(--ze-text-primary); white-space: normal; }
+.ze-root .ze-dash-ctx-tech { font-size: 10px; color: var(--ze-text-secondary); white-space: normal; margin-top: 2px; }
+
+/* --- System Page --- */
+.ze-root .ze-dash-system { flex-grow: 1; min-height: 0; padding: 12px 16px; }
+.ze-root .ze-dash-sys-card {
+    flex-direction: column; padding: 10px 12px; margin-bottom: 8px; border-radius: var(--ze-radius-md);
+    background-color: var(--ze-bg-surface); border-width: 1px; border-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-kpi-row { flex-direction: row; flex-wrap: wrap; margin-top: 6px; }
+.ze-root .ze-dash-kpi { padding: 3px 8px; margin-right: 6px; margin-bottom: 4px; border-radius: 4px; background-color: var(--ze-bg-inset); font-size: var(--ze-font-sm); color: var(--ze-text-secondary); }
+.ze-root .ze-dash-pkg-row {
+    flex-direction: column; padding: 8px 10px; margin-bottom: 6px; border-radius: var(--ze-radius-sm);
+    background-color: var(--ze-bg-chrome); border-width: 1px; border-color: var(--ze-border-subtle);
+}
+.ze-root .ze-dash-pkg-top, .ze-root .ze-dash-pkg-foot { flex-direction: row; align-items: center; justify-content: space-between; }
+.ze-root .ze-dash-pkg-foot { margin-top: 6px; }

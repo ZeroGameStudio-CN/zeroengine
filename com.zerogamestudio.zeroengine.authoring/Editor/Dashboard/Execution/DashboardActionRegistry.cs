@@ -9,217 +9,100 @@ namespace ZeroEngine.Editor.Dashboard
     internal sealed class DashboardActionRegistry
     {
         private readonly IReadOnlyDictionary<string, Type> _providerTypes;
-        private readonly Dictionary<string, IEditorToolActionProvider> _providers =
-            new Dictionary<string, IEditorToolActionProvider>(StringComparer.Ordinal);
-        private readonly Dictionary<string, IEditorToolAction> _actions =
-            new Dictionary<string, IEditorToolAction>(StringComparer.Ordinal);
+        private readonly Dictionary<string, IEditorToolActionProvider> _providers = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IEditorToolAction> _actions = new(StringComparer.Ordinal);
 
-        private DashboardActionRegistry(
-            IReadOnlyDictionary<string, Type> providerTypes,
-            IReadOnlyList<DashboardDiagnostic> diagnostics)
-        {
-            _providerTypes = providerTypes;
-            Diagnostics = diagnostics;
-        }
+        private DashboardActionRegistry(IReadOnlyDictionary<string, Type> providerTypes, IReadOnlyList<DashboardDiagnostic> diagnostics)
+        { _providerTypes = providerTypes; Diagnostics = diagnostics; }
 
         internal IReadOnlyList<DashboardDiagnostic> Diagnostics { get; }
 
-        internal static DashboardActionRegistry Build(DashboardCatalog catalog)
-        {
-            return Build(catalog, TypeCache.GetTypesDerivedFrom<IEditorToolActionProvider>());
-        }
+        internal static DashboardActionRegistry Build(DashboardCatalog catalog) => Build(catalog, TypeCache.GetTypesDerivedFrom<IEditorToolActionProvider>());
 
         internal static DashboardActionRegistry Build(DashboardCatalog catalog, IEnumerable<Type> providerTypes)
         {
-            if (catalog == null)
-                throw new ArgumentNullException(nameof(catalog));
-
+            if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             var diagnostics = new List<DashboardDiagnostic>();
-            var candidates = new List<KeyValuePair<string, Type>>();
-            foreach (Type type in (providerTypes ?? Array.Empty<Type>())
-                         .Where(type => type != null && !type.IsAbstract && !type.IsInterface)
-                         .Where(type => typeof(IEditorToolActionProvider).IsAssignableFrom(type))
-                         .OrderBy(type => type.AssemblyQualifiedName, StringComparer.Ordinal))
+            var candidates = (providerTypes ?? Array.Empty<Type>())
+                .Where(t => t != null && !t.IsAbstract && !t.IsInterface && typeof(IEditorToolActionProvider).IsAssignableFrom(t))
+                .OrderBy(t => t.AssemblyQualifiedName, StringComparer.Ordinal)
+                .Select(t => (Attr: (EditorToolActionProviderAttribute)Attribute.GetCustomAttribute(t, typeof(EditorToolActionProviderAttribute), false), Type: t))
+                .Where(x => x.Attr != null && !string.IsNullOrWhiteSpace(x.Attr.ProviderId))
+                .Select(x => (Id: x.Attr.ProviderId.Trim(), x.Type)).ToList();
+
+            var map = new Dictionary<string, Type>(StringComparer.Ordinal);
+            var dups = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var g in candidates.GroupBy(x => x.Id, StringComparer.Ordinal))
             {
-                var attribute = (EditorToolActionProviderAttribute)Attribute.GetCustomAttribute(
-                    type,
-                    typeof(EditorToolActionProviderAttribute),
-                    false);
-                if (attribute == null || string.IsNullOrWhiteSpace(attribute.ProviderId))
-                    continue;
-                candidates.Add(new KeyValuePair<string, Type>(attribute.ProviderId.Trim(), type));
+                var arr = g.ToArray();
+                if (arr.Length == 1) map[g.Key] = arr[0].Type; else dups.Add(g.Key);
             }
 
-            var providerMap = new Dictionary<string, Type>(StringComparer.Ordinal);
-            var duplicateIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (IGrouping<string, KeyValuePair<string, Type>> group in candidates.GroupBy(item => item.Key, StringComparer.Ordinal))
+            foreach (var e in catalog.Modules.SelectMany(m => m.Entries).Where(e => e.ExecutionKind == DashboardEntryExecutionKind.Provider))
             {
-                KeyValuePair<string, Type>[] matches = group.ToArray();
-                if (matches.Length == 1)
-                    providerMap[group.Key] = matches[0].Value;
-                else
-                    duplicateIds.Add(group.Key);
+                if (dups.Contains(e.ProviderId))
+                    diagnostics.Add(EntryError("action-provider-duplicate", $"Action provider ID '{e.ProviderId}' is declared by multiple types; the action is unavailable.", e));
+                else if (!map.ContainsKey(e.ProviderId))
+                    diagnostics.Add(EntryError("action-provider-missing", $"Action provider '{e.ProviderId}' is not available.", e));
             }
-
-            foreach (DashboardEntry entry in catalog.Modules.SelectMany(module => module.Entries)
-                         .Where(entry => entry.ExecutionKind == DashboardEntryExecutionKind.Provider))
-            {
-                if (duplicateIds.Contains(entry.ProviderId))
-                {
-                    diagnostics.Add(EntryError(
-                        "action-provider-duplicate",
-                        "Action provider ID '" + entry.ProviderId + "' is declared by multiple types; the action is unavailable.",
-                        entry));
-                }
-                else if (!providerMap.ContainsKey(entry.ProviderId))
-                {
-                    diagnostics.Add(EntryError(
-                        "action-provider-missing",
-                        "Action provider '" + entry.ProviderId + "' is not available.",
-                        entry));
-                }
-            }
-
-            return new DashboardActionRegistry(providerMap, diagnostics);
+            return new DashboardActionRegistry(map, diagnostics);
         }
 
-        internal bool TryGetState(
-            DashboardEntry entry,
-            out EditorToolActionState state,
-            out DashboardDiagnostic diagnostic)
+        internal bool TryGetState(DashboardEntry entry, out EditorToolActionState state, out DashboardDiagnostic diagnostic)
         {
             state = null;
-            if (!TryGetAction(entry, out IEditorToolAction action, out diagnostic))
-                return false;
-
+            if (!TryGetAction(entry, out var action, out diagnostic)) return false;
             try
             {
                 state = action.GetState();
-                if (state != null)
-                    return true;
-                diagnostic = EntryError(
-                    "action-state-missing",
-                    "Action '" + entry.ProviderId + "/" + entry.ActionId + "' returned no state.",
-                    entry);
+                if (state != null) return true;
+                diagnostic = EntryError("action-state-missing", $"Action '{entry.ProviderId}/{entry.ActionId}' returned no state.", entry);
                 return false;
             }
-            catch (Exception exception)
-            {
-                diagnostic = EntryError(
-                    "action-state-failed",
-                    exception.GetBaseException().Message,
-                    entry);
-                return false;
-            }
+            catch (Exception ex) { diagnostic = EntryError("action-state-failed", ex.GetBaseException().Message, entry); return false; }
         }
 
-        internal bool TryExecute(
-            DashboardEntry entry,
-            EditorToolActionContext context,
-            out EditorToolActionResult result,
-            out DashboardDiagnostic diagnostic)
+        internal bool TryExecute(DashboardEntry entry, EditorToolActionContext context, out EditorToolActionResult result, out DashboardDiagnostic diagnostic)
         {
             result = null;
-            if (!TryGetAction(entry, out IEditorToolAction action, out diagnostic))
-                return false;
-
+            if (!TryGetAction(entry, out var action, out diagnostic)) return false;
             try
             {
                 result = action.Execute(context);
-                if (result != null)
-                    return true;
-                diagnostic = EntryError(
-                    "action-result-missing",
-                    "Action '" + entry.ProviderId + "/" + entry.ActionId + "' returned no result.",
-                    entry);
+                if (result != null) return true;
+                diagnostic = EntryError("action-result-missing", $"Action '{entry.ProviderId}/{entry.ActionId}' returned no result.", entry);
                 return false;
             }
-            catch (Exception exception)
-            {
-                diagnostic = EntryError(
-                    "action-execution-failed",
-                    exception.GetBaseException().Message,
-                    entry);
-                return false;
-            }
+            catch (Exception ex) { diagnostic = EntryError("action-execution-failed", ex.GetBaseException().Message, entry); return false; }
         }
 
-        private bool TryGetAction(
-            DashboardEntry entry,
-            out IEditorToolAction action,
-            out DashboardDiagnostic diagnostic)
+        private bool TryGetAction(DashboardEntry entry, out IEditorToolAction action, out DashboardDiagnostic diagnostic)
         {
-            action = null;
-            diagnostic = null;
+            action = null; diagnostic = null;
             if (entry == null || entry.ExecutionKind != DashboardEntryExecutionKind.Provider)
-            {
-                diagnostic = EntryError("action-binding-invalid", "The entry is not bound to a provider action.", entry);
-                return false;
-            }
+            { diagnostic = EntryError("action-binding-invalid", "The entry is not bound to a provider action.", entry); return false; }
 
-            string bindingId = entry.ProviderId + "/" + entry.ActionId;
-            if (_actions.TryGetValue(bindingId, out action))
-                return true;
-            if (!_providerTypes.TryGetValue(entry.ProviderId, out Type providerType))
-            {
-                diagnostic = EntryError(
-                    "action-provider-missing",
-                    "Action provider '" + entry.ProviderId + "' is not available.",
-                    entry);
-                return false;
-            }
+            string key = entry.ProviderId + "/" + entry.ActionId;
+            if (_actions.TryGetValue(key, out action)) return true;
+            if (!_providerTypes.TryGetValue(entry.ProviderId, out var providerType))
+            { diagnostic = EntryError("action-provider-missing", $"Action provider '{entry.ProviderId}' is not available.", entry); return false; }
 
-            if (!_providers.TryGetValue(entry.ProviderId, out IEditorToolActionProvider provider))
+            if (!_providers.TryGetValue(entry.ProviderId, out var provider))
             {
-                try
-                {
-                    provider = (IEditorToolActionProvider)Activator.CreateInstance(providerType);
-                    _providers[entry.ProviderId] = provider;
-                }
-                catch (Exception exception)
-                {
-                    diagnostic = EntryError(
-                        "action-provider-failed",
-                        exception.GetBaseException().Message,
-                        entry);
-                    return false;
-                }
+                try { provider = _providers[entry.ProviderId] = (IEditorToolActionProvider)Activator.CreateInstance(providerType); }
+                catch (Exception ex) { diagnostic = EntryError("action-provider-failed", ex.GetBaseException().Message, entry); return false; }
             }
-
             try
             {
                 action = provider.CreateAction(entry.ActionId);
-                if (action == null)
-                {
-                    diagnostic = EntryError(
-                        "action-not-created",
-                        "Provider '" + entry.ProviderId + "' did not create action '" + entry.ActionId + "'.",
-                        entry);
-                    return false;
-                }
-                _actions[bindingId] = action;
+                if (action == null) { diagnostic = EntryError("action-not-created", $"Provider '{entry.ProviderId}' did not create action '{entry.ActionId}'.", entry); return false; }
+                _actions[key] = action;
                 return true;
             }
-            catch (Exception exception)
-            {
-                diagnostic = EntryError(
-                    "action-creation-failed",
-                    exception.GetBaseException().Message,
-                    entry);
-                return false;
-            }
+            catch (Exception ex) { diagnostic = EntryError("action-creation-failed", ex.GetBaseException().Message, entry); return false; }
         }
 
-        private static DashboardDiagnostic EntryError(string code, string message, DashboardEntry entry)
-        {
-            return new DashboardDiagnostic(
-                DashboardDiagnosticSeverity.Error,
-                code,
-                message,
-                entry?.SourcePath ?? string.Empty,
-                entry?.ModuleId,
-                entry?.Id,
-                entry?.MenuPath);
-        }
+        private static DashboardDiagnostic EntryError(string code, string msg, DashboardEntry e) =>
+            new(DashboardDiagnosticSeverity.Error, code, msg, e?.SourcePath ?? string.Empty, e?.ModuleId, e?.Id, e?.MenuPath);
     }
 }
