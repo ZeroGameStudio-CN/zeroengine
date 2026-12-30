@@ -128,20 +128,102 @@ namespace ZeroEngine.Animation.Tests.Editor
         }
 
         [Test]
-        public void AsepriteAutoSync_UpdatesDurationsWhilePreservingMarkers()
+        public void AsepriteAutoSync_MatchesByCell_IsolatesExtraAtlas_AndRecomputesMarkers()
         {
             const string json = @"{
   ""schemaVersion"": 1, ""libraryId"": ""ze.ase.sync"",
-  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
-  ""clips"": [ { ""clipId"": ""attack.basic"", ""loopMode"": ""Once"", ""isOffensive"": true, ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.1, ""frameIndex"": 1 } ], ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""frameIndex"": 0, ""col"": 0, ""row"": 0, ""durationMs"": 100 }, { ""frameIndex"": 1, ""col"": 1, ""row"": 0, ""durationMs"": 100 } ] } ] } ]
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 2 },
+  ""additionalAtlases"": [ { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 } ],
+  ""clips"": [
+    { ""clipId"": ""idle"", ""loopMode"": ""Loop"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""frameIndex"": 0, ""col"": 0, ""row"": 0, ""durationMs"": 100 } ] } ] },
+    { ""clipId"": ""attack.basic"", ""loopMode"": ""Once"", ""isOffensive"": true, ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.1, ""frameIndex"": 1 } ], ""windows"": [ { ""windowId"": ""window.cancel"", ""startSeconds"": 0.1, ""endSeconds"": 0.2 } ], ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""frameIndex"": 0, ""col"": 0, ""row"": 1, ""durationMs"": 100 }, { ""frameIndex"": 1, ""col"": 1, ""row"": 1, ""durationMs"": 100 } ] } ] },
+    { ""clipId"": ""skill.a"", ""loopMode"": ""Once"", ""tracks"": [ { ""direction"": ""South"", ""atlasIndex"": 1, ""frames"": [ { ""frameIndex"": 0, ""col"": 0, ""row"": 0, ""durationMs"": 250 } ] } ] }
+  ]
 }";
             Assert.That(AnimLibraryJsonCodec.TryParse(json, out AnimLibraryBlob blob, out _), Is.True);
-            var summary = new AsepriteGeometrySummary(64, 32, 2, 32, 32, new[] { 80, 140 });
+            var rects = new[]
+            {
+                new AsepriteFrameRect(0, 0, 32, 32, 180),
+                new AsepriteFrameRect(0, 32, 32, 32, 60),
+                new AsepriteFrameRect(32, 32, 32, 32, 80)
+            };
+            var summary = new AsepriteGeometrySummary(64, 64, 3, 32, 32, new[] { 180, 60, 80 }, rects);
             Assert.That(AnimLibAsepriteAutoSync.ApplyGeometryDurations(blob, in summary), Is.True);
-            Assert.That(blob.Frames[0].DurationMs, Is.EqualTo(80));
-            Assert.That(blob.Frames[1].DurationMs, Is.EqualTo(140));
-            Assert.That(blob.Tracks[0].TotalDurationMs, Is.EqualTo(220));
-            Assert.That(blob.ClipHasMarker(0, AnimKnownIds.MarkerContact), Is.True);
+            Assert.That(blob.Frames[0].DurationMs, Is.EqualTo(180)); // idle (0,0)
+            Assert.That(blob.Frames[1].DurationMs, Is.EqualTo(60));  // attack (0,1)
+            Assert.That(blob.Frames[2].DurationMs, Is.EqualTo(80));  // attack (1,1)
+            Assert.That(blob.Frames[3].DurationMs, Is.EqualTo(250)); // skill.a on Atlas 1 untouched!
+            Assert.That(blob.Markers[0].TimeSeconds, Is.EqualTo(0.06d).Within(1e-4d)); // recomputed!
+            Assert.That(blob.Windows[0].EndSeconds, Is.EqualTo(0.14d).Within(1e-4d));  // clamped!
+            Assert.That(AnimLibraryValidator.Validate(blob).IsValid, Is.True);
+        }
+
+        [Test]
+        public void StandalonePixelSpriteQuadRenderer_AndMultiAtlasSecondaryIsolation_AndResidencyRetry()
+        {
+            const string json = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""ze.v21.multi"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 64, ""canvasHeight"": 64, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""additionalAtlases"": [ { ""pixelsPerUnit"": 32, ""canvasWidth"": 64, ""canvasHeight"": 64, ""footRow"": 0, ""columns"": 2, ""rows"": 1 } ],
+  ""clips"": [
+    { ""clipId"": ""idle"", ""tracks"": [ { ""direction"": ""South"", ""atlasIndex"": 0, ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100 } ] } ] },
+    { ""clipId"": ""attack.basic"", ""tracks"": [ { ""direction"": ""South"", ""atlasIndex"": 1, ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100 } ] } ] }
+  ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(json, out AnimLibraryBlob blob, out _), Is.True);
+            var tex0 = new Texture2D(128, 64) { hideFlags = HideFlags.HideAndDontSave };
+            var tex1 = new Texture2D(128, 64) { hideFlags = HideFlags.HideAndDontSave };
+            var norm0 = new Texture2D(128, 64) { hideFlags = HideFlags.HideAndDontSave };
+            var norm1 = new Texture2D(128, 64) { hideFlags = HideFlags.HideAndDontSave };
+            var asset = ScriptableObject.CreateInstance<AnimLibraryAsset>();
+            asset.hideFlags = HideFlags.HideAndDontSave;
+            asset.InitializeImportedData(blob, new[] { tex0, tex1 }, new[]
+            {
+                new AnimLibraryAsset.SecondaryTextureBinding(AnimSecondaryMapKind.Normal, norm0, "", 0),
+                new AnimLibraryAsset.SecondaryTextureBinding(AnimSecondaryMapKind.Normal, norm1, "", 1)
+            });
+
+            var go = new GameObject("StandaloneHero") { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                var player = go.AddComponent<PixelAnimationPlayerBehaviour>();
+                player.AutoAdvanceInUpdate = false;
+                player.SetLibraryAsset(asset);
+                player.SetBaseClip(AnimKnownIds.ClipIdle);
+                Assert.That(player.TryGetPixelFramePose(out PixelFramePose p0), Is.True);
+                Assert.That(p0.NormalTexture, Is.SameAs(norm0));
+
+                player.PlayAction(AnimKnownIds.ClipBasicAttack, 10);
+                Assert.That(player.TryGetPixelFramePose(out PixelFramePose p1), Is.True);
+                Assert.That(p1.DiffuseTexture, Is.SameAs(tex1));
+                Assert.That(p1.NormalTexture, Is.SameAs(norm1)); // C5 fixed: Atlas 1 uses norm1, NOT norm0!
+
+                var quad = go.AddComponent<PixelSpriteQuadRenderer>();
+                quad.SetPoseSource(player);
+                Assert.That(quad.SyncVisual(), Is.True);
+
+                // Residency failed load eviction & retry
+                var loader = new FakeAtlasLoader();
+                using var svc = new AtlasResidencyService(loader);
+                var lFail = svc.Acquire("missing.key");
+                loader.Complete(null);
+                Assert.That(lFail.HasFailed, Is.True);
+                Assert.That(svc.ActiveEntryCount, Is.EqualTo(0));
+                var lRetry = svc.Acquire("missing.key");
+                loader.Complete(tex0);
+                Assert.That(lRetry.IsReady, Is.True);
+                Assert.That(loader.LoadCount, Is.EqualTo(2));
+                lFail.Dispose(); lRetry.Dispose();
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(asset);
+                UnityEngine.Object.DestroyImmediate(norm1);
+                UnityEngine.Object.DestroyImmediate(norm0);
+                UnityEngine.Object.DestroyImmediate(tex1);
+                UnityEngine.Object.DestroyImmediate(tex0);
+            }
         }
 
         [Test]

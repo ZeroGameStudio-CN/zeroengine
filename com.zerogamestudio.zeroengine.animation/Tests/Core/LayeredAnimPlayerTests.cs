@@ -228,5 +228,60 @@ namespace ZeroEngine.Animation.Tests.Core
             Assert.That(player.CurrentSample.ClipId, Is.EqualTo(AnimKnownIds.ClipWalk));
             Assert.That(player.CurrentSample.ClipTimeSeconds, Is.EqualTo(0.18d).Within(1e-6d));
         }
+
+        [Test]
+        public void NeonFinalReviewRegressions_AdvanceDistanceAction_DynamicLeases_CancelMarkerCutoff_AndCurvesBoxes()
+        {
+            // 1) C4: AdvanceDistance(dist, fallbackDt) must NOT freeze active Action clip while moving
+            var player = new LayeredAnimPlayer(BuildSample());
+            player.SetBaseClip(AnimKnownIds.ClipWalk);
+            player.PlayAction(AnimKnownIds.ClipBasicAttack, priority: 30);
+            var buf = new AnimMarkerHit[8];
+            player.AdvanceDistance(0.5d, 0.16d, buf, out int mc);
+            Assert.That(mc, Is.EqualTo(1));
+            Assert.That(buf[0].MarkerId, Is.EqualTo(AnimKnownIds.MarkerContact));
+            Assert.That(player.CurrentSample.ClipTimeSeconds, Is.EqualTo(0.16d).Within(1e-5d));
+
+            // 2) I6: >4 concurrent speed leases must dynamically grow (5th hitstop lease NEVER silently drops!)
+            var leases = new AnimSpeedLease[6];
+            for (int i = 0; i < 5; i++) leases[i] = player.AcquireSpeedLease(1.0d);
+            leases[5] = player.AcquireSpeedLease(0.0d);
+            Assert.That(leases[5].IsActive, Is.True);
+            Assert.That(player.GetEffectiveSpeed(), Is.EqualTo(0.0d));
+            foreach (var l in leases) l.Dispose();
+            Assert.That(player.GetEffectiveSpeed(), Is.EqualTo(1.0d));
+
+            // 3) I6: Queued cancel window must suppress post-cancel markers in the same step
+            const string cancelJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.cancel.cutoff"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [
+    {
+      ""clipId"": ""attack.a"", ""loopMode"": ""Once"", ""directionMode"": ""Single"",
+      ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.10, ""frameIndex"": 0 }, { ""markerId"": ""late.sfx"", ""timeSeconds"": 0.25, ""frameIndex"": 1 } ],
+      ""windows"": [ { ""windowId"": ""window.cancel"", ""startSeconds"": 0.15, ""endSeconds"": 0.30 } ],
+      ""curves"": [ { ""curveId"": ""glow"", ""keys"": [ { ""t"": 0.0, ""v"": 0.0 }, { ""t"": 0.2, ""v"": 1.0 } ] } ],
+      ""tracks"": [ { ""direction"": ""South"", ""mirrorX"": true, ""frames"": [
+        { ""col"": 0, ""row"": 0, ""durationMs"": 150, ""boxes"": [ { ""boxId"": ""slash"", ""kind"": ""Hitbox"", ""x"": 0.2, ""y"": 0.1, ""w"": 0.8, ""h"": 0.4 } ] },
+        { ""col"": 1, ""row"": 0, ""durationMs"": 150 }
+      ] } ]
+    },
+    { ""clipId"": ""attack.b"", ""loopMode"": ""Once"", ""directionMode"": ""Single"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 200 } ] } ] }
+  ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(cancelJson, out AnimLibraryBlob cLib, out string cErr), Is.True, cErr);
+            var cp = new LayeredAnimPlayer(cLib);
+            cp.PlayAction(AnimStableId.From("attack.a"), 10);
+            Assert.That(cp.EvaluateCurve(AnimStableId.From("glow")), Is.EqualTo(0f).Within(1e-5f));
+            var boxes = new AnimBoxBlob[4];
+            Assert.That(cp.GetCurrentFrameBoxes(boxes), Is.EqualTo(1));
+            Assert.That(boxes[0].X, Is.EqualTo(-1.0f).Within(1e-5f)); // Mirrored: -(0.2 + 0.8)
+
+            cp.TryQueueCancelAction(AnimStableId.From("attack.b"), AnimKnownIds.WindowCancel, 10);
+            cp.Advance(0.28d, buf, out int cmc);
+            Assert.That(cmc, Is.EqualTo(1));
+            Assert.That(buf[0].MarkerId, Is.EqualTo(AnimKnownIds.MarkerContact)); // late.sfx at 0.25s suppressed!
+            Assert.That(cp.CurrentSample.ClipId, Is.EqualTo(AnimStableId.From("attack.b")));
+        }
     }
 }

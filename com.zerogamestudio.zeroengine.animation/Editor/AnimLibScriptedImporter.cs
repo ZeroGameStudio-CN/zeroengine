@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.AssetImporters;
@@ -9,10 +10,10 @@ using ZeroEngine.Animation.Core;
 namespace ZeroEngine.Animation.Editor
 {
     /// <summary>
-    /// 单真源 .animlib 导入器（v2.0）：导入期一次性编译并烘焙扁平 AnimLibraryBlob 进资产，
-    /// 校验全部主/附加图集与上游 Aseprite JSON 尺寸，运行时零 JSON 解析。
+    /// 单真源 .animlib 导入器（v2.1）：导入期一次性编译烘焙扁平 AnimLibraryBlob，
+    /// 完整导入与校验全部主/附加图集（Atlas 0..N）的漫反射、次级贴图（Normal/Emission/Mask/Palette）与 Addressables 地址。
     /// </summary>
-    [ScriptedImporter(2, "animlib")]
+    [ScriptedImporter(3, "animlib")]
     public sealed class AnimLibScriptedImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext ctx)
@@ -34,32 +35,33 @@ namespace ZeroEngine.Animation.Editor
             ValidateUpstreamGeometry(ctx, blob);
 
             var diffuses = new Texture2D[blob.AtlasCount];
-            string primaryAddress = string.Empty;
+            var diffuseAddresses = new string[blob.AtlasCount];
+            var secBindings = new List<AnimLibraryAsset.SecondaryTextureBinding>();
+
             for (int a = 0; a < blob.AtlasCount; a++)
             {
                 ref AnimAtlasBlob atlas = ref blob.Atlases[a];
-                if (a == 0 && !IsProjectAssetPath(atlas.DiffuseAssetPath)) primaryAddress = atlas.DiffuseAssetPath ?? string.Empty;
-                diffuses[a] = LoadAndValidateTexture(ctx, atlas.DiffuseAssetPath,
-                    atlas.CanvasWidth * atlas.Columns, atlas.CanvasHeight * atlas.Rows,
+                int atlasW = atlas.CanvasWidth * atlas.Columns;
+                int atlasH = atlas.CanvasHeight * atlas.Rows;
+                diffuseAddresses[a] = !IsProjectAssetPath(atlas.DiffuseAssetPath) ? (atlas.DiffuseAssetPath ?? string.Empty) : string.Empty;
+                diffuses[a] = LoadAndValidateTexture(ctx, atlas.DiffuseAssetPath, atlasW, atlasH,
                     a == 0 ? "主漫反射图集" : $"附加漫反射图集[{a}]");
-            }
 
-            AnimSecondaryMapBlob[] secSpecs = blob.AtlasCount > 0 ? blob.Atlases[0].SecondaryMaps : Array.Empty<AnimSecondaryMapBlob>();
-            int mainW = blob.AtlasCount > 0 ? blob.Atlases[0].CanvasWidth * blob.Atlases[0].Columns : 0;
-            int mainH = blob.AtlasCount > 0 ? blob.Atlases[0].CanvasHeight * blob.Atlases[0].Rows : 0;
-            var secBindings = new AnimLibraryAsset.SecondaryTextureBinding[secSpecs?.Length ?? 0];
-            for (int i = 0; i < secBindings.Length; i++)
-            {
-                ref AnimSecondaryMapBlob sp = ref secSpecs[i];
-                int expW = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedWidth : (sp.ExpectedWidth > 0 ? sp.ExpectedWidth : mainW);
-                int expH = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedHeight : (sp.ExpectedHeight > 0 ? sp.ExpectedHeight : mainH);
-                Texture2D secTex = LoadAndValidateTexture(ctx, sp.AssetPath, expW, expH, $"配对贴图({sp.Kind})");
-                secBindings[i] = new AnimLibraryAsset.SecondaryTextureBinding(sp.Kind, secTex, sp.AssetPath);
+                if (atlas.SecondaryMaps == null) continue;
+                for (int i = 0; i < atlas.SecondaryMaps.Length; i++)
+                {
+                    ref AnimSecondaryMapBlob sp = ref atlas.SecondaryMaps[i];
+                    int expW = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedWidth : (sp.ExpectedWidth > 0 ? sp.ExpectedWidth : atlasW);
+                    int expH = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedHeight : (sp.ExpectedHeight > 0 ? sp.ExpectedHeight : atlasH);
+                    Texture2D secTex = LoadAndValidateTexture(ctx, sp.AssetPath, expW, expH, $"图集[{a}]配对贴图({sp.Kind})");
+                    secBindings.Add(new AnimLibraryAsset.SecondaryTextureBinding(sp.Kind, secTex, sp.AssetPath, a));
+                }
             }
 
             AnimLibraryAsset asset = ScriptableObject.CreateInstance<AnimLibraryAsset>();
             asset.name = blob.LibraryId.Raw;
-            asset.InitializeImportedData(blob, diffuses, secBindings, primaryAddress);
+            asset.InitializeImportedData(blob, diffuses, secBindings.ToArray(),
+                diffuseAddresses.Length > 0 ? diffuseAddresses[0] : string.Empty, diffuseAddresses);
             ctx.AddObjectToAsset("AnimLibrary", asset);
             ctx.SetMainObject(asset);
         }

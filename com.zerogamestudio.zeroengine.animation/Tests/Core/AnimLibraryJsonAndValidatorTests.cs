@@ -182,10 +182,36 @@ namespace ZeroEngine.Animation.Tests.Core
             Assert.That(s1.ImageWidth, Is.EqualTo(256));
             Assert.That(s1.FrameDurationsMs[0], Is.EqualTo(85));
 
-            const string hash = @"{ ""frames"": { ""f0"": { ""frame"": { ""w"": 32, ""h"": 48 }, ""duration"": 120 }, ""f1"": { ""frame"": { ""w"": 32, ""h"": 48 }, ""duration"": 90 } }, ""meta"": { ""size"": { ""w"": 64, ""h"": 48 } } }";
+            const string hash = @"{ ""frames"": { ""f0"": { ""frame"": { ""x"": 0, ""y"": 0, ""w"": 32, ""h"": 48 }, ""duration"": 120 }, ""f2"": { ""frame"": { ""x"": 32, ""y"": 0, ""w"": 32, ""h"": 48 }, ""duration"": 90 }, ""f10"": { ""frame"": { ""x"": 64, ""y"": 0, ""w"": 32, ""h"": 48 }, ""duration"": 75 } }, ""meta"": { ""size"": { ""w"": 96, ""h"": 48 } } }";
             Assert.That(AnimLibraryJsonCodec.TryParseAsepriteGeometry(hash, out AsepriteGeometrySummary s2, out string e2), Is.True, e2);
-            Assert.That(s2.FrameCount, Is.EqualTo(2));
-            Assert.That(s2.FrameDurationsMs[1], Is.EqualTo(90));
+            Assert.That(s2.FrameCount, Is.EqualTo(3));
+            // Natural numeric order: f0 (120), f2 (90), f10 (75)
+            Assert.That(s2.FrameDurationsMs, Is.EqualTo(new[] { 120, 90, 75 }));
+        }
+
+        [Test]
+        public void JsonCodec_EscapesControlChars_AndRoundTripsCustomRectBoxesAndCurves()
+        {
+            const string json = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.v21.roundtrip"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 64, ""canvasHeight"": 64, ""footRow"": 4, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [
+    {
+      ""clipId"": ""attack.basic"", ""loopMode"": ""Once"", ""directionMode"": ""Single"", ""isOffensive"": true,
+      ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.1, ""frameIndex"": 0, ""payload"": ""line1\nline2\t\""q\"""" } ],
+      ""curves"": [ { ""curveId"": ""fx.glow"", ""keys"": [ { ""t"": 0, ""v"": 0.2 }, { ""t"": 0.2, ""v"": 1.0, ""stepped"": true } ] } ],
+      ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 200, ""rect"": { ""x"": 4, ""y"": 8, ""w"": 48, ""h"": 52 }, ""boxes"": [ { ""boxId"": ""hb"", ""kind"": ""Hitbox"", ""x"": 0.1, ""y"": 0.2, ""w"": 0.5, ""h"": 0.6 } ] } ] } ]
+    }
+  ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(json, out AnimLibraryBlob b1, out string e1), Is.True, e1);
+            string serialized = AnimLibraryJsonCodec.Serialize(b1);
+            Assert.That(AnimLibraryJsonCodec.TryParse(serialized, out AnimLibraryBlob b2, out string e2), Is.True, e2);
+            Assert.That(b2.Markers[0].Payload, Is.EqualTo("line1\nline2\t\"q\""));
+            Assert.That(b2.Frames[0].HasCustomRect, Is.True);
+            Assert.That(b2.Frames[0].PixelW, Is.EqualTo(48));
+            Assert.That(b2.Boxes.Length, Is.EqualTo(1));
+            Assert.That(b2.EvaluateClipCurve(0, AnimStableId.From("fx.glow"), 0.1d), Is.EqualTo(0.6f).Within(1e-4f));
         }
     }
 }

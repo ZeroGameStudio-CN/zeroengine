@@ -115,7 +115,13 @@ namespace ZeroEngine.Animation.Core
 
         public static bool IsWindowOverlapping(
             AnimLibraryBlob lib, int clipIndex, AnimStableId windowId, double prevTime, double nextTime, double duration, bool includeStart)
+            => TryGetWindowOverlapTime(lib, clipIndex, windowId, prevTime, nextTime, duration, includeStart, out _);
+
+        /// <summary>检测窗口与区间是否相交，并返回窗口在本步内最早触发时刻（用于取消窗截断窗后幽灵事件）。</summary>
+        public static bool TryGetWindowOverlapTime(
+            AnimLibraryBlob lib, int clipIndex, AnimStableId windowId, double prevTime, double nextTime, double duration, bool includeStart, out double triggerTime)
         {
+            triggerTime = nextTime;
             if (lib == null || !windowId.IsValid || duration <= 0d) return false;
             ref AnimClipBlob clip = ref lib.Clips[clipIndex];
             if (clip.WindowCount <= 0) return false;
@@ -125,14 +131,47 @@ namespace ZeroEngine.Animation.Core
             {
                 double a = Math.Max(0d, Math.Min(prevTime, duration));
                 double b = Math.Max(0d, Math.Min(nextTime, duration));
-                return OverlapsSegment(lib, in clip, windowId, a, b, includeStart);
+                return TryOverlapsSegment(lib, in clip, windowId, a, b, includeStart, out triggerTime);
             }
             double startW = WrapTime(prevTime, duration);
-            if (delta >= duration - TimeEpsilon) return OverlapsSegment(lib, in clip, windowId, 0d, duration, true);
+            if (delta >= duration - TimeEpsilon)
+            {
+                if (TryOverlapsSegment(lib, in clip, windowId, startW, duration, includeStart, out double t0)) { triggerTime = prevTime + (t0 - startW); return true; }
+                if (TryOverlapsSegment(lib, in clip, windowId, 0d, duration, true, out double t1)) { triggerTime = prevTime + (duration - startW) + t1; return true; }
+                return false;
+            }
             if (startW + delta <= duration + TimeEpsilon)
-                return OverlapsSegment(lib, in clip, windowId, startW, Math.Min(duration, startW + delta), includeStart);
-            return OverlapsSegment(lib, in clip, windowId, startW, duration, includeStart)
-                || OverlapsSegment(lib, in clip, windowId, 0d, WrapTime(startW + delta, duration), true);
+            {
+                if (TryOverlapsSegment(lib, in clip, windowId, startW, Math.Min(duration, startW + delta), includeStart, out double t0))
+                { triggerTime = prevTime + (t0 - startW); return true; }
+                return false;
+            }
+            if (TryOverlapsSegment(lib, in clip, windowId, startW, duration, includeStart, out double tA))
+            { triggerTime = prevTime + (tA - startW); return true; }
+            if (TryOverlapsSegment(lib, in clip, windowId, 0d, WrapTime(startW + delta, duration), true, out double tB))
+            { triggerTime = prevTime + (duration - startW) + tB; return true; }
+            return false;
+        }
+
+        private static bool TryOverlapsSegment(AnimLibraryBlob lib, in AnimClipBlob clip, AnimStableId id, double a, double b, bool includeA, out double earliest)
+        {
+            earliest = b;
+            bool found = false;
+            int end = Math.Min(lib.Windows.Length, clip.WindowStart + clip.WindowCount);
+            for (int i = Math.Max(0, clip.WindowStart); i < end; i++)
+            {
+                ref AnimWindowBlob w = ref lib.Windows[i];
+                if (w.WindowId != id) continue;
+                bool ok = includeA
+                    ? (w.EndSeconds >= a - TimeEpsilon && w.StartSeconds <= b + TimeEpsilon)
+                    : (w.EndSeconds > a + TimeEpsilon && w.StartSeconds <= b + TimeEpsilon);
+                if (ok)
+                {
+                    double enter = Math.Max(a, w.StartSeconds);
+                    if (!found || enter < earliest) { earliest = enter; found = true; }
+                }
+            }
+            return found;
         }
 
         public static bool IsWindowActiveAt(AnimLibraryBlob lib, int clipIndex, AnimStableId windowId, double localTime)

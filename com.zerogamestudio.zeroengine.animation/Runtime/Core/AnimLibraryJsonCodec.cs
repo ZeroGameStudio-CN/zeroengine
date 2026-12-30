@@ -6,12 +6,20 @@ using System.Text;
 
 namespace ZeroEngine.Animation.Core
 {
+    public readonly struct AsepriteFrameRect
+    {
+        public readonly int X, Y, W, H, DurationMs;
+        public AsepriteFrameRect(int x, int y, int w, int h, int durationMs)
+        { X = x; Y = y; W = w; H = h; DurationMs = durationMs; }
+    }
+
     public readonly struct AsepriteGeometrySummary
     {
         public readonly int ImageWidth, ImageHeight, FrameCount, CellWidth, CellHeight;
         public readonly int[] FrameDurationsMs;
-        public AsepriteGeometrySummary(int imgW, int imgH, int count, int cellW, int cellH, int[] durationsMs)
-        { ImageWidth = imgW; ImageHeight = imgH; FrameCount = count; CellWidth = cellW; CellHeight = cellH; FrameDurationsMs = durationsMs ?? Array.Empty<int>(); }
+        public readonly AsepriteFrameRect[] FrameRects;
+        public AsepriteGeometrySummary(int imgW, int imgH, int count, int cellW, int cellH, int[] durationsMs, AsepriteFrameRect[] frameRects = null)
+        { ImageWidth = imgW; ImageHeight = imgH; FrameCount = count; CellWidth = cellW; CellHeight = cellH; FrameDurationsMs = durationsMs ?? Array.Empty<int>(); FrameRects = frameRects ?? Array.Empty<AsepriteFrameRect>(); }
     }
 
     /// <summary>
@@ -128,6 +136,26 @@ namespace ZeroEngine.Animation.Core
                     sb.AppendLine("      ],");
                 }
 
+                if (cl.CurveCount > 0 && lib.Curves != null && lib.CurveKeys != null)
+                {
+                    sb.AppendLine("      \"curves\": [");
+                    for (int i = 0; i < cl.CurveCount; i++)
+                    {
+                        ref AnimCurveBlob cv = ref lib.Curves[cl.CurveStart + i];
+                        var ksb = new StringBuilder("[");
+                        for (int k = 0; k < cv.KeyCount; k++)
+                        {
+                            ref AnimCurveKeyBlob key = ref lib.CurveKeys[cv.KeyStart + k];
+                            if (k > 0) ksb.Append(", ");
+                            string st = key.Stepped ? ", \"stepped\": true" : string.Empty;
+                            ksb.Append($"{{ \"t\": {F(key.TimeSeconds)}, \"v\": {F(key.Value)}{st} }}");
+                        }
+                        ksb.Append(']');
+                        sb.AppendLine($"        {{ \"curveId\": \"{Esc(cv.CurveId.Raw)}\", \"keys\": {ksb} }}{(i + 1 < cl.CurveCount ? "," : string.Empty)}");
+                    }
+                    sb.AppendLine("      ],");
+                }
+
                 sb.AppendLine("      \"tracks\": [");
                 for (int t = 0; t < cl.TrackCount; t++)
                 {
@@ -155,7 +183,21 @@ namespace ZeroEngine.Animation.Core
                             ssb.Append(']');
                             sockPart = ssb.ToString();
                         }
-                        sb.AppendLine($"            {{ \"frameIndex\": {fr.FrameIndex}, \"col\": {fr.CellCol}, \"row\": {fr.CellRow}, \"durationMs\": {fr.DurationMs}{rootPart}{sockPart} }}{(f + 1 < tr.FrameCount ? "," : string.Empty)}");
+                        string rectPart = fr.HasCustomRect ? $", \"rect\": {{ \"x\": {fr.PixelX}, \"y\": {fr.PixelY}, \"w\": {fr.PixelW}, \"h\": {fr.PixelH} }}" : string.Empty;
+                        string boxPart = string.Empty;
+                        if (fr.BoxCount > 0 && lib.Boxes != null)
+                        {
+                            var bsb = new StringBuilder(", \"boxes\": [");
+                            for (int b = 0; b < fr.BoxCount; b++)
+                            {
+                                ref AnimBoxBlob bx = ref lib.Boxes[fr.BoxStart + b];
+                                if (b > 0) bsb.Append(", ");
+                                bsb.Append($"{{ \"boxId\": \"{Esc(bx.BoxId.Raw)}\", \"kind\": \"{bx.Kind}\", \"x\": {F(bx.X)}, \"y\": {F(bx.Y)}, \"w\": {F(bx.Width)}, \"h\": {F(bx.Height)} }}");
+                            }
+                            bsb.Append(']');
+                            boxPart = bsb.ToString();
+                        }
+                        sb.AppendLine($"            {{ \"frameIndex\": {fr.FrameIndex}, \"col\": {fr.CellCol}, \"row\": {fr.CellRow}, \"durationMs\": {fr.DurationMs}{rectPart}{rootPart}{sockPart}{boxPart} }}{(f + 1 < tr.FrameCount ? "," : string.Empty)}");
                     }
                     sb.AppendLine("          ]");
                     sb.AppendLine(t + 1 < cl.TrackCount ? "        }," : "        }");
@@ -180,32 +222,71 @@ namespace ZeroEngine.Animation.Core
             { imgW = RInt(sz, "w", 0); imgH = RInt(sz, "h", 0); }
 
             var durs = new List<int>();
+            var rects = new List<AsepriteFrameRect>();
             if (root.TryGetValue("frames", out object framesObj))
             {
                 if (framesObj is List<object> arr)
                 {
                     for (int i = 0; i < arr.Count; i++)
-                        if (arr[i] is Dictionary<string, object> fObj) ExtractAseFrame(fObj, ref cellW, ref cellH, durs);
+                        if (arr[i] is Dictionary<string, object> fObj) ExtractAseFrame(fObj, ref cellW, ref cellH, durs, rects);
                 }
                 else if (framesObj is Dictionary<string, object> map)
                 {
                     var keys = new List<string>(map.Keys);
-                    keys.Sort(StringComparer.Ordinal);
+                    keys.Sort(CompareNaturalKey);
                     for (int i = 0; i < keys.Count; i++)
-                        if (map[keys[i]] is Dictionary<string, object> fObj) ExtractAseFrame(fObj, ref cellW, ref cellH, durs);
+                        if (map[keys[i]] is Dictionary<string, object> fObj) ExtractAseFrame(fObj, ref cellW, ref cellH, durs, rects);
                 }
             }
             if (durs.Count == 0 && imgW <= 0) { error = "Aseprite JSON 缺少有效 frames 或 meta.size。"; return false; }
-            summary = new AsepriteGeometrySummary(imgW, imgH, durs.Count, cellW, cellH, durs.ToArray());
+            summary = new AsepriteGeometrySummary(imgW, imgH, durs.Count, cellW, cellH, durs.ToArray(), rects.ToArray());
             error = null;
             return true;
         }
 
-        private static void ExtractAseFrame(Dictionary<string, object> fObj, ref int cellW, ref int cellH, List<int> durs)
+        private static void ExtractAseFrame(Dictionary<string, object> fObj, ref int cellW, ref int cellH, List<int> durs, List<AsepriteFrameRect> rects)
         {
-            durs.Add(Math.Max(16, RInt(fObj, "duration", 100)));
-            if (cellW <= 0 && fObj.TryGetValue("frame", out object rObj) && rObj is Dictionary<string, object> rect)
-            { cellW = RInt(rect, "w", 0); cellH = RInt(rect, "h", 0); }
+            int dur = Math.Max(16, RInt(fObj, "duration", 100));
+            durs.Add(dur);
+            int x = 0, y = 0, w = 0, h = 0;
+            if (fObj.TryGetValue("frame", out object rObj) && rObj is Dictionary<string, object> rect)
+            {
+                x = RInt(rect, "x", 0); y = RInt(rect, "y", 0);
+                w = RInt(rect, "w", 0); h = RInt(rect, "h", 0);
+                if (cellW <= 0) { cellW = w; cellH = h; }
+            }
+            rects.Add(new AsepriteFrameRect(x, y, w, h, dur));
+        }
+
+        /// <summary>自然数字排序比较器：保证 "hero_2.png" 排在 "hero_10.png" 之前。</summary>
+        public static int CompareNaturalKey(string a, string b)
+        {
+            if (ReferenceEquals(a, b)) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            int ia = 0, ib = 0;
+            while (ia < a.Length && ib < b.Length)
+            {
+                if (char.IsDigit(a[ia]) && char.IsDigit(b[ib]))
+                {
+                    int sa = ia, sb = ib;
+                    while (ia < a.Length && char.IsDigit(a[ia])) ia++;
+                    while (ib < b.Length && char.IsDigit(b[ib])) ib++;
+                    int za = sa; while (za < ia && a[za] == '0') za++;
+                    int zb = sb; while (zb < ib && b[zb] == '0') zb++;
+                    int la = ia - za, lb = ib - zb;
+                    if (la != lb) return la.CompareTo(lb);
+                    for (int k = 0; k < la; k++)
+                        if (a[za + k] != b[zb + k]) return a[za + k].CompareTo(b[zb + k]);
+                    if ((ia - sa) != (ib - sb)) return (ia - sa).CompareTo(ib - sb);
+                }
+                else
+                {
+                    if (a[ia] != b[ib]) return a[ia].CompareTo(b[ib]);
+                    ia++; ib++;
+                }
+            }
+            return a.Length.CompareTo(b.Length);
         }
 
         public static string ComputeSha256Hex(string utf8)
@@ -279,12 +360,15 @@ namespace ZeroEngine.Animation.Core
             var sockets = new List<AnimSocketBlob>();
             var markers = new List<AnimMarkerBlob>();
             var windows = new List<AnimWindowBlob>();
+            var boxes = new List<AnimBoxBlob>();
+            var curves = new List<AnimCurveBlob>();
+            var curveKeys = new List<AnimCurveKeyBlob>();
 
             for (int i = 0; i < cl.Count; i++)
             {
                 if (!(cl[i] is Dictionary<string, object> co)) throw new FormatException($"$.clips[{i}] 必须是对象。");
                 string cp = $"$.clips[{i}]";
-                int tStart = tracks.Count, mStart = markers.Count, wStart = windows.Count;
+                int tStart = tracks.Count, mStart = markers.Count, wStart = windows.Count, cvStart = curves.Count;
                 int primaryMs = 0, minMs = int.MaxValue;
 
                 if (co.TryGetValue("tracks", out object trRaw) && trRaw is List<object> trList)
@@ -318,6 +402,29 @@ namespace ZeroEngine.Animation.Core
                                         });
                                     }
                                 }
+                                int bStart = boxes.Count;
+                                if (fo.TryGetValue("boxes", out object brRaw) && brRaw is List<object> bList)
+                                {
+                                    for (int b = 0; b < bList.Count; b++)
+                                    {
+                                        if (!(bList[b] is Dictionary<string, object> bo)) throw new FormatException($"{tp}.frames[{f}].boxes[{b}] 必须是对象。");
+                                        boxes.Add(new AnimBoxBlob
+                                        {
+                                            BoxId = AnimStableId.From(RStr(bo, "boxId")),
+                                            Kind = REnum(bo, "kind", AnimBoxKind.Hitbox, $"{tp}.frames[{f}].boxes[{b}].kind"),
+                                            X = (float)RDbl(bo, "x", 0d),
+                                            Y = (float)RDbl(bo, "y", 0d),
+                                            Width = (float)RDbl(bo, "w", 0d),
+                                            Height = (float)RDbl(bo, "h", 0d)
+                                        });
+                                    }
+                                }
+                                bool hasCustomRect = false; int px = 0, py = 0, pw = 0, ph = 0;
+                                if (fo.TryGetValue("rect", out object rrRaw) && rrRaw is Dictionary<string, object> ro)
+                                {
+                                    hasCustomRect = true;
+                                    px = RInt(ro, "x", 0); py = RInt(ro, "y", 0); pw = RInt(ro, "w", 0); ph = RInt(ro, "h", 0);
+                                }
                                 frames.Add(new AnimFrameBlob
                                 {
                                     FrameIndex = RInt(fo, "frameIndex", f),
@@ -328,7 +435,14 @@ namespace ZeroEngine.Animation.Core
                                     RootDeltaX = (float)RDbl(fo, "rootDeltaX", 0d),
                                     RootDeltaY = (float)RDbl(fo, "rootDeltaY", 0d),
                                     SocketStart = sStart,
-                                    SocketCount = sockets.Count - sStart
+                                    SocketCount = sockets.Count - sStart,
+                                    HasCustomRect = hasCustomRect,
+                                    PixelX = px,
+                                    PixelY = py,
+                                    PixelW = pw,
+                                    PixelH = ph,
+                                    BoxStart = bStart,
+                                    BoxCount = boxes.Count - bStart
                                 });
                             }
                         }
@@ -372,6 +486,25 @@ namespace ZeroEngine.Animation.Core
                         });
                     }
 
+                if (co.TryGetValue("curves", out object cvRaw) && cvRaw is List<object> cvList)
+                    for (int cv = 0; cv < cvList.Count; cv++)
+                    {
+                        if (!(cvList[cv] is Dictionary<string, object> cvo)) throw new FormatException($"{cp}.curves[{cv}] 必须是对象。");
+                        int kStart = curveKeys.Count;
+                        if (cvo.TryGetValue("keys", out object krRaw) && krRaw is List<object> kList)
+                            for (int k = 0; k < kList.Count; k++)
+                            {
+                                if (!(kList[k] is Dictionary<string, object> ko)) throw new FormatException($"{cp}.curves[{cv}].keys[{k}] 必须是对象。");
+                                curveKeys.Add(new AnimCurveKeyBlob
+                                {
+                                    TimeSeconds = (float)RDbl(ko, "t", 0d),
+                                    Value = (float)RDbl(ko, "v", 0d),
+                                    Stepped = RBool(ko, "stepped", false)
+                                });
+                            }
+                        curves.Add(new AnimCurveBlob { CurveId = AnimStableId.From(RStr(cvo, "curveId")), KeyStart = kStart, KeyCount = curveKeys.Count - kStart });
+                    }
+
                 clips[i] = new AnimClipBlob
                 {
                     ClipId = AnimStableId.From(RStr(co, "clipId")),
@@ -391,6 +524,8 @@ namespace ZeroEngine.Animation.Core
                     MarkerCount = markers.Count - mStart,
                     WindowStart = wStart,
                     WindowCount = windows.Count - wStart,
+                    CurveStart = cvStart,
+                    CurveCount = curves.Count - cvStart,
                     PrimaryDurationMs = primaryMs,
                     MinTrackDurationMs = minMs == int.MaxValue ? 0 : minMs
                 };
@@ -402,6 +537,9 @@ namespace ZeroEngine.Animation.Core
             blob.Sockets = sockets.ToArray();
             blob.Markers = markers.ToArray();
             blob.Windows = windows.ToArray();
+            blob.Boxes = boxes.ToArray();
+            blob.Curves = curves.ToArray();
+            blob.CurveKeys = curveKeys.ToArray();
         }
 
         private static void WriteAtlas(StringBuilder sb, in AnimAtlasBlob a, string indent)
@@ -429,7 +567,30 @@ namespace ZeroEngine.Animation.Core
             sb.Append($"{indent}}}");
         }
 
-        private static string Esc(string s) => (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"");
+        private static string Esc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            var sb = new StringBuilder(s.Length + 4);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    default:
+                        if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
         private static string F(double v) => v.ToString("0.####", CultureInfo.InvariantCulture);
         private static string RStr(Dictionary<string, object> o, string k) => o.TryGetValue(k, out object v) && v is string s ? s : string.Empty;
         private static int RInt(Dictionary<string, object> o, string k, int def) => o.TryGetValue(k, out object v) && v is double d ? (int)Math.Round(d) : def;

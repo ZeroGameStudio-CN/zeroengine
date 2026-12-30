@@ -22,7 +22,7 @@ namespace ZeroEngine.Animation.Editor
         }
     }
 
-    /// <summary>项目级 .animlib 静态审计与严格生产门禁检查工具。</summary>
+    /// <summary>项目级 .animlib 静态审计与严格生产门禁检查工具（覆盖全图集 0..N 次级贴图校验）。</summary>
     public static class AnimLibAuditUtility
     {
         public static AnimLibAuditReport RunAudit(bool strictProductionGate = false, string[] searchFolders = null)
@@ -82,28 +82,26 @@ namespace ZeroEngine.Animation.Editor
             for (int a = 0; a < blob.AtlasCount; a++)
             {
                 ref AnimAtlasBlob at = ref blob.Atlases[a];
-                if (!AnimLibScriptedImporter.IsProjectAssetPath(at.DiffuseAssetPath)) continue;
-                Texture2D tex = asset.GetDiffuseTexture(a);
                 int w = at.CanvasWidth * at.Columns, h = at.CanvasHeight * at.Rows;
-                if (tex == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少图集[{a}] 贴图 ({at.DiffuseAssetPath})。"); }
-                else if (w > 0 && h > 0 && (tex.width != w || tex.height != h))
-                { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 尺寸 {tex.width}x{tex.height} 与声明 {w}x{h} 不一致。"); }
-            }
-
-            if (blob.AtlasCount > 0 && blob.Atlases[0].SecondaryMaps != null)
-            {
-                int mainW = blob.Atlases[0].CanvasWidth * blob.Atlases[0].Columns;
-                int mainH = blob.Atlases[0].CanvasHeight * blob.Atlases[0].Rows;
-                for (int i = 0; i < blob.Atlases[0].SecondaryMaps.Length; i++)
+                if (AnimLibScriptedImporter.IsProjectAssetPath(at.DiffuseAssetPath))
                 {
-                    ref AnimSecondaryMapBlob sp = ref blob.Atlases[0].SecondaryMaps[i];
+                    Texture2D tex = asset.GetDiffuseTexture(a);
+                    if (tex == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少图集[{a}] 贴图 ({at.DiffuseAssetPath})。"); }
+                    else if (w > 0 && h > 0 && (tex.width != w || tex.height != h))
+                    { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 尺寸 {tex.width}x{tex.height} 与声明 {w}x{h} 不一致。"); }
+                }
+
+                if (at.SecondaryMaps == null) continue;
+                for (int i = 0; i < at.SecondaryMaps.Length; i++)
+                {
+                    ref AnimSecondaryMapBlob sp = ref at.SecondaryMaps[i];
                     if (!AnimLibScriptedImporter.IsProjectAssetPath(sp.AssetPath)) continue;
-                    Texture2D st = asset.GetDirectSecondaryTexture(sp.Kind);
-                    int ew = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedWidth : (sp.ExpectedWidth > 0 ? sp.ExpectedWidth : mainW);
-                    int eh = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedHeight : (sp.ExpectedHeight > 0 ? sp.ExpectedHeight : mainH);
-                    if (st == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少附加贴图 {sp.Kind} ({sp.AssetPath})。"); }
+                    Texture2D st = asset.GetDirectSecondaryTexture(a, sp.Kind);
+                    int ew = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedWidth : (sp.ExpectedWidth > 0 ? sp.ExpectedWidth : w);
+                    int eh = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedHeight : (sp.ExpectedHeight > 0 ? sp.ExpectedHeight : h);
+                    if (st == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少图集[{a}] 附加贴图 {sp.Kind} ({sp.AssetPath})。"); }
                     else if (ew > 0 && eh > 0 && (st.width != ew || st.height != eh))
-                    { failed = true; findings.Add($"[ERROR] {path}: 附加贴图 {sp.Kind} 尺寸 {st.width}x{st.height} 与声明 {ew}x{eh} 不一致。"); }
+                    { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 附加贴图 {sp.Kind} 尺寸 {st.width}x{st.height} 与声明 {ew}x{eh} 不一致。"); }
                 }
             }
 

@@ -18,6 +18,7 @@ namespace ZeroEngine.Animation.Core
     {
         public bool RequireProductionReady { get; set; }
         public bool RequireOffensiveContactMarker { get; set; }
+        public bool RequireGpuLutCompatible { get; set; }
         public IReadOnlyList<AnimStableId> RequiredClipIds { get; set; }
     }
 
@@ -94,7 +95,7 @@ namespace ZeroEngine.Animation.Core
                 if (opt != null && opt.RequireOffensiveContactMarker && c.IsOffensive && !lib.ClipHasMarker(i, AnimKnownIds.MarkerContact))
                     Err(issues, "MISSING_OFFENSIVE_CONTACT", cp, $"进攻动作缺少 contact 标记：{c.ClipId.Raw}");
 
-                ValidateTracks(lib, in c, cp, issues);
+                ValidateTracks(lib, in c, cp, opt, issues);
                 ValidateMarkersAndWindows(lib, in c, cp, issues);
             }
 
@@ -107,7 +108,7 @@ namespace ZeroEngine.Animation.Core
                         Err(issues, "MISSING_REQUIRED_CLIP", "$.clips", $"缺少必需动作：{opt.RequiredClipIds[i]}");
         }
 
-        private static void ValidateTracks(AnimLibraryBlob lib, in AnimClipBlob clip, string cp, List<AnimValidationIssue> issues)
+        private static void ValidateTracks(AnimLibraryBlob lib, in AnimClipBlob clip, string cp, AnimValidationOptions opt, List<AnimValidationIssue> issues)
         {
             if (clip.TrackCount <= 0) { Err(issues, "TRACKS_EMPTY", cp + ".tracks", $"动作 {clip.ClipId.Raw} 缺少方向轨。"); return; }
             if (clip.DirectionMode == AnimDirectionMode.Single && clip.TrackCount != 1)
@@ -126,6 +127,12 @@ namespace ZeroEngine.Animation.Core
                     && tr.Direction != AnimDirection8.South && tr.Direction != AnimDirection8.West)
                     Err(issues, "NON_CARDINAL_IN_FOUR_MODE", tp, $"Four 模式不允许斜向轨道：{tr.Direction}");
                 if (tr.FrameCount <= 0) { Err(issues, "FRAMES_EMPTY", tp + ".frames", "帧序列为空。"); continue; }
+                if (tr.FrameCount > AnimLibraryBlob.MaxGpuLutFramesPerTrack)
+                {
+                    var sev = opt != null && opt.RequireGpuLutCompatible ? AnimValidationSeverity.Error : AnimValidationSeverity.Warning;
+                    issues.Add(new AnimValidationIssue(sev, "GPU_LUT_FRAME_LIMIT", tp + ".frames",
+                        $"轨道帧数 {tr.FrameCount} 超过 GPU Frame-LUT 8 步二分上限 {AnimLibraryBlob.MaxGpuLutFramesPerTrack}。"));
+                }
 
                 bool hasAtlas = lib.TryGetAtlas(tr.AtlasIndex, out AnimAtlasBlob atlas);
                 if (!hasAtlas) Err(issues, "ATLAS_INDEX_OUT_OF_RANGE", tp + ".atlasIndex", $"图集索引越界：{tr.AtlasIndex}");
@@ -136,7 +143,12 @@ namespace ZeroEngine.Animation.Core
                     ref AnimFrameBlob fr = ref lib.Frames[f];
                     string fp = $"{tp}.frames[{f - tr.FrameStart}]";
                     if (fr.DurationMs <= 0) Err(issues, "NON_POSITIVE_DURATION", fp + ".durationMs", "帧时长必须 > 0 ms。");
-                    if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
+                    if (fr.HasCustomRect)
+                    {
+                        if (fr.PixelX < 0 || fr.PixelY < 0 || fr.PixelW <= 0 || fr.PixelH <= 0)
+                            Err(issues, "INVALID_CUSTOM_RECT", fp + ".rect", "紧密裁剪像素区域宽高必须 > 0 且起点非负。");
+                    }
+                    else if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
                     else if (hasAtlas && atlas.Columns > 0 && atlas.Rows > 0 && (fr.CellCol >= atlas.Columns || fr.CellRow >= atlas.Rows))
                         Err(issues, "CELL_OUT_OF_BOUNDS", fp, $"坐标 ({fr.CellCol},{fr.CellRow}) 超出网格 {atlas.Columns}x{atlas.Rows}。");
                     if (float.IsNaN(fr.RootDeltaX) || float.IsInfinity(fr.RootDeltaX) || float.IsNaN(fr.RootDeltaY) || float.IsInfinity(fr.RootDeltaY))

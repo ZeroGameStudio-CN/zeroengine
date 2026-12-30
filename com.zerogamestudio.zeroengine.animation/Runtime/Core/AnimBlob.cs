@@ -57,7 +57,7 @@ namespace ZeroEngine.Animation.Core
         }
 
         private static bool IsLowerAlnum(char c) => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        public bool Equals(AnimStableId o) => Hash == o.Hash && (string.IsNullOrEmpty(Raw) || string.IsNullOrEmpty(o.Raw) || string.Equals(Raw, o.Raw, StringComparison.Ordinal));
+        public bool Equals(AnimStableId o) => Hash == o.Hash && string.Equals(Raw ?? string.Empty, o.Raw ?? string.Empty, StringComparison.Ordinal);
         public override bool Equals(object obj) => obj is AnimStableId o && Equals(o);
         public override int GetHashCode() => unchecked((int)Hash);
         public override string ToString() => string.IsNullOrEmpty(Raw) ? $"#{Hash:X8}" : Raw;
@@ -130,6 +130,35 @@ namespace ZeroEngine.Animation.Core
         public float RotationDeg;
     }
 
+    public enum AnimBoxKind : byte { Hitbox = 0, Hurtbox = 1, Custom = 2 }
+
+    [Serializable]
+    public struct AnimBoxBlob
+    {
+        public AnimStableId BoxId;
+        public AnimBoxKind Kind;
+        public float X;
+        public float Y;
+        public float Width;
+        public float Height;
+    }
+
+    [Serializable]
+    public struct AnimCurveKeyBlob
+    {
+        public float TimeSeconds;
+        public float Value;
+        public bool Stepped;
+    }
+
+    [Serializable]
+    public struct AnimCurveBlob
+    {
+        public AnimStableId CurveId;
+        public int KeyStart;
+        public int KeyCount;
+    }
+
     [Serializable]
     public struct AnimFrameBlob
     {
@@ -142,6 +171,15 @@ namespace ZeroEngine.Animation.Core
         public float RootDeltaY;
         public int SocketStart;
         public int SocketCount;
+        // 可选紧密裁剪帧像素区域（HasCustomRect=false 时沿用等分网格，向后兼容）
+        public bool HasCustomRect;
+        public int PixelX;
+        public int PixelY;
+        public int PixelW;
+        public int PixelH;
+        // 可选帧级受击/攻击判定盒（Hitbox / Hurtbox）
+        public int BoxStart;
+        public int BoxCount;
     }
 
     [Serializable]
@@ -195,6 +233,8 @@ namespace ZeroEngine.Animation.Core
         public int MarkerCount;
         public int WindowStart;
         public int WindowCount;
+        public int CurveStart;
+        public int CurveCount;
         public int PrimaryDurationMs;
         public int MinTrackDurationMs;
         public double PrimaryDurationSeconds => PrimaryDurationMs / 1000d;
@@ -226,6 +266,7 @@ namespace ZeroEngine.Animation.Core
     public sealed class AnimLibraryBlob
     {
         public const int CurrentSchemaVersion = 1;
+        public const int MaxGpuLutFramesPerTrack = 256;
 
         public int SchemaVersion = CurrentSchemaVersion;
         public AnimStableId LibraryId;
@@ -238,6 +279,9 @@ namespace ZeroEngine.Animation.Core
         public AnimSocketBlob[] Sockets = Array.Empty<AnimSocketBlob>();
         public AnimMarkerBlob[] Markers = Array.Empty<AnimMarkerBlob>();
         public AnimWindowBlob[] Windows = Array.Empty<AnimWindowBlob>();
+        public AnimBoxBlob[] Boxes = Array.Empty<AnimBoxBlob>();
+        public AnimCurveBlob[] Curves = Array.Empty<AnimCurveBlob>();
+        public AnimCurveKeyBlob[] CurveKeys = Array.Empty<AnimCurveKeyBlob>();
 
         [NonSerialized] private int[] _buckets;
         [NonSerialized] private int _bucketMask;
@@ -255,28 +299,28 @@ namespace ZeroEngine.Animation.Core
 
         public void EnsureIndices()
         {
-            if (_buckets != null && _dirLut != null) return;
+            if (System.Threading.Volatile.Read(ref _buckets) != null && _dirLut != null) return;
             int n = Clips?.Length ?? 0;
             int cap = 8;
             while (cap < n * 2) cap <<= 1;
-            _buckets = new int[cap];
-            _bucketMask = cap - 1;
-            for (int i = 0; i < cap; i++) _buckets[i] = -1;
+            int[] localBuckets = new int[cap];
+            int localMask = cap - 1;
+            for (int i = 0; i < cap; i++) localBuckets[i] = -1;
 
-            _dirLut = new int[n * 8];
-            for (int i = 0; i < _dirLut.Length; i++) _dirLut[i] = -1;
+            int[] localDirLut = new int[n * 8];
+            for (int i = 0; i < localDirLut.Length; i++) localDirLut[i] = -1;
 
             for (int i = 0; i < n; i++)
             {
                 ref AnimClipBlob c = ref Clips[i];
                 if (c.ClipId.IsValid)
                 {
-                    int slot = (int)(c.ClipId.Hash & (uint)_bucketMask);
+                    int slot = (int)(c.ClipId.Hash & (uint)localMask);
                     for (int p = 0; p < cap; p++)
                     {
-                        if (_buckets[slot] < 0) { _buckets[slot] = i; break; }
-                        if (Clips[_buckets[slot]].ClipId == c.ClipId) break;
-                        slot = (slot + 1) & _bucketMask;
+                        if (localBuckets[slot] < 0) { localBuckets[slot] = i; break; }
+                        if (Clips[localBuckets[slot]].ClipId == c.ClipId) break;
+                        slot = (slot + 1) & localMask;
                     }
                 }
 
@@ -285,34 +329,90 @@ namespace ZeroEngine.Animation.Core
                 for (int t = Math.Max(0, c.TrackStart); t < tEnd; t++)
                 {
                     int d = (int)Tracks[t].Direction;
-                    if ((uint)d < 8u && _dirLut[baseOffset + d] < 0) _dirLut[baseOffset + d] = t;
+                    if ((uint)d < 8u && localDirLut[baseOffset + d] < 0) localDirLut[baseOffset + d] = t;
                 }
             }
 
-            // 预解析 Enter/Exit 动作下标，运行时 O(1) 无哈希跳转
+            // 先基于局部表预解析 Enter/Exit，再原子发布索引表避免并发读到半初始化数组
             for (int i = 0; i < n; i++)
             {
-                Clips[i].EnterClipIndex = Clips[i].EnterClipId.IsValid && TryGetClipIndex(Clips[i].EnterClipId, out int ei) ? ei : -1;
-                Clips[i].ExitClipIndex = Clips[i].ExitClipId.IsValid && TryGetClipIndex(Clips[i].ExitClipId, out int xi) ? xi : -1;
+                Clips[i].EnterClipIndex = LookupClipLocal(Clips[i].EnterClipId, localBuckets, localMask);
+                Clips[i].ExitClipIndex = LookupClipLocal(Clips[i].ExitClipId, localBuckets, localMask);
             }
+
+            _bucketMask = localMask;
+            _dirLut = localDirLut;
+            System.Threading.Volatile.Write(ref _buckets, localBuckets);
         }
 
-        public void InvalidateIndices() { _buckets = null; _dirLut = null; }
+        private int LookupClipLocal(AnimStableId clipId, int[] buckets, int mask)
+        {
+            if (!clipId.IsValid || Clips == null || Clips.Length == 0) return -1;
+            int slot = (int)(clipId.Hash & (uint)mask);
+            for (int p = 0; p < buckets.Length; p++)
+            {
+                int idx = buckets[slot];
+                if (idx < 0) return -1;
+                if (Clips[idx].ClipId == clipId) return idx;
+                slot = (slot + 1) & mask;
+            }
+            return -1;
+        }
+
+        public void InvalidateIndices()
+        {
+            System.Threading.Volatile.Write(ref _buckets, null);
+            _dirLut = null;
+        }
 
         public bool TryGetClipIndex(AnimStableId clipId, out int index)
         {
             if (!clipId.IsValid || Clips == null || Clips.Length == 0) { index = -1; return false; }
             EnsureIndices();
-            int slot = (int)(clipId.Hash & (uint)_bucketMask);
-            for (int p = 0; p < _buckets.Length; p++)
+            int[] buckets = System.Threading.Volatile.Read(ref _buckets);
+            int mask = _bucketMask;
+            int slot = (int)(clipId.Hash & (uint)mask);
+            for (int p = 0; p < buckets.Length; p++)
             {
-                int idx = _buckets[slot];
+                int idx = buckets[slot];
                 if (idx < 0) { index = -1; return false; }
                 if (Clips[idx].ClipId == clipId) { index = idx; return true; }
-                slot = (slot + 1) & _bucketMask;
+                slot = (slot + 1) & mask;
             }
             index = -1;
             return false;
+        }
+
+        public float EvaluateClipCurve(int clipIndex, AnimStableId curveId, double timeSeconds, float fallback = 0f)
+        {
+            if (!curveId.IsValid || Clips == null || Curves == null || CurveKeys == null || (uint)clipIndex >= (uint)Clips.Length)
+                return fallback;
+            ref AnimClipBlob clip = ref Clips[clipIndex];
+            int cEnd = Math.Min(Curves.Length, clip.CurveStart + clip.CurveCount);
+            for (int c = Math.Max(0, clip.CurveStart); c < cEnd; c++)
+            {
+                ref AnimCurveBlob curve = ref Curves[c];
+                if (curve.CurveId != curveId || curve.KeyCount <= 0) continue;
+                int kStart = Math.Max(0, curve.KeyStart);
+                int kEnd = Math.Min(CurveKeys.Length, kStart + curve.KeyCount);
+                if (kEnd <= kStart) return fallback;
+                float t = (float)timeSeconds;
+                if (t <= CurveKeys[kStart].TimeSeconds) return CurveKeys[kStart].Value;
+                if (t >= CurveKeys[kEnd - 1].TimeSeconds) return CurveKeys[kEnd - 1].Value;
+                for (int k = kStart; k + 1 < kEnd; k++)
+                {
+                    ref AnimCurveKeyBlob a = ref CurveKeys[k];
+                    ref AnimCurveKeyBlob b = ref CurveKeys[k + 1];
+                    if (t >= a.TimeSeconds && t <= b.TimeSeconds)
+                    {
+                        if (a.Stepped || b.TimeSeconds <= a.TimeSeconds + 1e-6f) return a.Value;
+                        float u = (t - a.TimeSeconds) / (b.TimeSeconds - a.TimeSeconds);
+                        return a.Value + (b.Value - a.Value) * u;
+                    }
+                }
+                return CurveKeys[kEnd - 1].Value;
+            }
+            return fallback;
         }
 
         public bool TryGetTrackIndex(int clipIndex, AnimDirection8 dir, out int trackIndex)

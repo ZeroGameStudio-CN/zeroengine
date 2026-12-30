@@ -19,6 +19,9 @@ namespace ZeroEngine.Animation.Timeline
         private PlayableGraph _boundGraph;
         private PixelAnimationPlayerBehaviour _boundTarget;
         private AnimExternalOverrideLease _overrideLease;
+        private bool _hasLastSample;
+        private double _lastSampleTime;
+        private AnimStableId _lastSampleClip;
 
         public PixelAnimMixerBehaviour()
         {
@@ -83,10 +86,13 @@ namespace ZeroEngine.Animation.Timeline
 
             double localSeconds = clipPlayable.GetTime();
             AnimDirection8 direction = clipData.OverrideDirection ? clipData.Direction : _boundTarget.Direction;
-            bool emitMarkers = clipData.EmitMarkers
-                && Application.isPlaying
-                && info.evaluationType == FrameData.EvaluationType.Playback
-                && info.effectiveSpeed > 0f;
+            bool forwardPlayback = info.evaluationType == FrameData.EvaluationType.Playback && info.effectiveSpeed > 0f;
+            bool forwardManualEvaluate = info.evaluationType == FrameData.EvaluationType.Evaluate
+                && (!_hasLastSample || _lastSampleClip != clipData.ClipId || localSeconds > _lastSampleTime + 1e-6d);
+            bool emitMarkers = clipData.EmitMarkers && Application.isPlaying && (forwardPlayback || forwardManualEvaluate);
+            _hasLastSample = true;
+            _lastSampleTime = localSeconds;
+            _lastSampleClip = clipData.ClipId;
 
             _overrideLease.Sample(
                 clipData.ClipId,
@@ -127,6 +133,9 @@ namespace ZeroEngine.Animation.Timeline
             }
 
             _overrideLease = default;
+            _hasLastSample = false;
+            _lastSampleTime = 0d;
+            _lastSampleClip = AnimStableId.None;
         }
     }
 

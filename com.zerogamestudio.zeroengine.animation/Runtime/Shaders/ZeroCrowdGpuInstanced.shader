@@ -2,26 +2,30 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
 {
     Properties
     {
-        _BaseMap("Atlas Diffuse", 2D) = "white" {}
-        _PaletteLutTex("Palette LUT (Optional)", 2D) = "white" {}
+        [MainTexture] _BaseMap("Atlas Diffuse", 2D) = "white" {}
+        _BaseMapArray("Optional Atlas Texture2DArray", 2DArray) = "" {}
+        _UseTextureArray("Use Texture2DArray (0=2D, 1=2DArray)", Float) = 0
+        _PaletteLutTex("Palette LUT Texture", 2D) = "white" {}
+        _PaletteSwapMode("Palette Mode (0=Off, 1=IndexedR8, 2=GradientLuma)", Float) = 0
+        _PaletteRows("Palette Rows (for texel-centered addressing)", Float) = 1
         _Cutoff("Alpha Cutoff", Range(0.01, 0.99)) = 0.5
-        _AmbientTint("Ambient Tint", Color) = (0.85, 0.85, 0.9, 1)
+        _AmbientTint("Ambient Tint", Color) = (0.72, 0.74, 0.80, 1)
         _DirectLightScale("Direct Light Scale", Range(0, 2)) = 1.0
-        _SunWeight("Sun Light Weight", Range(0, 1)) = 1.0
-        _SunUseHalfLambert("Sun Half-Lambert", Range(0, 1)) = 0.0
+        _SunWeight("Sun Weight", Range(0, 2)) = 0.65
+        _SunUseHalfLambert("Sun Half-Lambert", Range(0, 1)) = 1.0
         _PreserveSkinTint("Preserve Skin Tint", Range(0, 1)) = 0.0
-        _VerticalAoMin("Vertical AO Min", Range(0, 1)) = 1.0
-        _TopBounceTint("Top Bounce Tint", Color) = (0, 0, 0, 0)
-        _UsePaletteSwap("Enable Palette Swap", Float) = 0
+        _VerticalAoMin("Vertical AO Min", Range(0, 1)) = 0.72
+        _TopBounceTint("Top Bounce Tint", Color) = (0.12, 0.09, 0.07, 1)
     }
 
     SubShader
     {
-        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="TransparentCutout" "Queue"="AlphaTest" }
+        Tags { "RenderType"="TransparentCutout" "Queue"="AlphaTest" "RenderPipeline"="UniversalPipeline" }
 
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
         struct CrowdGpuInstanceData
         {
@@ -53,9 +57,13 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
         float _ZeroUseGpuFrameLut;
 
         TEXTURE2D(_BaseMap); SAMPLER(sampler_BaseMap);
+        TEXTURE2D_ARRAY(_BaseMapArray); SAMPLER(sampler_BaseMapArray);
         TEXTURE2D(_PaletteLutTex); SAMPLER(sampler_PaletteLutTex);
 
         CBUFFER_START(UnityPerMaterial)
+            float _UseTextureArray;
+            float _PaletteSwapMode;
+            float _PaletteRows;
             float _Cutoff;
             half4 _AmbientTint;
             half _DirectLightScale;
@@ -64,21 +72,31 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             half _PreserveSkinTint;
             half _VerticalAoMin;
             half4 _TopBounceTint;
-            float _UsePaletteSwap;
         CBUFFER_END
 
-        void ResolveInstanceUv(CrowdGpuInstanceData inst, float2 localUv, out float2 uv, out float flipX)
+        void ResolveInstanceUv(CrowdGpuInstanceData inst, float2 localUv, out float2 uv, out uint atlasIdx, out float flipX)
         {
             flipX = inst.FlipAndMeta.x;
+            atlasIdx = 0u;
             float4 rect = inst.UvRect;
             if (_ZeroUseGpuFrameLut > 0.5)
             {
                 uint trackIdx = (uint)max(0.0, rect.x);
                 AnimGpuTrackDesc tr = _ZeroAnimTracks[trackIdx];
                 float dur = max(0.0001, tr.TotalDurationSeconds);
-                float t = ((tr.Flags & 1u) != 0u ? frac(max(0.0, rect.y) / dur) * dur : min(max(0.0, rect.y), dur)) + 1e-4;
+                float t;
+                if ((tr.Flags & 1u) != 0u)
+                {
+                    float wrapped = fmod(rect.y, dur);
+                    if (wrapped < 0.0) wrapped += dur;
+                    t = wrapped + 1e-4;
+                }
+                else
+                {
+                    t = clamp(rect.y, 0.0, dur) + 1e-4;
+                }
                 uint lo = 0u, hi = max(1u, tr.FrameCount) - 1u;
-                // GPU 二分查找当前帧（8 次迭代覆盖 <=256 帧轨，零分支发散）
+                // 顶点阶段 8 步展开 GPU 二分查表（每角色仅 4 次顶点求值，零片元 Buffer 带宽）
                 [unroll]
                 for (int step = 0; step < 8; step++)
                 {
@@ -87,6 +105,7 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                     if (t < endT) hi = mid; else lo = min(hi, mid + 1u);
                 }
                 AnimGpuFrameEntry fr = _ZeroAnimFrames[tr.FrameStart + lo];
+                atlasIdx = fr.AtlasIndex;
                 float cols = max(1.0, rect.z);
                 float rows = max(1.0, rect.w);
                 float invC = 1.0 / cols, invR = 1.0 / rows;
@@ -104,7 +123,8 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             float s, c;
             sincos(inst.FlipAndMeta.y, s, c);
             float3 right = float3(c, 0.0, -s);
-            normalWS = normalize(float3(s, 0.15, c));
+            // 面向摄像机侧的广告牌法线（与 P5 统一：yaw=camera.y 时 (-s, 0.15, -c) 朝向镜头）
+            normalWS = normalize(float3(-s, 0.15, -c));
             return inst.PosAndScale.xyz + right * (posOS.x * w) + float3(0.0, posOS.y * h, 0.0);
         }
 
@@ -120,43 +140,77 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             return m[p.y * 4u + p.x];
         }
 
-        half4 SampleCrowdAlbedo(float2 uv, float paletteRow)
+        half4 SampleRawAtlas(float2 uv, uint atlasIdx)
         {
-            half4 tex = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
-            if (_UsePaletteSwap > 0.5 && paletteRow >= 0.0)
+            if (_UseTextureArray > 0.5)
+                return SAMPLE_TEXTURE2D_ARRAY(_BaseMapArray, sampler_BaseMapArray, uv, atlasIdx);
+            return SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
+        }
+
+        half4 SampleCrowdAlbedo(float2 uv, uint atlasIdx, float paletteRow)
+        {
+            half4 tex = SampleRawAtlas(uv, atlasIdx);
+            if (_PaletteSwapMode > 0.5 && paletteRow >= 0.0)
             {
-                half4 swapped = SAMPLE_TEXTURE2D(_PaletteLutTex, sampler_PaletteLutTex, float2(tex.r, paletteRow));
-                tex.rgb = swapped.rgb;
+                float rows = max(1.0, _PaletteRows);
+                float vRow = rows > 1.5 ? ((floor(paletteRow) + 0.5) / rows) : saturate(paletteRow);
+                if (_PaletteSwapMode < 1.5)
+                {
+                    // Mode 1: IndexedR8（R 通道为调色板索引，0 为透明背景）
+                    float idx = round(tex.r * 255.0);
+                    clip(idx - 0.5);
+                    tex.rgb = SAMPLE_TEXTURE2D(_PaletteLutTex, sampler_PaletteLutTex, float2((idx + 0.5) / 256.0, vRow)).rgb;
+                    tex.a = 1.0h;
+                }
+                else
+                {
+                    // Mode 2: GradientLuminance（按 sRGB 感知亮度映射 1D 渐变行）
+                    half lum = dot(LinearToSRGB(tex.rgb), half3(0.299h, 0.587h, 0.114h));
+                    tex.rgb = SAMPLE_TEXTURE2D(_PaletteLutTex, sampler_PaletteLutTex, float2(saturate(lum), vRow)).rgb;
+                }
             }
             return tex;
+        }
+
+        void ClipCrowdAlphaOnly(float2 uv, uint atlasIdx, half fade, float2 posSS)
+        {
+            half4 tex = SampleRawAtlas(uv, atlasIdx);
+            if (_PaletteSwapMode > 0.5 && _PaletteSwapMode < 1.5)
+                clip(round(tex.r * 255.0) - 0.5);
+            else
+                clip(tex.a - _Cutoff);
+            if (fade < 0.999h) clip(fade - BayerDither4x4(posSS) - 0.001h);
         }
         ENDHLSL
 
         Pass
         {
             Name "ForwardLit"
-            Tags { "LightMode"="UniversalForward" }
+            Tags { "LightMode"="UniversalForwardOnly" }
             Cull Off ZWrite On
 
             HLSLPROGRAM
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment Frag
-            #pragma multi_compile_fog
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
-            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
-            #pragma multi_compile _ _SHADOWS_SOFT
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile_fog
 
             struct Attributes { float3 positionOS : POSITION; float2 uv : TEXCOORD0; uint instanceID : SV_InstanceID; };
             struct Varyings
             {
                 float4 positionCS : SV_POSITION;
                 float2 uv : TEXCOORD0;
-                float3 positionWS : TEXCOORD1;
-                float3 normalWS : TEXCOORD2;
-                half4 colorFade : TEXCOORD3;
-                float3 extra : TEXCOORD4; // x=localY, y=fogFactor, z=paletteRow
+                float2 localUv : TEXCOORD1;
+                float3 positionWS : TEXCOORD2;
+                float3 normalWS : TEXCOORD3;
+                half4 colorFade : TEXCOORD4;
+                nointerpolation float paletteRow : TEXCOORD5;
+                nointerpolation uint atlasIdx : TEXCOORD6;
+                float fogFactor : TEXCOORD7;
             };
 
             Varyings Vert(Attributes input)
@@ -166,35 +220,31 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                 float3 nWS;
                 float3 pWS = ComputeCrowdWorldPos(inst, input.positionOS, nWS);
                 float flipX;
-                ResolveInstanceUv(inst, input.uv, o.uv, flipX);
+                ResolveInstanceUv(inst, input.uv, o.uv, o.atlasIdx, flipX);
+                o.localUv = input.uv;
                 o.positionWS = pWS;
                 o.normalWS = nWS;
                 o.positionCS = TransformWorldToHClip(pWS);
                 o.colorFade = inst.ColorAndFade;
-                o.extra = float3(input.uv.y, ComputeFogFactor(o.positionCS.z), inst.FlipAndMeta.w);
+                o.paletteRow = inst.FlipAndMeta.w;
+                o.fogFactor = ComputeFogFactor(o.positionCS.z);
                 return o;
             }
 
             half4 Frag(Varyings i) : SV_Target
             {
-                half4 tex = SampleCrowdAlbedo(i.uv, i.extra.z);
+                half4 tex = SampleCrowdAlbedo(i.uv, i.atlasIdx, i.paletteRow);
                 clip(tex.a - _Cutoff);
-                if (i.colorFade.a < 0.999h) clip(i.colorFade.a - BayerDither4x4(i.positionCS.xy));
+                if (i.colorFade.a < 0.999h) clip(i.colorFade.a - BayerDither4x4(i.positionCS.xy) - 0.001h);
 
-                half3 baseRgb = tex.rgb;
-                half skinMask = _PreserveSkinTint > 0.5h ? step(0.18h, baseRgb.r - baseRgb.b) * step(0.45h, baseRgb.r) : 0.0h;
-                half3 albedo = baseRgb * lerp(i.colorFade.rgb, half3(1, 1, 1), skinMask);
+                half skinMask = _PreserveSkinTint * saturate((tex.r - tex.b) * 3.0h) * step(0.35h, tex.r);
+                half3 albedo = lerp(tex.rgb * i.colorFade.rgb, tex.rgb, skinMask);
 
-                #if defined(_MAIN_LIGHT_SHADOWS_SCREEN)
-                    float4 shadowCoord = ComputeScreenPos(TransformWorldToHClip(i.positionWS));
-                #else
-                    float4 shadowCoord = TransformWorldToShadowCoord(i.positionWS);
-                #endif
+                float4 shadowCoord = TransformWorldToShadowCoord(i.positionWS);
                 Light mainLight = GetMainLight(shadowCoord);
-                half3 nWS = normalize(i.normalWS);
-                half ndl = dot(nWS, mainLight.direction);
-                half lambert = lerp(max(0.25h, abs(ndl)), ndl * 0.5h + 0.5h, _SunUseHalfLambert);
-                half3 lighting = _AmbientTint.rgb + mainLight.color * (lambert * mainLight.shadowAttenuation * _DirectLightScale * _SunWeight);
+                half ndl = dot(normalize(i.normalWS), mainLight.direction);
+                half diff = lerp(saturate(ndl), ndl * 0.5h + 0.5h, _SunUseHalfLambert);
+                half3 lit = albedo * (_AmbientTint.rgb + mainLight.color * (diff * mainLight.shadowAttenuation * _SunWeight * _DirectLightScale));
 
                 #if defined(_ADDITIONAL_LIGHTS)
                     InputData inputData = (InputData)0;
@@ -203,14 +253,14 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                     uint lightCount = GetAdditionalLightsCount();
                     LIGHT_LOOP_BEGIN(lightCount)
                         Light addLight = GetAdditionalLight(lightIndex, i.positionWS);
-                        lighting += addLight.color * (addLight.distanceAttenuation * addLight.shadowAttenuation * 0.65h);
+                        lit += albedo * addLight.color * (addLight.distanceAttenuation * addLight.shadowAttenuation * 0.5h);
                     LIGHT_LOOP_END
                 #endif
 
-                half ao = lerp(_VerticalAoMin, 1.0h, saturate(i.extra.x));
-                half3 col = albedo * lighting * ao + _TopBounceTint.rgb * saturate(i.extra.x) * _TopBounceTint.a;
-                col = MixFog(col, i.extra.y);
-                return half4(col, 1.0h);
+                half ao = lerp(_VerticalAoMin, 1.0h, saturate(i.localUv.y * 2.5h));
+                lit = lit * ao + _TopBounceTint.rgb * saturate(i.localUv.y) * 0.25h;
+                lit = MixFog(lit, i.fogFactor);
+                return half4(lit, 1.0h);
             }
             ENDHLSL
         }
@@ -226,28 +276,30 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             #pragma vertex Vert
             #pragma fragment Frag
 
+            float3 _LightDirection;
+
             struct Attributes { float3 positionOS : POSITION; float2 uv : TEXCOORD0; uint instanceID : SV_InstanceID; };
-            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; half fade : TEXCOORD1; };
+            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; half fade : TEXCOORD1; nointerpolation uint atlasIdx : TEXCOORD2; };
 
             Varyings Vert(Attributes input)
             {
                 Varyings o;
                 CrowdGpuInstanceData inst = _ZeroCrowdInstances[input.instanceID];
                 float3 nWS; float3 pWS = ComputeCrowdWorldPos(inst, input.positionOS, nWS);
-                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, flipX);
-                o.positionCS = TransformWorldToHClip(pWS);
+                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, o.atlasIdx, flipX);
+                float3 biasedWS = ApplyShadowBias(pWS, nWS, _LightDirection);
+                o.positionCS = TransformWorldToHClip(biasedWS);
                 #if UNITY_REVERSED_Z
-                    o.positionCS.z = min(o.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+                    o.positionCS.z = min(o.positionCS.z, UNITY_NEAR_CLIP_VALUE * o.positionCS.w);
                 #else
-                    o.positionCS.z = max(o.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+                    o.positionCS.z = max(o.positionCS.z, UNITY_NEAR_CLIP_VALUE * o.positionCS.w);
                 #endif
                 o.fade = inst.ColorAndFade.a;
                 return o;
             }
             half4 Frag(Varyings i) : SV_Target
             {
-                clip(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a - _Cutoff);
-                if (i.fade < 0.999h) clip(i.fade - BayerDither4x4(i.positionCS.xy));
+                ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy);
                 return 0;
             }
             ENDHLSL
@@ -257,7 +309,7 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
         {
             Name "DepthOnly"
             Tags { "LightMode"="DepthOnly" }
-            Cull Off ZWrite On ColorMask R
+            Cull Off ZWrite On ColorMask 0
 
             HLSLPROGRAM
             #pragma target 4.5
@@ -265,19 +317,18 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             #pragma fragment Frag
 
             struct Attributes { float3 positionOS : POSITION; float2 uv : TEXCOORD0; uint instanceID : SV_InstanceID; };
-            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; half fade : TEXCOORD1; };
+            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; half fade : TEXCOORD1; nointerpolation uint atlasIdx : TEXCOORD2; };
             Varyings Vert(Attributes input)
             {
                 Varyings o; CrowdGpuInstanceData inst = _ZeroCrowdInstances[input.instanceID];
                 float3 nWS; float3 pWS = ComputeCrowdWorldPos(inst, input.positionOS, nWS);
-                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, flipX);
+                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, o.atlasIdx, flipX);
                 o.positionCS = TransformWorldToHClip(pWS); o.fade = inst.ColorAndFade.a;
                 return o;
             }
             half4 Frag(Varyings i) : SV_Target
             {
-                clip(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a - _Cutoff);
-                if (i.fade < 0.999h) clip(i.fade - BayerDither4x4(i.positionCS.xy));
+                ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy);
                 return 0;
             }
             ENDHLSL
@@ -286,29 +337,35 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
         Pass
         {
             Name "DepthNormals"
-            Tags { "LightMode"="DepthNormals" }
+            Tags { "LightMode"="DepthNormalsOnly" }
             Cull Off ZWrite On
 
             HLSLPROGRAM
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment Frag
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
 
             struct Attributes { float3 positionOS : POSITION; float2 uv : TEXCOORD0; uint instanceID : SV_InstanceID; };
-            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 normalWS : TEXCOORD1; half fade : TEXCOORD2; };
+            struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 normalWS : TEXCOORD1; half fade : TEXCOORD2; nointerpolation uint atlasIdx : TEXCOORD3; };
             Varyings Vert(Attributes input)
             {
                 Varyings o; CrowdGpuInstanceData inst = _ZeroCrowdInstances[input.instanceID];
                 float3 nWS; float3 pWS = ComputeCrowdWorldPos(inst, input.positionOS, nWS);
-                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, flipX);
+                float flipX; ResolveInstanceUv(inst, input.uv, o.uv, o.atlasIdx, flipX);
                 o.positionCS = TransformWorldToHClip(pWS); o.normalWS = nWS; o.fade = inst.ColorAndFade.a;
                 return o;
             }
             half4 Frag(Varyings i) : SV_Target
             {
-                clip(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a - _Cutoff);
-                if (i.fade < 0.999h) clip(i.fade - BayerDither4x4(i.positionCS.xy));
-                return half4(NormalizeNormalPerPixel(i.normalWS), 0.0h);
+                ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy);
+                half3 normal = normalize(i.normalWS);
+                #if defined(_GBUFFER_NORMALS_OCT)
+                    float2 oct = PackNormalOctQuadEncode(normal);
+                    return half4(PackFloat2To888(saturate(oct * 0.5 + 0.5)), 0.0h);
+                #else
+                    return half4(normal, 0.0h);
+                #endif
             }
             ENDHLSL
         }

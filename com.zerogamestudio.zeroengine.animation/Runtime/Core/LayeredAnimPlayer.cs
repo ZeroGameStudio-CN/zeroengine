@@ -35,7 +35,7 @@ namespace ZeroEngine.Animation.Core
     public sealed class LayeredAnimPlayer
     {
         public const double DefaultMaxStepSeconds = 0.25d;
-        private const int MaxSpeedLeases = 4, MaxCustomChannels = 8;
+        private const int InitialSpeedLeases = 16, InitialCustomChannels = 32;
 
         private enum SlotPhase : byte { Enter = 0, Main = 1, Exit = 2 }
 
@@ -61,8 +61,8 @@ namespace ZeroEngine.Animation.Core
         private struct SpeedSlot { public uint Token; public double Mult; }
         private struct ChannelSlot { public AnimStableId Id; public float Val; }
 
-        private readonly SpeedSlot[] _speedLeases = new SpeedSlot[MaxSpeedLeases];
-        private readonly ChannelSlot[] _channels = new ChannelSlot[MaxCustomChannels];
+        private SpeedSlot[] _speedLeases = new SpeedSlot[InitialSpeedLeases];
+        private ChannelSlot[] _channels = new ChannelSlot[InitialCustomChannels];
         private readonly AnimActionEndedNotice[] _endedScratch = new AnimActionEndedNotice[8];
 
         private AnimLibraryBlob _lib;
@@ -228,10 +228,14 @@ namespace ZeroEngine.Animation.Core
             => AdvanceCore(deltaSeconds, 0d, false, markerBuf, out markerCount, endedBuf, out endedCount);
 
         public AnimSampleResult AdvanceDistance(double distanceMeters, Span<AnimMarkerHit> markerBuf, out int markerCount)
+            => AdvanceDistance(distanceMeters, 0d, markerBuf, out markerCount);
+
+        /// <summary>步距驱动防滑步推进；若当前存在 Action 或无步距 Enter 阶段，自动按 fallbackDeltaSeconds 推进避免冻结。</summary>
+        public AnimSampleResult AdvanceDistance(double distanceMeters, double fallbackDeltaSeconds, Span<AnimMarkerHit> markerBuf, out int markerCount)
         {
             int start = _endedInUse;
             Span<AnimActionEndedNotice> slice = start < _endedScratch.Length ? _endedScratch.AsSpan(start) : Span<AnimActionEndedNotice>.Empty;
-            AnimSampleResult res = AdvanceCore(0d, distanceMeters, true, markerBuf, out markerCount, slice, out int endedCount);
+            AnimSampleResult res = AdvanceCore(fallbackDeltaSeconds, distanceMeters, true, markerBuf, out markerCount, slice, out int endedCount);
             _endedInUse = start + endedCount;
             try { for (int i = 0; i < endedCount; i++) ActionEnded?.Invoke(_endedScratch[start + i].Handle, _endedScratch[start + i].Reason); }
             finally { _endedInUse = start; }
@@ -240,6 +244,39 @@ namespace ZeroEngine.Animation.Core
 
         public AnimSampleResult AdvanceDistanceDeferred(double distanceMeters, Span<AnimMarkerHit> markerBuf, out int markerCount, Span<AnimActionEndedNotice> endedBuf, out int endedCount)
             => AdvanceCore(0d, distanceMeters, true, markerBuf, out markerCount, endedBuf, out endedCount);
+
+        public AnimSampleResult AdvanceDistanceDeferred(double distanceMeters, double fallbackDeltaSeconds, Span<AnimMarkerHit> markerBuf, out int markerCount, Span<AnimActionEndedNotice> endedBuf, out int endedCount)
+            => AdvanceCore(fallbackDeltaSeconds, distanceMeters, true, markerBuf, out markerCount, endedBuf, out endedCount);
+
+        /// <summary>评估当前活跃动作的作者浮点曲线（零 GC）。</summary>
+        public float EvaluateCurve(AnimStableId curveId, float fallback = 0f)
+        {
+            EnsureOverrideAlive();
+            if (!curveId.IsValid || _lib == null || !_currentSample.IsValidFrame) return fallback;
+            return _lib.EvaluateClipCurve(_currentSample.ClipIndex, curveId, _currentSample.ClipTimeSeconds, fallback);
+        }
+
+        /// <summary>读取当前帧的受击/攻击判定盒切片（已按 MirrorX 镜像水平坐标，零 GC）。</summary>
+        public int GetCurrentFrameBoxes(Span<AnimBoxBlob> buffer)
+        {
+            EnsureOverrideAlive();
+            if (buffer.IsEmpty || _lib == null || !_currentSample.IsValidFrame || _lib.Boxes == null || _lib.Boxes.Length == 0) return 0;
+            if ((uint)_currentSample.TrackIndex >= (uint)_lib.Tracks.Length) return 0;
+            ref AnimTrackBlob tr = ref _lib.Tracks[_currentSample.TrackIndex];
+            if ((uint)_currentSample.FrameIndex >= (uint)tr.FrameCount) return 0;
+            ref AnimFrameBlob fr = ref _lib.Frames[tr.FrameStart + _currentSample.FrameIndex];
+            int count = Math.Min(buffer.Length, Math.Max(0, fr.BoxCount));
+            int end = Math.Min(_lib.Boxes.Length, fr.BoxStart + count);
+            int written = 0;
+            bool m = _currentSample.MirrorX;
+            for (int i = Math.Max(0, fr.BoxStart); i < end; i++)
+            {
+                AnimBoxBlob b = _lib.Boxes[i];
+                if (m) b.X = -(b.X + b.Width);
+                buffer[written++] = b;
+            }
+            return written;
+        }
 
         public AnimSampleResult SampleAt(AnimStableId clipId, AnimDirection8 dir, double localSeconds)
             => SampleClip(clipId, dir, localSeconds, AnimLayerKind.Base, false);
@@ -261,20 +298,24 @@ namespace ZeroEngine.Animation.Core
         public AnimSpeedLease AcquireSpeedLease(double multiplier)
         {
             double m = IsFinite(multiplier) && multiplier >= 0d ? multiplier : 1d;
-            for (int i = 0; i < MaxSpeedLeases; i++)
+            for (int i = 0; i < _speedLeases.Length; i++)
                 if (_speedLeases[i].Token == 0u)
                 {
                     uint tok = NextNonZero(ref _leaseGen);
                     _speedLeases[i] = new SpeedSlot { Token = tok, Mult = m };
                     return new AnimSpeedLease(this, _poolGen, i, tok);
                 }
-            return default;
+            int oldLen = _speedLeases.Length;
+            Array.Resize(ref _speedLeases, oldLen * 2);
+            uint newTok = NextNonZero(ref _leaseGen);
+            _speedLeases[oldLen] = new SpeedSlot { Token = newTok, Mult = m };
+            return new AnimSpeedLease(this, _poolGen, oldLen, newTok);
         }
 
         public double GetEffectiveSpeed()
         {
             double s = 1d;
-            for (int i = 0; i < MaxSpeedLeases; i++) if (_speedLeases[i].Token != 0u) s *= _speedLeases[i].Mult;
+            for (int i = 0; i < _speedLeases.Length; i++) if (_speedLeases[i].Token != 0u) s *= _speedLeases[i].Mult;
             return s;
         }
 
@@ -297,7 +338,8 @@ namespace ZeroEngine.Animation.Core
             if (id == AnimKnownIds.ChannelOpacity) { _chOpacity = v; return; }
             if (id == AnimKnownIds.ChannelFlash) { _chFlash = v; return; }
             for (int i = 0; i < _channelCount; i++) if (_channels[i].Id == id) { _channels[i].Val = v; return; }
-            if (_channelCount < MaxCustomChannels) _channels[_channelCount++] = new ChannelSlot { Id = id, Val = v };
+            if (_channelCount >= _channels.Length) Array.Resize(ref _channels, _channels.Length * 2);
+            _channels[_channelCount++] = new ChannelSlot { Id = id, Val = v };
         }
 
         public float GetChannel(AnimStableId id, float def = 0f)
@@ -345,6 +387,9 @@ namespace ZeroEngine.Animation.Core
             _base.Active = snap.BaseClipId.IsValid; _base.MainClipId = snap.BaseClipId; _base.ActiveClipId = snap.BaseActiveClipId;
             _base.Phase = snap.BasePhase <= (byte)SlotPhase.Exit ? (SlotPhase)snap.BasePhase : SlotPhase.Main;
             _base.Clock = IsFinite(snap.BaseClockSeconds) && snap.BaseClockSeconds >= 0d ? snap.BaseClockSeconds : 0d;
+            if (_lib != null && _base.Active && _lib.TryGetClipIndex(_base.ActiveClipId, out int bClipIdx)
+                && _lib.Clips[bClipIdx].LoopMode == AnimLoopMode.Loop && TryGetTrackDuration(bClipIdx, _dir, out double bLoopDur))
+                _base.Clock = AnimMath.WrapTime(_base.Clock, bLoopDur);
             _base.JustEntered = snap.BaseJustEntered; _base.Speed = 1d;
 
             _action.Active = snap.HasAction; _action.MainClipId = snap.ActionClipId; _action.ActiveClipId = snap.ActionActiveClipId;
@@ -352,6 +397,9 @@ namespace ZeroEngine.Animation.Core
             _action.Priority = snap.ActionPriority;
             _action.Speed = IsFinite(snap.ActionSpeed) && snap.ActionSpeed >= 0d ? snap.ActionSpeed : 1d;
             _action.Clock = IsFinite(snap.ActionClockSeconds) && snap.ActionClockSeconds >= 0d ? snap.ActionClockSeconds : 0d;
+            if (_lib != null && _action.Active && _lib.TryGetClipIndex(_action.ActiveClipId, out int aClipIdx)
+                && _lib.Clips[aClipIdx].LoopMode == AnimLoopMode.Loop && TryGetTrackDuration(aClipIdx, _dir, out double aLoopDur))
+                _action.Clock = AnimMath.WrapTime(_action.Clock, aLoopDur);
             _action.JustEntered = snap.ActionJustEntered;
             _action.Handle = _action.Active ? AllocHandle(_action.MainClipId) : AnimActionHandle.Invalid;
             if (_overrideToken == 0u) RefreshSample();
@@ -362,7 +410,7 @@ namespace ZeroEngine.Animation.Core
         public AnimDebugSnapshot GetDebugSnapshot()
         {
             EnsureOverrideAlive();
-            int leases = 0; for (int i = 0; i < MaxSpeedLeases; i++) if (_speedLeases[i].Token != 0u) leases++;
+            int leases = 0; for (int i = 0; i < _speedLeases.Length; i++) if (_speedLeases[i].Token != 0u) leases++;
             AnimLayerKind layer = _overrideToken != 0u ? AnimLayerKind.ExternalOverride : (_action.Active ? AnimLayerKind.Action : AnimLayerKind.Base);
             return new AnimDebugSnapshot(layer, _base.MainClipId, _action.Active ? _action.MainClipId : AnimStableId.None,
                 _dir, _currentSample.FrameIndex, GetEffectiveSpeed(), leases, _action.Active, _overrideToken != 0u,
@@ -383,16 +431,32 @@ namespace ZeroEngine.Animation.Core
             double effSpeed = GetEffectiveSpeed();
             if (byDistance)
             {
-                if (!IsFinite(distMeters) || distMeters < 0d || effSpeed <= 0d) { RefreshSample(); return _currentSample; }
-                if (!_action.Active && _base.Active && _lib != null
-                    && _lib.TryGetClipIndex(_base.ActiveClipId, out int bIdx) && _lib.Clips[bIdx].MetersPerCycle > 0d
-                    && TryGetClipDuration(_base.ActiveClipId, out double bDur))
+                if (effSpeed <= 0d) { RefreshSample(); return _currentSample; }
+                double safeFallback = IsFinite(dt) && dt > 0d ? Math.Min(dt, _maxStep) * effSpeed : 0d;
+                if (_action.Active)
                 {
-                    double rawDt = (distMeters / _lib.Clips[bIdx].MetersPerCycle) * bDur;
-                    if (rawDt > 0d) StepSlot(ref _base, false, rawDt, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
+                    if (safeFallback > 0d) StepSlot(ref _action, true, safeFallback, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
                     RefreshSample();
                     return _currentSample;
                 }
+                if (_base.Active && _lib != null
+                    && _lib.TryGetClipIndex(_base.ActiveClipId, out int bIdx) && _lib.Clips[bIdx].MetersPerCycle > 0d
+                    && TryGetTrackDuration(bIdx, _dir, out double bDur))
+                {
+                    if (IsFinite(distMeters) && distMeters > 0d)
+                    {
+                        double rawDt = (distMeters / _lib.Clips[bIdx].MetersPerCycle) * bDur;
+                        if (rawDt > 0d) StepSlot(ref _base, false, rawDt, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
+                    }
+                    else if (safeFallback > 0d)
+                    {
+                        StepSlot(ref _base, false, safeFallback, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
+                    }
+                    RefreshSample();
+                    return _currentSample;
+                }
+                if (_base.Active && safeFallback > 0d)
+                    StepSlot(ref _base, false, safeFallback, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
                 RefreshSample();
                 return _currentSample;
             }
@@ -422,10 +486,17 @@ namespace ZeroEngine.Animation.Core
             bool includeStart = slot.JustEntered;
             slot.JustEntered = false;
 
-            if (scaled > 0d || includeStart)
-                markerCount += AnimMath.CollectMarkers(_lib, cIdx, prev, next, dur, includeStart, markerBuf, markerCount);
+            double cancelAt = next;
+            bool willCancel = isAction && _hasQueuedCancel
+                && AnimMath.TryGetWindowOverlapTime(_lib, cIdx, _qWindowId, prev, next, dur, includeStart, out cancelAt);
 
-            if (isAction && _hasQueuedCancel && AnimMath.IsWindowOverlapping(_lib, cIdx, _qWindowId, prev, next, dur, includeStart))
+            if (scaled > 0d || includeStart)
+            {
+                double markerEnd = willCancel ? Math.Min(next, Math.Max(prev, cancelAt)) : next;
+                markerCount += AnimMath.CollectMarkers(_lib, cIdx, prev, markerEnd, dur, includeStart, markerBuf, markerCount);
+            }
+
+            if (willCancel)
             {
                 AnimActionHandle prevH = slot.Handle, nextH = _qHandle;
                 AnimStableId nClip = _qClipId; int nPrio = _qPriority; double nSpd = _qSpeed;
@@ -520,7 +591,7 @@ namespace ZeroEngine.Animation.Core
                 tr.MirrorX ? -fr.RootDeltaX : fr.RootDeltaX, fr.RootDeltaY, hasNorm, tr.AtlasIndex);
         }
 
-        internal bool IsSpeedLeaseActive(uint gen, int slot, uint tok) => gen == _poolGen && tok != 0u && (uint)slot < MaxSpeedLeases && _speedLeases[slot].Token == tok;
+        internal bool IsSpeedLeaseActive(uint gen, int slot, uint tok) => gen == _poolGen && tok != 0u && (uint)slot < (uint)_speedLeases.Length && _speedLeases[slot].Token == tok;
         internal void ReleaseSpeedLease(uint gen, int slot, uint tok) { if (IsSpeedLeaseActive(gen, slot, tok)) _speedLeases[slot] = default; }
         internal bool IsExternalOverrideActive(uint gen, uint tok) { EnsureOverrideAlive(); return gen == _poolGen && tok != 0u && _overrideToken == tok; }
 
@@ -530,7 +601,7 @@ namespace ZeroEngine.Animation.Core
             if (gen != _poolGen || tok == 0u || _overrideToken != tok) return _currentSample;
             double safeT = IsFinite(curT) && curT >= 0d ? curT : 0d;
             bool sameClip = _overrideHasPrev && _overrideLastClipId == clipId;
-            if (emit && _lib != null && _lib.TryGetClipIndex(clipId, out int cIdx) && TryGetTrackDuration(cIdx, out double dur))
+            if (emit && _lib != null && _lib.TryGetClipIndex(clipId, out int cIdx) && TryGetTrackDuration(cIdx, dir, out double dur))
             {
                 if (!sameClip) count = AnimMath.CollectMarkers(_lib, cIdx, 0d, safeT, dur, true, buf);
                 else if (safeT > _overridePrevTime) count = AnimMath.CollectMarkers(_lib, cIdx, _overridePrevTime, safeT, dur, false, buf);
@@ -554,13 +625,15 @@ namespace ZeroEngine.Animation.Core
 
         private bool TryGetClipDuration(AnimStableId clipId, out double dur)
         {
-            if (_lib != null && _lib.TryGetClipIndex(clipId, out int idx)) return TryGetTrackDuration(idx, out dur);
+            if (_lib != null && _lib.TryGetClipIndex(clipId, out int idx)) return TryGetTrackDuration(idx, _dir, out dur);
             dur = 0d; return false;
         }
 
-        private bool TryGetTrackDuration(int clipIdx, out double dur)
+        private bool TryGetTrackDuration(int clipIdx, out double dur) => TryGetTrackDuration(clipIdx, _dir, out dur);
+
+        private bool TryGetTrackDuration(int clipIdx, AnimDirection8 dir, out double dur)
         {
-            if (_lib != null && _lib.TryGetTrackIndex(clipIdx, _dir, out int tIdx)) { dur = _lib.Tracks[tIdx].TotalDurationSeconds; return dur > 0d; }
+            if (_lib != null && _lib.TryGetTrackIndex(clipIdx, dir, out int tIdx)) { dur = _lib.Tracks[tIdx].TotalDurationSeconds; return dur > 0d; }
             dur = 0d; return false;
         }
 

@@ -1,12 +1,13 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using ZeroEngine.Animation.Core;
 
 namespace ZeroEngine.Animation
 {
     /// <summary>
-    /// 角色逐帧动画宿主：零 GC 托管 LayeredAnimPlayer，支持多图集、调色板换色、
-    /// 内置像素打击感 Juice（挤压拉伸 / 像素对齐受击震动 / 受击闪白）与纸娃娃从层同步。
+    /// 角色逐帧动画宿主（v2.1）：零 GC 托管 LayeredAnimPlayer，支持多图集独立次级贴图与流式驻留、
+    /// 紧密裁剪帧、受击盒/作者曲线、内置像素打击感 Juice 与纸娃娃从层同步。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class PixelAnimationPlayerBehaviour : MonoBehaviour, IActorAnimationDriver, IPixelFramePoseSource
@@ -28,7 +29,8 @@ namespace ZeroEngine.Animation
         private readonly AnimActionEndedNotice[] _endedScratch = new AnimActionEndedNotice[16];
         private int _markerCursor, _endedCursor;
         private LayeredAnimPlayer _player;
-        private AtlasResidencyLease _diffuseLease, _normalLease;
+        private AtlasResidencyLease _diffuseLease0, _normalLease0;
+        private Dictionary<int, AtlasResidencyLease> _extraDiffuseLeases, _extraNormalLeases;
         private bool? _externalFlipXOverride;
         private bool _initialized;
 
@@ -82,9 +84,28 @@ namespace ZeroEngine.Animation
         }
 
         public void BindResidencyLeases(AtlasResidencyLease diffuseLease, AtlasResidencyLease normalLease = null)
+            => BindResidencyLeases(0, diffuseLease, normalLease);
+
+        /// <summary>按图集索引绑定异步驻留租约，完整支持多图集流式加载。</summary>
+        public void BindResidencyLeases(int atlasIndex, AtlasResidencyLease diffuseLease, AtlasResidencyLease normalLease = null)
         {
-            if (!ReferenceEquals(_diffuseLease, diffuseLease)) { _diffuseLease?.Dispose(); _diffuseLease = diffuseLease; }
-            if (!ReferenceEquals(_normalLease, normalLease)) { _normalLease?.Dispose(); _normalLease = normalLease; }
+            if (atlasIndex <= 0)
+            {
+                if (!ReferenceEquals(_diffuseLease0, diffuseLease)) { _diffuseLease0?.Dispose(); _diffuseLease0 = diffuseLease; }
+                if (!ReferenceEquals(_normalLease0, normalLease)) { _normalLease0?.Dispose(); _normalLease0 = normalLease; }
+                return;
+            }
+            _extraDiffuseLeases ??= new Dictionary<int, AtlasResidencyLease>();
+            if (_extraDiffuseLeases.TryGetValue(atlasIndex, out AtlasResidencyLease prevD) && !ReferenceEquals(prevD, diffuseLease))
+                prevD?.Dispose();
+            if (diffuseLease != null) _extraDiffuseLeases[atlasIndex] = diffuseLease;
+            else _extraDiffuseLeases.Remove(atlasIndex);
+
+            _extraNormalLeases ??= new Dictionary<int, AtlasResidencyLease>();
+            if (_extraNormalLeases.TryGetValue(atlasIndex, out AtlasResidencyLease prevN) && !ReferenceEquals(prevN, normalLease))
+                prevN?.Dispose();
+            if (normalLease != null) _extraNormalLeases[atlasIndex] = normalLease;
+            else _extraNormalLeases.Remove(atlasIndex);
         }
 
         // ─────────────── 像素打击感 Juice API（零分配） ───────────────
@@ -143,6 +164,8 @@ namespace ZeroEngine.Animation
         public AnimExternalOverrideLease AcquireExternalOverride(Func<bool> alive = null) => EnsurePlayer().AcquireExternalOverride(alive);
         public void SetChannel(AnimStableId id, float v) => EnsurePlayer().SetChannel(id, v);
         public float GetChannel(AnimStableId id, float def = 0f) => EnsurePlayer().GetChannel(id, def);
+        public float EvaluateCurve(AnimStableId curveId, float fallback = 0f) => EnsurePlayer().EvaluateCurve(curveId, fallback);
+        public int GetCurrentFrameBoxes(Span<AnimBoxBlob> buffer) => EnsurePlayer().GetCurrentFrameBoxes(buffer);
         public AnimDebugSnapshot GetDebugSnapshot() => EnsurePlayer().GetDebugSnapshot();
 
         public void Advance(double dt)
@@ -151,10 +174,13 @@ namespace ZeroEngine.Animation
             AdvanceCommon(dt, 0d, false);
         }
 
-        public void AdvanceDistance(double meters)
+        public void AdvanceDistance(double meters) => AdvanceDistance(meters, 0d);
+
+        /// <summary>确定性步距推进：同时传 fallbackDeltaSeconds 保证 Action 层、Enter 过渡与像素 Juice 永不冻结。</summary>
+        public void AdvanceDistance(double meters, double fallbackDeltaSeconds)
         {
-            TickJuice(Time.deltaTime);
-            AdvanceCommon(0d, meters, true);
+            if (fallbackDeltaSeconds > 0d) TickJuice((float)fallbackDeltaSeconds);
+            AdvanceCommon(fallbackDeltaSeconds, meters, true);
         }
 
         public void DispatchExternalMarkers(ReadOnlySpan<AnimMarkerHit> markers)
@@ -176,12 +202,14 @@ namespace ZeroEngine.Animation
         public bool TryGetPixelFramePose(out PixelFramePose pose)
         {
             LayeredAnimPlayer p = EnsurePlayer();
-            return TryBuildPoseFromSample(_libraryAsset, p.Library, p.CurrentSample, _diffuseLease, _normalLease,
+            AnimSampleResult sample = p.CurrentSample;
+            AtlasResidencyLease dLease = GetDiffuseLease(sample.AtlasIndex);
+            AtlasResidencyLease nLease = GetNormalLease(sample.AtlasIndex);
+            return TryBuildPoseFromSample(_libraryAsset, p.Library, in sample, dLease, nLease,
                 _externalFlipXOverride, _tint, _mirrorSpriteRenderer, _sortingLayerId, _sortingOrder,
                 _paletteLutOverride, CurrentJuiceState(), out pose);
         }
 
-        /// <summary>共享姿态构建辅助（供宿主与 PixelPaperDollLayer 零重复复用）。</summary>
         internal static bool TryBuildPoseFromSample(
             AnimLibraryAsset asset, AnimLibraryBlob lib, in AnimSampleResult sample,
             AtlasResidencyLease diffLease, AtlasResidencyLease normLease,
@@ -190,29 +218,60 @@ namespace ZeroEngine.Animation
         {
             pose = default;
             if (!sample.IsValidFrame || lib == null || !lib.TryGetAtlas(sample.AtlasIndex, out AnimAtlasBlob atlas)) return false;
-            if (sample.AtlasIndex == 0 && diffLease != null && !diffLease.IsReady) return false;
+            if (diffLease != null && !diffLease.IsReady) return false;
 
-            Texture2D diffuse = sample.AtlasIndex == 0 && diffLease != null ? diffLease.Texture : (asset != null ? asset.GetDiffuseTexture(sample.AtlasIndex) : null);
-            if (diffuse == null && asset != null && (!string.IsNullOrWhiteSpace(atlas.DiffuseAssetPath) || (sample.AtlasIndex == 0 && !string.IsNullOrWhiteSpace(asset.DiffuseAddress))))
+            Texture2D diffuse = diffLease != null ? diffLease.Texture : (asset != null ? asset.GetDiffuseTexture(sample.AtlasIndex) : null);
+            if (diffuse == null && asset != null && (!string.IsNullOrWhiteSpace(atlas.DiffuseAssetPath) || !string.IsNullOrWhiteSpace(asset.GetDiffuseAddress(sample.AtlasIndex))))
                 return false;
 
-            float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
-            var uv = new Rect(sample.CellCol * invC, (atlas.Rows - 1 - sample.CellRow) * invR, invC, invR);
-            var pivot = new Vector2(0.5f, atlas.CanvasHeight > 0 ? (float)atlas.FootRow / atlas.CanvasHeight : 0f);
+            Rect uv;
+            Vector2 nativeSize = new Vector2(atlas.CanvasWidth, atlas.CanvasHeight);
+            if ((uint)sample.TrackIndex < (uint)lib.Tracks.Length)
+            {
+                ref AnimTrackBlob tr = ref lib.Tracks[sample.TrackIndex];
+                int fIdx = tr.FrameStart + sample.FrameIndex;
+                if ((uint)fIdx < (uint)lib.Frames.Length && lib.Frames[fIdx].HasCustomRect)
+                {
+                    ref AnimFrameBlob fr = ref lib.Frames[fIdx];
+                    float texW = diffuse != null ? diffuse.width : Mathf.Max(1, atlas.CanvasWidth * atlas.Columns);
+                    float texH = diffuse != null ? diffuse.height : Mathf.Max(1, atlas.CanvasHeight * atlas.Rows);
+                    uv = new Rect(fr.PixelX / texW, (texH - fr.PixelY - fr.PixelH) / texH, fr.PixelW / texW, fr.PixelH / texH);
+                    nativeSize = new Vector2(fr.PixelW, fr.PixelH);
+                }
+                else
+                {
+                    float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
+                    uv = new Rect(sample.CellCol * invC, (atlas.Rows - 1 - sample.CellRow) * invR, invC, invR);
+                }
+            }
+            else
+            {
+                float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
+                uv = new Rect(sample.CellCol * invC, (atlas.Rows - 1 - sample.CellRow) * invR, invC, invR);
+            }
+
+            var pivot = new Vector2(0.5f, nativeSize.y > 0f ? atlas.FootRow / nativeSize.y : 0f);
             bool flipX = flipOverride ?? sample.MirrorX;
             bool invNormalX = flipOverride ?? sample.InvertNormalTangentX;
 
-            Texture2D normal = normLease != null ? normLease.Texture : (asset != null ? asset.GetDirectSecondaryTexture(AnimSecondaryMapKind.Normal) : null);
-            Texture2D emission = asset != null ? asset.GetDirectSecondaryTexture(AnimSecondaryMapKind.Emission) : null;
-            Texture2D mask = asset != null ? asset.GetDirectSecondaryTexture(AnimSecondaryMapKind.Mask) : null;
-            Texture2D pal = paletteOverride != null ? paletteOverride : (asset != null ? asset.GetDirectSecondaryTexture(AnimSecondaryMapKind.Palette) : null);
+            // 严格按 sample.AtlasIndex 解析次级贴图，杜绝 Atlas 0 法线/自发光错绑到附加图集
+            Texture2D normal = normLease != null ? normLease.Texture : (asset != null ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Normal) : null);
+            Texture2D emission = asset != null ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Emission) : null;
+            Texture2D mask = asset != null ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Mask) : null;
+            Texture2D pal = paletteOverride != null ? paletteOverride : (asset != null ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Palette) : null);
 
             pose = new PixelFramePose(true, diffuse, normal, emission, mask, uv, pivot,
-                new Vector2(atlas.CanvasWidth, atlas.CanvasHeight), atlas.PixelsPerUnit, flipX, invNormalX,
+                nativeSize, atlas.PixelsPerUnit, flipX, invNormalX,
                 tint, mirrorSr != null ? mirrorSr.sortingLayerID : fallbackLayer,
                 mirrorSr != null ? mirrorSr.sortingOrder : fallbackOrder, sample, pal, juice);
             return true;
         }
+
+        private AtlasResidencyLease GetDiffuseLease(int atlasIndex)
+            => atlasIndex <= 0 ? _diffuseLease0 : (_extraDiffuseLeases != null && _extraDiffuseLeases.TryGetValue(atlasIndex, out var l) ? l : null);
+
+        private AtlasResidencyLease GetNormalLease(int atlasIndex)
+            => atlasIndex <= 0 ? _normalLease0 : (_extraNormalLeases != null && _extraNormalLeases.TryGetValue(atlasIndex, out var l) ? l : null);
 
         private void AdvanceCommon(double dt, double dist, bool byDist)
         {
@@ -220,7 +279,7 @@ namespace ZeroEngine.Animation
             Span<AnimMarkerHit> mSlice = mStart < _markerScratch.Length ? _markerScratch.AsSpan(mStart) : Span<AnimMarkerHit>.Empty;
             Span<AnimActionEndedNotice> eSlice = eStart < _endedScratch.Length ? _endedScratch.AsSpan(eStart) : Span<AnimActionEndedNotice>.Empty;
             int mCount, eCount;
-            if (byDist) EnsurePlayer().AdvanceDistanceDeferred(dist, mSlice, out mCount, eSlice, out eCount);
+            if (byDist) EnsurePlayer().AdvanceDistanceDeferred(dist, dt, mSlice, out mCount, eSlice, out eCount);
             else EnsurePlayer().AdvanceDeferred(dt, mSlice, out mCount, eSlice, out eCount);
 
             _markerCursor = mStart + mCount; _endedCursor = eStart + eCount;
@@ -255,7 +314,14 @@ namespace ZeroEngine.Animation
         private LayeredAnimPlayer EnsurePlayer() { EnsureInitialized(); return _player; }
         private void OnPlayerEnded(AnimActionHandle h, AnimEndReason r) => ActionEnded?.Invoke(h, r);
         private void ApplyMirrorFlip() { if (_mirrorSpriteRenderer != null && _player != null && _player.CurrentSample.IsValidFrame) _mirrorSpriteRenderer.flipX = _externalFlipXOverride ?? _player.CurrentSample.MirrorX; }
-        private void ReleaseLeases() { _diffuseLease?.Dispose(); _diffuseLease = null; _normalLease?.Dispose(); _normalLease = null; }
+
+        private void ReleaseLeases()
+        {
+            _diffuseLease0?.Dispose(); _diffuseLease0 = null;
+            _normalLease0?.Dispose(); _normalLease0 = null;
+            if (_extraDiffuseLeases != null) { foreach (var l in _extraDiffuseLeases.Values) l?.Dispose(); _extraDiffuseLeases.Clear(); }
+            if (_extraNormalLeases != null) { foreach (var l in _extraNormalLeases.Values) l?.Dispose(); _extraNormalLeases.Clear(); }
+        }
     }
 
     /// <summary>
@@ -270,6 +336,9 @@ namespace ZeroEngine.Animation
         [SerializeField] private int _sortingOrderOffset = 1;
         [SerializeField] private Texture2D _paletteLutOverride;
         [SerializeField] private float _paletteRow = -1f;
+
+        public PixelAnimationPlayerBehaviour Master => _master;
+        public int SortingOrderOffset => _sortingOrderOffset;
 
         public void Configure(PixelAnimationPlayerBehaviour master, AnimLibraryAsset layerLibrary, int sortingOrderOffset = 1)
         { _master = master; _layerLibrary = layerLibrary; _sortingOrderOffset = sortingOrderOffset; }

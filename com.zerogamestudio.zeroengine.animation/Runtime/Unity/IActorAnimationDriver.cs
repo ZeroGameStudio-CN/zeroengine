@@ -4,6 +4,14 @@ using ZeroEngine.Animation.Core;
 
 namespace ZeroEngine.Animation
 {
+    /// <summary>统一调色板换色模式契约（供 ZE 通用着色器与项目自定义着色器共享语义）。</summary>
+    public enum AnimPaletteMode : byte
+    {
+        Disabled = 0,
+        IndexedR8 = 1,
+        GradientLuminance = 2
+    }
+
     /// <summary>零 GC 程序化像素表现层（挤压拉伸、像素对齐受击震动、受击闪白、调色板行号）。</summary>
     public readonly struct PixelJuiceState
     {
@@ -25,7 +33,7 @@ namespace ZeroEngine.Animation
         }
     }
 
-    /// <summary>零 GC 逐帧渲染姿态快照（直接对接 URP 渲染特性、法线贴图、调色板换色与像素 Juice）。</summary>
+    /// <summary>零 GC 逐帧渲染姿态快照（直接对接 URP 渲染特性、法线/自发光/遮罩贴图、调色板换色与像素 Juice）。</summary>
     public readonly struct PixelFramePose
     {
         public readonly bool IsValid;
@@ -88,8 +96,11 @@ namespace ZeroEngine.Animation
         AnimExternalOverrideLease AcquireExternalOverride(Func<bool> ownerStillAlive = null);
         void SetChannel(AnimStableId channelId, float value);
         float GetChannel(AnimStableId channelId, float defaultValue = 0f);
+        float EvaluateCurve(AnimStableId curveId, float fallback = 0f);
+        int GetCurrentFrameBoxes(Span<AnimBoxBlob> buffer);
         void Advance(double deltaSeconds);
         void AdvanceDistance(double distanceMeters);
+        void AdvanceDistance(double distanceMeters, double fallbackDeltaSeconds);
         void ResetForPool();
         AnimDebugSnapshot GetDebugSnapshot();
     }

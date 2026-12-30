@@ -17,7 +17,7 @@ namespace ZeroEngine.Animation
 
     /// <summary>
     /// 高密度像素人群 GPU Instancing 批渲染器（DrawMeshInstancedProcedural）：
-    /// 支持经典 UV 直传与 GPU Frame-LUT 零 CPU 帧表采样双模式，零每帧 GC。
+    /// 支持顶点阶段 GPU Frame-LUT、零 GC 视锥/距离裁剪、阴影距离分批与 Texture2DArray 多图集合批。
     /// </summary>
     public sealed class CrowdGpuAnimBatcher : IDisposable
     {
@@ -25,16 +25,24 @@ namespace ZeroEngine.Animation
         private static readonly int TracksId = Shader.PropertyToID("_ZeroAnimTracks");
         private static readonly int FramesId = Shader.PropertyToID("_ZeroAnimFrames");
         private static readonly int UseGpuLutId = Shader.PropertyToID("_ZeroUseGpuFrameLut");
+        private static readonly int BaseMapArrayId = Shader.PropertyToID("_BaseMapArray");
+        private static readonly int UseTexArrayId = Shader.PropertyToID("_UseTextureArray");
 
         private readonly MaterialPropertyBlock _mpb = new();
+        private readonly Plane[] _frustumPlanes = new Plane[6];
         private Mesh _quadMesh;
         private GraphicsBuffer _instanceBuffer, _gpuTracksBuffer, _gpuFramesBuffer;
         private CrowdGpuInstanceData[] _cpuStaging;
-        private int _capacity, _count;
+        private Texture2DArray _atlasArray;
+        private Vector3 _cullOrigin;
+        private float _maxDistanceSqr;
+        private bool _hasFrustumCull;
+        private int _capacity, _count, _culledCount;
         private bool _hasGpuLut, _disposed;
 
         public int Capacity => _capacity;
         public int Count => _count;
+        public int CulledCount => _culledCount;
         public bool HasGpuFrameLut => _hasGpuLut;
         public static int InstanceStrideBytes => Marshal.SizeOf<CrowdGpuInstanceData>();
 
@@ -44,7 +52,7 @@ namespace ZeroEngine.Animation
             _quadMesh = BuildFootPivotedQuad();
         }
 
-        /// <summary>将扁平 AnimLibraryBlob 帧表一次上传至 GPU StructuredBuffer（开启 GPU 帧表 LUT 模式）。</summary>
+        /// <summary>将扁平 AnimLibraryBlob 帧表一次上传至 GPU StructuredBuffer（开启顶点阶段 GPU Frame-LUT 模式）。</summary>
         public void BindGpuFrameLut(AnimLibraryBlob library)
         {
             ReleaseLutBuffers();
@@ -59,7 +67,30 @@ namespace ZeroEngine.Animation
             _hasGpuLut = true;
         }
 
-        public void BeginFrame() => _count = 0;
+        /// <summary>绑定可选 Texture2DArray，让 Shader 直接按 AnimGpuFrameEntry.AtlasIndex 跨图集单 DrawCall 渲染。</summary>
+        public void BindAtlasTextureArray(Texture2DArray atlasArray) => _atlasArray = atlasArray;
+
+        public void BeginFrame()
+        {
+            _count = 0;
+            _culledCount = 0;
+            _hasFrustumCull = false;
+            _maxDistanceSqr = 0f;
+        }
+
+        /// <summary>开启零 GC CPU 视锥 + 距离裁剪（每帧提取一次 6 个视锥面，直接跳过视锥外与超距个体）。</summary>
+        public void BeginFrame(Camera cullCamera, float maxDistance = 0f)
+        {
+            _count = 0;
+            _culledCount = 0;
+            _hasFrustumCull = cullCamera != null;
+            if (_hasFrustumCull)
+            {
+                GeometryUtility.CalculateFrustumPlanes(cullCamera, _frustumPlanes);
+                _cullOrigin = cullCamera.transform.position;
+            }
+            _maxDistanceSqr = maxDistance > 0f ? maxDistance * maxDistance : 0f;
+        }
 
         public void AddInstance(in CrowdGpuInstanceData data)
         {
@@ -68,7 +99,24 @@ namespace ZeroEngine.Animation
             _cpuStaging[_count++] = data;
         }
 
-        /// <summary>GPU Frame-LUT 快速写入：CPU 只写位置与相位，零帧表二分查表。</summary>
+        /// <summary>带零 GC 视锥与距离裁剪的实例写入（推荐用于大城高密度群演）。</summary>
+        public bool TryAddInstance(in CrowdGpuInstanceData data, float cullRadius = 2.5f)
+        {
+            if (_disposed) return false;
+            if (_hasFrustumCull)
+            {
+                Vector3 center = new Vector3(data.PosAndScale.x, data.PosAndScale.y + data.PosAndScale.w * 0.5f, data.PosAndScale.z);
+                if (_maxDistanceSqr > 0f && (center - _cullOrigin).sqrMagnitude > _maxDistanceSqr)
+                { _culledCount++; return false; }
+                for (int p = 0; p < 6; p++)
+                    if (_frustumPlanes[p].GetDistanceToPoint(center) < -cullRadius)
+                    { _culledCount++; return false; }
+            }
+            AddInstance(in data);
+            return true;
+        }
+
+        /// <summary>GPU Frame-LUT 快速写入：CPU 只写位置与已模绕相位，零帧表二分查表。</summary>
         public void AddGpuLutInstance(
             Vector3 footWorldPos, float worldHeight, float aspectWidthOverHeight,
             int trackIndex, float phaseSeconds, int atlasCols, int atlasRows,
@@ -97,6 +145,11 @@ namespace ZeroEngine.Animation
             {
                 _mpb.SetBuffer(TracksId, _gpuTracksBuffer);
                 _mpb.SetBuffer(FramesId, _gpuFramesBuffer);
+            }
+            if (_atlasArray != null)
+            {
+                _mpb.SetTexture(BaseMapArrayId, _atlasArray);
+                _mpb.SetFloat(UseTexArrayId, 1f);
             }
             Graphics.DrawMeshInstancedProcedural(_quadMesh, 0, material, worldBounds, _count, _mpb,
                 castShadows, receiveShadows, layer, targetCamera);

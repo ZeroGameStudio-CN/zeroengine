@@ -157,8 +157,10 @@ namespace ZeroEngine.Animation.Editor
             if (string.IsNullOrEmpty(assetPath) || !assetPath.EndsWith(".animlib", StringComparison.OrdinalIgnoreCase)) return;
 
             ref AnimFrameBlob fr = ref blob.Frames[track.FrameStart + frameOff];
-            double frameStartSec = Math.Round((fr.EndTimeMs - fr.DurationMs) / 1000d, 4);
-            double totalSec = Math.Round(track.TotalDurationSeconds, 4);
+            ref AnimClipBlob clip = ref blob.Clips[clipIdx];
+            double maxSec = clip.MinTrackDurationSeconds > 0d ? Math.Min(track.TotalDurationSeconds, clip.MinTrackDurationSeconds) : track.TotalDurationSeconds;
+            double frameStartSec = Math.Min(maxSec, Math.Round((fr.EndTimeMs - fr.DurationMs) / 1000d, 4));
+            double totalSec = Math.Round(maxSec, 4);
 
             EditorGUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
@@ -177,6 +179,12 @@ namespace ZeroEngine.Animation.Editor
             if (string.IsNullOrEmpty(full) || !File.Exists(full)) return false;
             if (!AnimLibraryJsonCodec.TryParse(File.ReadAllText(full), out AnimLibraryBlob blob, out _)) return false;
             mutator(blob);
+            AnimValidationResult check = AnimLibraryValidator.Validate(blob);
+            if (!check.IsValid)
+            {
+                Debug.LogError($"[AnimLibInspector] 拒绝写回非法 .animlib（已保护原文件）：{check.Issues[0]}");
+                return false;
+            }
             string updated = AnimLibraryJsonCodec.Serialize(blob);
             File.WriteAllText(full, updated, new UTF8Encoding(false));
             AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport);
