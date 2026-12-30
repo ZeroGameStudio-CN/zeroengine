@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-30T13:31:37Z",
+  "updatedAt": "2026-12-30T13:34:58Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -1590,15 +1590,15 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.authoring": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-950a811b-4ad369eb91c8/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2a7da436-74e38c341a97/",
       "metadataAsset": "com.zerogamestudio.zeroengine.authoring-registry.json",
       "summary": {
-        "description": "Consolidated editor authoring and engineering suite: Dashboard, Favorites, Asset Budget, Data Toolkit, Inspector, Preview, Asset Catalog, Particle Catalog, and Capture.",
         "displayName": "ZeroEngine Authoring",
+        "description": "Consolidated editor authoring and engineering suite: Dashboard, Favorites, Asset Budget, Data Toolkit, Inspector, Preview, Asset Catalog, Particle Catalog, and Capture.",
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "1.2.0"
+        "latest": "1.3.0"
       },
       "versions": {
         "1.0.0": {
@@ -1708,6 +1708,32 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "cb86ea6f4ea7260dd5fcb2c7cf1ba29040fda232",
           "sourceTree": "436906191d450e025376e59a94cfda7f38b30bbd"
+        },
+        "1.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.authoring-1.3.0.tgz",
+          "bytes": 420765,
+          "sha256": "620845a4086d35c19138afd2b9d85ede3dc109f1a3c8b17b7db96d958aac3598",
+          "sha512": "sha512-V+BFcicQeBR+T6s+MkTqG5xfzMxFTBHnkmbKEX1SYjObj1ezslQwVsKp+LoJQwvrqtyS8nNvORw01to0HVAAqA==",
+          "sourceCommit": "2a7da436f8a2ffcfda830e09e861318041c7dc7a",
+          "sourceTree": "e94cc8a1c077e2afddbb497b08c3606af7f85550",
+          "matchedSourceFiles": 487,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.uielements": "1.0.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "d0a04d4f5b35e3c0fa3eaa8c68fcb2211e84723a4d08fcea5d1612cb0d0aeb0f",
+          "excludedFileCount": 114,
+          "excludedFilesSha256": "c8271db8674b7ccc2882371a89caaa56c84ebb345241cef3d8a6da758a5388af"
         }
       }
     },
@@ -13117,11 +13143,11 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.world": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-19850fd3-d889f5a7e2af/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0880836f-9160fb47b5c0/",
       "metadataAsset": "com.zerogamestudio.zeroengine.world-registry.json",
       "summary": {
-        "displayName": "ZeroEngine World",
         "description": "Unified multi-map WorldGraph, streaming, cross-graph fast travel, minimap presentation, environment state, and presentation arbitration for ZeroEngine.",
+        "displayName": "ZeroEngine World",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
@@ -13362,26 +13388,27 @@ export default {
         "3.0.0": {
           "asset": "com.zerogamestudio.zeroengine.world-3.0.0.tgz",
           "bytes": 101966,
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.zerogamestudio.zeroengine.core": "2.23.0",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.5"
+          },
+          "excludedFileCount": 61,
+          "excludedFilesSha256": "005cd8485c3aec03ee7dc99b90bb6925cec3f0f412ff0cced3458587611ef173",
+          "fullSourceSha256": "46d4d49d41e4d6f913c387b16152db6dcec01b634d9e0a7375eb7e130777b2f3",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-19850fd3-d889f5a7e2af/",
+          "matchedSourceFiles": 173,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
           "sha256": "036845f9cc614ebfb1eebfad8121e46ce8007df2152469a0d14a6f0ef1977e99",
           "sha512": "sha512-RdXNsVSEtOso4udJ1wTC4pWEE3AjtooCQ7JAOBbLXXqJrD2Ri8y3KitYY2WGo9WqGIIVS0S8K8HKTHsNnUYqbA==",
-          "sourceCommit": "19850fd3894730fc3638e64cd0a23cb58c6cadef",
-          "sourceTree": "5c62c4442f567c11e26669fec76ff7d6835cb1fc",
-          "matchedSourceFiles": 173,
-          "sourceBytesUnchanged": true,
-          "runtimeBytesUnchanged": true,
-          "packageJsonReformatted": false,
-          "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
-          "dependencies": {
-            "com.zerogamestudio.zeroengine.core": "2.23.0",
-            "com.zerogamestudio.zeroengine.persistence": "2.5.5",
-            "com.unity.modules.audio": "1.0.0"
-          },
-          "deliveryProfile": "consumer-v1",
-          "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "46d4d49d41e4d6f913c387b16152db6dcec01b634d9e0a7375eb7e130777b2f3",
-          "excludedFileCount": 61,
-          "excludedFilesSha256": "005cd8485c3aec03ee7dc99b90bb6925cec3f0f412ff0cced3458587611ef173"
+          "sourceBytesUnchanged": true,
+          "sourceCommit": "19850fd3894730fc3638e64cd0a23cb58c6cadef",
+          "sourceTree": "5c62c4442f567c11e26669fec76ff7d6835cb1fc"
         }
       }
     },
