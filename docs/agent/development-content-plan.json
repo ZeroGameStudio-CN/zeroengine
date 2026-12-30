@@ -939,20 +939,20 @@
       "targetReleaseId": "",
       "responsibleChat": "01a2bbf1-f138-7380-80c1-7ecd8b1c7bec",
       "chatUrl": "",
-      "entrance": "在同一 MinimapSurface 上使用 MinimapNavigation 管理目标与手动显隐。MinimapDial 提供圆形命中和坐标逆投影。",
+      "entrance": "在已有 MinimapNavigation 上选择 DisplayMode。每帧从 MapVisible、WorldCueVisible、DetailsVisible 读取地图、路标和详情状态。",
       "resourcePath": "com.zerogamestudio.zeroengine.world/Runtime/Map/MinimapNavigation.cs",
-      "revision": "提供按会话管理的临时标点、到达清除、可见目标筛选、远近提示切换，以及由调用方计时的平滑缩放。缩放时长默认保持即时。",
-      "nextAction": "消费项目提供地图数据、任务排序、输入和界面资源，并验证交互与切场景时的释放。",
+      "revision": "新增常驻与关闭偏好。常驻时允许就地指引与地图并存，关闭时可临时查看。暂停和切区收起详情并保留显示模式。既有自动模式、圆形命中、临时标点和平滑缩放继续生效。",
+      "nextAction": "由各项目沿现有设置服务保存偏好，按界面与演出状态挂起、恢复，并在实际场景验证。",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapNavigationTests.cs",
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapControllerTests.cs",
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapAdapterTests.cs",
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapPresentationTests.cs"
       ],
-      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-159c42e0-95d816254f91",
-      "verificationScope": "Unity 6000.7.0f1 原生小地图测试 17 项通过。P5 隔离联调通过 32 项 EditMode、9 项 PlayMode 及 1 项录制。签名归档通过 Unity 校验，Registry 与 GitHub 备份摘要一致。",
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-159c42e0-95d816254f91 · World 2.7.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-3a973412-6d9eab0e0edc",
+      "verificationScope": "Unity 6000.7.0f1。ZE 受管宿主 22 项小地图测试通过。P5 隔离联调 90 项 EditMode、15 项 PlayMode 通过。Unity 组织签名有效，Registry 下载包与 GitHub 摘要一致。",
       "packageVersions": {
-        "world": "2.5.0"
+        "world": "2.7.0"
       }
     },
     {
