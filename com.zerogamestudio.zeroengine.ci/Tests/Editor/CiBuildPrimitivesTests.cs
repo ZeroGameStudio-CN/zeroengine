@@ -155,5 +155,88 @@ namespace ZeroEngine.CI.Tests
                     Directory.Delete(tempRoot, recursive: true);
             }
         }
+
+        [Test]
+        public void CiBuildInfoAssetScope_SerializesAndValidatesEditionMetadata()
+        {
+            string json = CiBuildInfoAssetScope.SerializeEditionMetadataJson(new CiBuildEditionOptions
+            {
+                DistributionChannel = "Steam",
+                Flags = new[] { "demo_cta", "DEMO_CTA" },
+                EditionId = "PublicDemo",
+                BuildSurface = "public_demo",
+                ProfileId = "experience.steam_demo",
+                ExperienceProfileAddress = "Config/GameExperienceProfile",
+                StorageNamespace = "steam-demo-v1",
+                AllowedContentPacks = new[] { "chapter.01", "base.game", "BASE.GAME" },
+                StorefrontTarget = "steam.wishlist",
+                ExtraFields = new Dictionary<string, object>
+                {
+                    ["editionId"] = "ignored_override",
+                    ["buildTag"] = "rc1"
+                }
+            });
+
+            JObject parsed = JObject.Parse(json);
+            Assert.That(parsed.Value<string>("distributionChannel"), Is.EqualTo("steam"));
+            Assert.That(parsed.Value<string>("editionId"), Is.EqualTo("public_demo"));
+            Assert.That(parsed.Value<string>("buildSurface"), Is.EqualTo("PublicDemo"));
+            Assert.That(parsed.Value<string>("profileId"), Is.EqualTo("experience.steam_demo"));
+            Assert.That(parsed.Value<string>("experienceProfileAddress"), Is.EqualTo("Config/GameExperienceProfile"));
+            Assert.That(parsed.Value<string>("storageNamespace"), Is.EqualTo("steam-demo-v1"));
+            Assert.That(parsed.Value<bool>("restrictContentPacks"), Is.True);
+            CollectionAssert.AreEqual(new[] { "base.game", "chapter.01" }, parsed["allowedContentPacks"].ToObject<string[]>());
+            Assert.That(parsed.Value<string>("storefrontTarget"), Is.EqualTo("steam.wishlist"));
+            Assert.That(parsed.Value<string>("buildTag"), Is.EqualTo("rc1"));
+
+            Assert.Throws<ArgumentException>(() => CiBuildInfoAssetScope.SerializeEditionMetadataJson(new CiBuildEditionOptions
+            {
+                StorageNamespace = "../escape"
+            }));
+            Assert.Throws<ArgumentException>(() => CiBuildInfoAssetScope.SerializeEditionMetadataJson(new CiBuildEditionOptions
+            {
+                ExperienceProfileAddress = "Config/../Secret"
+            }));
+            Assert.Throws<ArgumentException>(() => CiBuildInfoAssetScope.SerializeEditionMetadataJson(new CiBuildEditionOptions
+            {
+                BuildSurface = "NotASurface"
+            }));
+        }
+
+        [Test]
+        public void CiEditionContentGuard_EnforcesTierAndPackAllowlistFailClosed()
+        {
+            var entries = new[]
+            {
+                new CiEditionContentEntry("world.bianjing", "Production", "base.game"),
+                new CiEditionContentEntry("world.chapter2", "Production", "chapter.02"),
+                new CiEditionContentEntry("lab.prototype", "Prototype", "base.game"),
+                new CiEditionContentEntry("test.fixture", "Test", "base.game"),
+            };
+
+            CiEditionContentAuditReport demoReport = CiEditionContentGuard.Evaluate(
+                "PublicDemo",
+                entries,
+                allowedContentPacks: new[] { "base.game" });
+
+            Assert.That(demoReport.Passed, Is.False);
+            Assert.That(demoReport.Violations.Count, Is.EqualTo(3));
+
+            CiEditionContentAuditReport devReport = CiEditionContentGuard.Evaluate(
+                "Development",
+                new[]
+                {
+                    new CiEditionContentEntry("world.bianjing", "Production", "base.game"),
+                    new CiEditionContentEntry("lab.prototype", "Prototype", "base.game"),
+                });
+            Assert.That(devReport.Passed, Is.True);
+
+            CiEditionContentAuditReport emptyRestrictReport = CiEditionContentGuard.Evaluate(
+                "Release",
+                new[] { new CiEditionContentEntry("world.bianjing", "Production", "base.game") },
+                allowedContentPacks: Array.Empty<string>(),
+                restrictContentPacks: true);
+            Assert.That(emptyRestrictReport.Passed, Is.False);
+        }
     }
 }

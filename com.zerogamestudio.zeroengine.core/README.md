@@ -3,7 +3,7 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **当前版本**: 2.22.1
+- **当前版本**: 2.23.0
 - **最小 Unity**: 6000.6+
 - **基础依赖**: `com.unity.modules.jsonserialize`、uGUI 和 UI 引擎模块；`BuildDistribution` 使用 `JsonUtility`，`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用 uGUI／UI 类型。Core 单独安装同样声明它们。
 
@@ -199,3 +199,9 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 - Added `ZeroEngine.Build.BuildDistribution`, `BuildDistributionSnapshot`, and `BuildDistributionChannels` (`Runtime/Build/BuildDistribution.cs`) — zero-dependency, thread-safe runtime reader for build-time distribution channel and feature flags baked into `Resources/<resourcePath>.json` (default `Resources/ZeroEngineBuildInfo.json`, configurable via `BuildDistribution.ConfigureResourcePath`).
 - Replaces global `-extraScriptingDefines` channel macros so Local Release and Store/Steam Release builds share identical C# and IL2CPP compilation caches while failing closed to `local` with no enabled flags when the resource is absent or malformed.
 - Includes `BuildDistribution.BeginTestOverride(...)` and `[RuntimeInitializeOnLoadMethod(SubsystemRegistration)]` `ResetCache()` for deterministic EditMode/PlayMode testing.
+
+## v2.23.0 — Unified Build Edition Slicing & Storage Isolation (`ZeroEngine.Build`)
+
+- Extended `ZeroEngine.Build` with `BuildEditionIds`, `BuildEditionProfile`, and `BuildStorageIsolation` (`Runtime/Build/BuildEdition.cs`, `Runtime/Build/BuildStorageIsolation.cs`), carried directly on `BuildDistributionSnapshot.Edition` via backward-compatible fields in `Resources/ZeroEngineBuildInfo.json`.
+- Unifies build surface (`ContentBuildSurface`), edition ID (`full` / `public_demo` / `offline_demo` / `internal_preview`), optional experience profile address override, content-pack allowlist (`RestrictContentPacks` + `AllowedContentPacks`), storefront CTA target, and single-segment isolated save/preference storage (`BuildStorageIsolation`) without global scripting defines.
+- Fails closed when `storageNamespace` or `experienceProfileAddress` is malformed or when target storage directories use symlink/junction reparse points, preventing demo/preview builds from falling back to production user data.

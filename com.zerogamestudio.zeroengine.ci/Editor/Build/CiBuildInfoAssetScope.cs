@@ -3,12 +3,31 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 
 namespace ZeroEngine.CI
 {
+    /// <summary>
+    /// Strongly-typed options for baking edition slicing metadata into <c>ZeroEngineBuildInfo.json</c>
+    /// consumed by <c>ZeroEngine.Build.BuildDistribution</c> / <c>BuildEditionProfile</c> without global macros.
+    /// </summary>
+    public sealed class CiBuildEditionOptions
+    {
+        public string DistributionChannel { get; set; } = "local";
+        public IEnumerable<string> Flags { get; set; }
+        public string EditionId { get; set; } = "full";
+        public string BuildSurface { get; set; } = "Release";
+        public string ProfileId { get; set; }
+        public string ExperienceProfileAddress { get; set; }
+        public string StorageNamespace { get; set; }
+        public IEnumerable<string> AllowedContentPacks { get; set; }
+        public bool RestrictContentPacks { get; set; }
+        public string StorefrontTarget { get; set; }
+        public IReadOnlyDictionary<string, object> ExtraFields { get; set; }
+    }
     /// <summary>
     /// Deterministic, disposable Editor scope that writes canonical build-time distribution metadata
     /// JSON into <c>Assets/Resources/&lt;resourceName&gt;.json</c> (or an explicit file path) before
@@ -20,6 +39,21 @@ namespace ZeroEngine.CI
         public const string DefaultAssetPath = "Assets/Resources/ZeroEngineBuildInfo.json";
 
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        private static readonly Regex SafeSegmentPattern =
+            new Regex("^[a-z0-9]+(?:[-_][a-z0-9]+)*$", RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> ReservedEditionKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "distributionChannel",
+            "flags",
+            "editionId",
+            "buildSurface",
+            "profileId",
+            "experienceProfileAddress",
+            "storageNamespace",
+            "allowedContentPacks",
+            "restrictContentPacks",
+            "storefrontTarget",
+        };
 
         private readonly string filePath;
         private readonly string unityAssetPath;
@@ -92,6 +126,173 @@ namespace ZeroEngine.CI
             }
 
             return root.ToString(Formatting.Indented) + "\n";
+        }
+
+        /// <summary>
+        /// Serializes canonical edition slicing metadata matching <c>ZeroEngine.Build.BuildDistribution</c>
+        /// and <c>BuildEditionProfile</c>. Fails fast at build time on invalid surface, storage namespace,
+        /// or unsafe profile address.
+        /// </summary>
+        public static string SerializeEditionMetadataJson(CiBuildEditionOptions options)
+        {
+            if (options == null)
+                throw new ArgumentNullException(nameof(options));
+
+            string channel = string.IsNullOrWhiteSpace(options.DistributionChannel)
+                ? "local"
+                : options.DistributionChannel.Trim().ToLowerInvariant();
+            if (channel == "offlinedemo")
+                channel = "offline_demo";
+
+            string editionId = string.IsNullOrWhiteSpace(options.EditionId)
+                ? (channel == "offline_demo" ? "offline_demo" : "full")
+                : options.EditionId.Trim().ToLowerInvariant();
+            if (editionId == "publicdemo") editionId = "public_demo";
+            else if (editionId == "offlinedemo") editionId = "offline_demo";
+            else if (editionId == "internalpreview") editionId = "internal_preview";
+
+            if (editionId.Length > 64 || !SafeSegmentPattern.IsMatch(editionId))
+            {
+                throw new ArgumentException(
+                    $"EditionId must be a safe lowercase segment (1-64 chars): '{options.EditionId}'.",
+                    nameof(options));
+            }
+
+            string normalizedSurface = NormalizeAndValidateBuildSurface(options.BuildSurface, editionId);
+
+            string storageNamespace = string.IsNullOrWhiteSpace(options.StorageNamespace)
+                ? string.Empty
+                : options.StorageNamespace.Trim();
+            if (!string.IsNullOrEmpty(storageNamespace)
+                && (storageNamespace.Length > 64 || !SafeSegmentPattern.IsMatch(storageNamespace)))
+            {
+                throw new ArgumentException(
+                    $"StorageNamespace must be one safe lowercase segment (1-64 chars): '{options.StorageNamespace}'.",
+                    nameof(options));
+            }
+
+            string experienceAddress = string.IsNullOrWhiteSpace(options.ExperienceProfileAddress)
+                ? string.Empty
+                : options.ExperienceProfileAddress.Trim();
+            if (!string.IsNullOrEmpty(experienceAddress) && !IsSafeProfileAddress(experienceAddress))
+            {
+                throw new ArgumentException(
+                    $"ExperienceProfileAddress is invalid or unsafe: '{options.ExperienceProfileAddress}'.",
+                    nameof(options));
+            }
+
+            string[] normalizedFlags = options.Flags == null
+                ? Array.Empty<string>()
+                : options.Flags
+                    .Where(f => !string.IsNullOrWhiteSpace(f))
+                    .Select(f => f.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+            string[] normalizedPacks = options.AllowedContentPacks == null
+                ? Array.Empty<string>()
+                : options.AllowedContentPacks
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(p => p.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+            bool restrictPacks = options.RestrictContentPacks || normalizedPacks.Length > 0;
+
+            var root = new JObject
+            {
+                ["distributionChannel"] = channel,
+                ["flags"] = new JArray(normalizedFlags),
+                ["editionId"] = editionId,
+                ["buildSurface"] = normalizedSurface,
+            };
+
+            if (!string.IsNullOrWhiteSpace(options.ProfileId))
+                root["profileId"] = options.ProfileId.Trim();
+            if (!string.IsNullOrEmpty(experienceAddress))
+                root["experienceProfileAddress"] = experienceAddress;
+            if (!string.IsNullOrEmpty(storageNamespace))
+                root["storageNamespace"] = storageNamespace;
+            if (normalizedPacks.Length > 0)
+                root["allowedContentPacks"] = new JArray(normalizedPacks);
+            if (restrictPacks)
+                root["restrictContentPacks"] = true;
+            if (!string.IsNullOrWhiteSpace(options.StorefrontTarget))
+                root["storefrontTarget"] = options.StorefrontTarget.Trim();
+
+            if (options.ExtraFields != null)
+            {
+                foreach (KeyValuePair<string, object> kv in options.ExtraFields.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || ReservedEditionKeys.Contains(kv.Key))
+                        continue;
+
+                    root[kv.Key] = kv.Value == null ? JValue.CreateNull() : JToken.FromObject(kv.Value);
+                }
+            }
+
+            return root.ToString(Formatting.Indented) + "\n";
+        }
+
+        public static CiBuildInfoAssetScope CreateEditionProjectResource(
+            CiBuildEditionOptions options,
+            string assetPath = DefaultAssetPath)
+        {
+            string normalizedAssetPath = string.IsNullOrWhiteSpace(assetPath)
+                ? DefaultAssetPath
+                : assetPath.Replace('\\', '/').Trim();
+            if (!normalizedAssetPath.StartsWith("Assets/", StringComparison.Ordinal)
+                || !normalizedAssetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"Build info asset path must be under 'Assets/' and end with '.json': '{normalizedAssetPath}'.",
+                    nameof(assetPath));
+            }
+
+            string json = SerializeEditionMetadataJson(options);
+            return CreateAtFilePath(
+                Path.GetFullPath(normalizedAssetPath),
+                json,
+                unityAssetPath: normalizedAssetPath,
+                importViaAssetDatabase: true);
+        }
+
+        internal static string NormalizeAndValidateBuildSurface(string rawSurface, string normalizedEditionId)
+        {
+            if (string.IsNullOrWhiteSpace(rawSurface))
+            {
+                return normalizedEditionId == "public_demo" || normalizedEditionId == "offline_demo"
+                    ? "PublicDemo"
+                    : "Release";
+            }
+
+            switch (rawSurface.Trim().ToLowerInvariant())
+            {
+                case "release":
+                    return "Release";
+                case "publicdemo":
+                case "public_demo":
+                    return "PublicDemo";
+                case "development":
+                    return "Development";
+                case "automation":
+                    return "Automation";
+                default:
+                    throw new ArgumentException(
+                        $"BuildSurface must be Release, PublicDemo, Development, or Automation: '{rawSurface}'.",
+                        nameof(rawSurface));
+            }
+        }
+
+        private static bool IsSafeProfileAddress(string address)
+        {
+            return address.Length <= 256
+                && !address.Contains("..")
+                && address.IndexOfAny(new[] { '\\', ':', '\r', '\n' }) < 0
+                && !address.StartsWith("/", StringComparison.Ordinal)
+                && !address.EndsWith("/", StringComparison.Ordinal);
         }
 
         /// <summary>

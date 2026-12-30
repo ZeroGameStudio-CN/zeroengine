@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.ci",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "displayName": "ZeroEngine CI",
-  "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, streaming test progress recorder, and zero-macro build governance primitives (CiBuildInfoAssetScope, CiFilteredAssemblyBuildRegistry, CiChannelDefineRatchet).",
+  "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, streaming test progress recorder, and zero-macro build & edition governance primitives (CiBuildInfoAssetScope, CiEditionContentGuard, CiFilteredAssemblyBuildRegistry, CiChannelDefineRatchet).",
   "unity": "6000.6",
   "dependencies": {
     "com.unity.modules.jsonserialize": "1.0.0",
