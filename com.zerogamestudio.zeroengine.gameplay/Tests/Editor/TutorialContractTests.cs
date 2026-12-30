@@ -48,6 +48,43 @@ namespace ZeroEngine.Tutorial.Tests
             sequence.Steps = steps.ToList(); manager.RegisterSequence(sequence); return sequence;
         }
 
+        [Test] public void ActionResultsAreLocal_RewindWithoutCompletion_ThenFilterValueAndRelease()
+        {
+            var select = Own(ScriptableObject.CreateInstance<TutorialActionSO>());
+            select.EventKey = "open";
+            select.Hints.Add(new TutorialActionSO.Hint { TargetId = "unavailable", Prompt = "Open" });
+            var cast = Own(UnityEngine.Object.Instantiate(select));
+            cast.EventKey = "cast";
+            cast.RetryEvent = "return";
+            var first = new GuidedActionStep { StepId = "first", Action = select };
+            var last = new GuidedActionStep { StepId = "last", Action = cast, ExpectedValue = "right" };
+            var sequence = Sequence(first, last);
+            var completed = new List<int>();
+            manager.OnStepCompleted += (_, i) => completed.Add(i);
+            manager.StartSequence(sequence);
+            var context = manager.Context;
+            context.Signal("open");
+            manager.Tick();
+            Assert.AreSame(last, manager.CurrentStep);
+            context.Signal("return");
+            manager.Tick();
+            Assert.AreSame(first, manager.CurrentStep);
+            CollectionAssert.AreEqual(new[] { 0 }, completed);
+            context.Signal("open");
+            manager.Tick();
+            new TutorialContext().Signal("cast", "right");
+            context.Signal("cast", "other");
+            manager.Tick();
+            Assert.AreSame(last, manager.CurrentStep);
+            context.Signal("cast", "right");
+            manager.Tick();
+            Assert.IsTrue(manager.IsSequenceCompleted(sequence.SequenceId));
+            CollectionAssert.AreEqual(new[] { 0, 0, 1 }, completed);
+            Assert.IsNull(context.Actions.VisibleTargetId);
+            context.Signal("return");
+            Assert.IsFalse(manager.IsRunning);
+        }
+
         [Test] public void ScopedTargets_RejectDuplicateWritersAndPreserveReplacement()
         {
             var registry = new TutorialTargetRegistry(); var first = Own(new GameObject("First")); var second = Own(new GameObject("Second"));

@@ -81,6 +81,7 @@ namespace ZeroEngine.Tutorial
             else for (int i = 0; i < SubSteps.Count; i++)
             {
                 if (SubSteps[i] == null) { error = "A sub-step is null."; break; }
+                if (SubSteps[i] is GuidedActionStep) { error = "Guided actions must be top-level sequence steps."; break; }
                 if (!SubSteps[i].Validate(out var problem)) { error = "Sub-step " + i + ": " + problem; break; }
             }
             return error == null;

@@ -1008,6 +1008,32 @@
       "releaseEvidence": "ZE Registry ze-upm-c45a4488-c3ef77f7cd1e，源提交 c45a44887326dcb0707a59c0dba2292ac7ef01ca。world 2.6.0 经 Unity 6000.7.0f1 冷安装签名核验 Valid。归档 SHA-256 d03d04a5f60d5540da227743156ca05fac46b15adf5f0e6cecfaeca56e30bbad。",
       "responsibleChat": "01a2bb85-eb4c-7560-ad19-2653edbb6826",
       "chatUrl": ""
+    },
+    {
+      "id": "ze.gameplay.guided-actions",
+      "title": "可配置教学操作与节点编辑器",
+      "stage": "Playable",
+      "availability": "TestOnly",
+      "targetReleaseId": "",
+      "responsibleChat": "01a2c123-469a-7503-b4ef-85b8f934daca",
+      "chatUrl": "thread://01a2c123-469a-7503-b4ef-85b8f934daca?hostId=local",
+      "releaseEvidence": "",
+      "entrance": "双击 Tutorial Sequence，在节点编辑器中选择「添加步骤 → 引导操作」。",
+      "resourcePath": "com.zerogamestudio.zeroengine.gameplay/Runtime/Tutorial/README.md",
+      "revision": "Gameplay 独立提供原教程序列节点图、共享操作资产、按可用目标提示、回退和真实结果信号。提供不参与存档的临时教学入口。",
+      "nextAction": "通过包验证与 P5 隔离联调后签名发布。",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.gameplay/Tests/Editor/TutorialActionAuthoringTests.cs",
+        "com.zerogamestudio.zeroengine.gameplay/Tests/Editor/TutorialContractTests.cs",
+        "com.zerogamestudio.zeroengine.gameplay/Tests/Runtime/TutorialRuntimeScenarios.cs"
+      ],
+      "candidatePackageVersion": "2.9.0",
+      "relatedContent": [
+        {
+          "projectId": "p5",
+          "contentId": "p5.tutorial.first-strike"
+        }
+      ]
     }
   ]
 }

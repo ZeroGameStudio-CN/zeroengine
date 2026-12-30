@@ -222,6 +222,65 @@ namespace ZeroEngine.Tutorial.Tests.Runtime
         }
 
         [UnityTest]
+        public IEnumerator GuidedActionFollowsLiveControlsAndAwaitsTheGameResult()
+        {
+            SetUp();
+            yield return Frames(2);
+            var manager = TutorialManager.CreateTransient(canvas, font);
+            Assert.IsTrue(manager.IsTransient);
+            Assert.Throws<InvalidOperationException>(() => TutorialManager.CreateTransient(canvas, font));
+            var tutorial = manager.Context;
+            view = tutorial.FocusView;
+            context = tutorial.Focus;
+            var action = ScriptableObject.CreateInstance<TutorialActionSO>();
+            var sequence = ScriptableObject.CreateInstance<TutorialSequenceSO>();
+            mediaAssets.Add(action);
+            mediaAssets.Add(sequence);
+            sequence.SequenceId = "lesson";
+            sequence.Replayable = true;
+            sequence.Steps.Add(new GuidedActionStep { StepId = "use", Action = action, ExpectedValue = "one" });
+            action.EventKey = "committed";
+            action.Hints.Add(new TutorialActionSO.Hint { TargetId = "choice", Prompt = "Choose" });
+            action.Hints.Add(new TutorialActionSO.Hint { TargetId = "menu", Prompt = "Open" });
+            int clicks = 0;
+            var menu = Button("menu", Vector2.zero, () => clicks++);
+            var choice = Button("choice", new Vector2(45, -90), null);
+            choice.gameObject.SetActive(false);
+            manager.StartSequence(sequence);
+            yield return Frames(2);
+            Assert.AreEqual("menu", tutorial.Actions.VisibleTargetId);
+            Assert.IsFalse(view.IsBlocking);
+            yield return Click(Position(menu));
+            Assert.AreEqual(1, clicks);
+            Assert.IsTrue(manager.IsRunning);
+            choice.gameObject.SetActive(true);
+            yield return Frames(2);
+            Assert.AreEqual("choice", tutorial.Actions.VisibleTargetId);
+            Assert.That(view.VisibleUiTargets, Does.Contain(choice));
+            menu.gameObject.SetActive(false);
+            choice.gameObject.SetActive(false);
+            yield return Frames(2);
+            Assert.IsFalse(view.IsActive);
+            Assert.IsNull(context.VisibleExclusions);
+            tutorial.Signal("committed", "other");
+            yield return Frames(2);
+            Assert.IsTrue(manager.IsRunning);
+            tutorial.Signal("committed", "one");
+            yield return Frames(2);
+            Assert.IsTrue(manager.IsSequenceCompleted("lesson"));
+            menu.gameObject.SetActive(true);
+            manager.StartSequence(sequence);
+            yield return Frames(2);
+            Assert.IsTrue(view.TrySkip());
+            Assert.IsTrue(manager.IsSequenceSkipped("lesson"));
+            Assert.IsFalse(manager.IsRunning);
+            Assert.IsNull(tutorial.Actions.VisibleTargetId);
+            manager.CloseTransient();
+            yield return Frames(2);
+            Assert.IsFalse(manager);
+        }
+
+        [UnityTest]
         public IEnumerator CornerCoachingFollowsTheDesignatedButtonAndReleasesItsPlacement()
         {
             SetUp();

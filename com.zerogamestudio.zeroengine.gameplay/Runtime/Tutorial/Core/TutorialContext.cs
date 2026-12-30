@@ -45,6 +45,7 @@ namespace ZeroEngine.Tutorial
         public GameObject Player { get; set; }
 
         public TutorialFocusContext Focus { get; } = new TutorialFocusContext();
+        public TutorialActionBindings Actions { get; } = new TutorialActionBindings();
         public TutorialFocusView FocusView { get; set; }
         public TutorialPresentationRegistry Presentations { get; } = new TutorialPresentationRegistry();
         public ITutorialRewardService Rewards { get; set; }

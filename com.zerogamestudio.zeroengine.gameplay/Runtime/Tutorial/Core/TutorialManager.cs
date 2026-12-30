@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using UnityEngine;
 using ZeroEngine.Core;
 using ZeroEngine.Save;
+using ZeroEngine.Tutorial.Guidance;
+using ZeroEngine.Tutorial.Presentation;
 
 namespace ZeroEngine.Tutorial
 {
@@ -101,6 +103,53 @@ namespace ZeroEngine.Tutorial
 
         /// <summary>是否正在运行教程</summary>
         public bool IsRunning => _isRunning;
+
+        /// <summary>One caller-owned rehearsal. It never registers with the save service or adopts a scene manager.</summary>
+        public bool IsTransient { get; private set; }
+
+        public static TutorialManager CreateTransient(Canvas canvas, TMPro.TMP_FontAsset font)
+        {
+            if (!canvas || !canvas.isActiveAndEnabled) throw new ArgumentException("An active tutorial canvas is required.");
+            if (!font) throw new ArgumentNullException(nameof(font));
+            if (UnityEngine.Object.FindFirstObjectByType<TutorialManager>(FindObjectsInactive.Include))
+                throw new InvalidOperationException("A tutorial manager already owns this session.");
+
+            var host = new GameObject("Tutorial rehearsal", typeof(RectTransform));
+            try
+            {
+                var rect = (RectTransform)host.transform;
+                rect.SetParent(canvas.transform, false);
+                rect.anchorMin = Vector2.zero;
+                rect.anchorMax = Vector2.one;
+                rect.offsetMin = rect.offsetMax = Vector2.zero;
+                var manager = host.AddComponent<TutorialManager>();
+                manager.IsTransient = true;
+                var ctx = manager.Context;
+                ctx.Focus.ScopeRoot = rect;
+                ctx.FocusView = host.AddComponent<TutorialFocusView>();
+                ctx.FocusView.Initialize(rect, font);
+                ctx.Actions.Style.SortingOrder = canvas.sortingOrder + 1;
+                var player = host.AddComponent<TutorialPresentationView>();
+                player.Container = rect;
+                player.Font = font;
+                player.SortingOrder = canvas.sortingOrder + 2;
+                ctx.Presentations.DefaultPlayer = player;
+                return manager;
+            }
+            catch
+            {
+                TutorialObjectLifetime.Destroy(host);
+                throw;
+            }
+        }
+
+        public void CloseTransient()
+        {
+            if (!IsTransient) throw new InvalidOperationException("Only a transient tutorial can unload its owner.");
+            IsTransient = false;
+            gameObject.SetActive(false);
+            TutorialObjectLifetime.Destroy(gameObject);
+        }
 
         /// <summary>当前教程序列</summary>
         public TutorialSequenceSO CurrentSequence => _currentSequence;
@@ -274,6 +323,7 @@ namespace ZeroEngine.Tutorial
         {
             // 注册到存档系统
 #if ZEROENGINE_SAVE
+            if (IsTransient) return;
             _saveOwner = UnityEngine.Object.FindObjectOfType<SaveSlotManager>();
             _saveOwner?.RegisterSaveable(this);
 #endif
@@ -393,7 +443,7 @@ namespace ZeroEngine.Tutorial
             _context.UseUnscaledTime = !_config || _config.UseUnscaledTime;
 
             // 初始化上下文
-            _context.Initialize(sequence, FindPlayer());
+            _context.Initialize(sequence, IsTransient ? null : FindPlayer());
 
             // 触发事件
             OnSequenceStarted?.Invoke(sequence);
@@ -493,8 +543,13 @@ namespace ZeroEngine.Tutorial
                 OnSequenceInterrupted?.Invoke(interrupted, LastError);
                 return;
             }
-            if (_context.StepSkipRequested) { SkipCurrentStep(); return; }
             if (!_isRunning || CurrentStep != currentStep) return;
+            if (_context.StepSkipRequested) { SkipCurrentStep(); return; }
+            if (currentStep is GuidedActionStep action && action.RetryRequested)
+            {
+                AdvanceStep(retry: true);
+                return;
+            }
 
             // 检查自动完成
             if (currentStep.SupportsAutomaticCompletion && currentStep.AutoCompleteDelay > 0 &&
@@ -511,7 +566,7 @@ namespace ZeroEngine.Tutorial
             }
         }
 
-        private void AdvanceStep()
+        private void AdvanceStep(bool retry = false)
         {
             uint version = _runVersion;
             int previousIndex = _currentStepIndex;
@@ -529,13 +584,13 @@ namespace ZeroEngine.Tutorial
                     OnSequenceInterrupted?.Invoke(interrupted, LastError);
                     return;
                 }
-                if (!_skippingStep) OnStepCompleted?.Invoke(previousStep, _currentStepIndex);
+                if (!_skippingStep && !retry) OnStepCompleted?.Invoke(previousStep, _currentStepIndex);
             }
             _skippingStep = false;
             if (!_isRunning || _runVersion != version || _currentStepIndex != previousIndex) return;
 
             // 推进索引
-            _currentStepIndex++;
+            _currentStepIndex = retry ? Math.Max(0, previousIndex - 1) : previousIndex + 1;
 
             // 检查是否完成
             if (_currentStepIndex >= _currentSequence.StepCount)

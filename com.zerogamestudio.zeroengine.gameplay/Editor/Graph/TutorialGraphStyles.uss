@@ -1,0 +1,77 @@
+/* Shared tutorial graph appearance. */
+/* Visual styles for Tutorial Graph Editor */
+
+/* Grid Background */
+GridBackground {
+    --grid-background-color: #1a1a1a;
+    --line-color: rgba(100, 100, 100, 0.1);
+    --thick-line-color: rgba(100, 100, 100, 0.3);
+    --spacing: 15;
+}
+
+/* Node Base Styles */
+.node {
+    min-width: 180px;
+    margin: 0;
+    background-color: #2d2d2d;
+    border-radius: 6px;
+}
+
+.node #title {
+    background-color: #3a3a3a;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    -unity-font-style: bold;
+}
+
+.node #title-label {
+    color: #ffffff;
+}
+
+.node #contents {
+    background-color: #2d2d2d;
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+
+.node #extension {
+    background-color: #252525;
+    padding: 4px 0;
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+
+.tutorial-field {
+    flex-direction: row;
+    padding: 0 8px;
+    margin-top: 4px;
+}
+
+.tutorial-field > #key {
+    width: 60px;
+    -unity-font-style: bold;
+}
+
+.tutorial-field > #value {
+    white-space: normal;
+    max-width: 150px;
+    flex-grow: 1;
+}
+
+.tutorial-block {
+    flex-direction: column;
+}
+
+.tutorial-block > #key {
+    width: auto;
+    margin-bottom: 2px;
+}
+
+.tutorial-block > #value {
+    max-width: 180px;
+    padding: 2px 4px;
+    background-color: rgba(0, 0, 0, 0.2);
+    border-radius: 3px;
+}

@@ -14,6 +14,16 @@ Gameplay depends on ZE Core/Persistence, uGUI, Input System, TextMeshPro and the
 
 The package contains no POB, Pixel Crushers or Odin dependency. Quests, inventories, feature access, save-slot selection and authored level generation stay with the consuming game. Tutorial completion is not proof of a business objective: use native operation callbacks and project result events for that objective.
 
+## Authoring a guided action (2.9.0)
+
+1. Create a **Tutorial Action** under **Create → ZeroEngine → Narrative → Tutorials**. Give it a display name, an `EventKey` for the committed result and ordered hints. Each hint has a target ID and a prompt. Put the most specific target first. A retry event can return the sequence to its preceding step without marking the current one complete.
+2. Create a **Tutorial Sequence** in the same menu. Double-click it or use **打开节点编辑器**. **添加步骤 → 引导操作** lists actions in the project's Assets. This GraphView and the Inspector edit the same serialized steps. Arrows show order. Drag to arrange, use **前移** / **后移** for execution order. **复制** assigns a fresh step ID while sharing the action asset. **校验** checks the data. **保存序列** saves the sequence and its referenced actions.
+3. Select an action node. `ExpectedValue` restricts the result to an exact ID (empty accepts any). `PromptOverride` and `Timeout` affect this step only. Editing the shared action changes every referencing sequence. The action step is top-level only. An optional timeout fails the step, never credits it. The close control skips the entire skippable sequence.
+   To offer a dropdown, add labeled values under the action's **Options**. Select the node again after editing the options. **限定结果** stores the stable value, not the label. **任意（不限定）** accepts any value for that event. Validation rejects removed or duplicate IDs. With no options, type a value directly.
+4. For a non-saving rehearsal with no other tutorial manager, call `TutorialManager.CreateTransient(canvas, font)`, configure its context, call `StartSequence(sequence)`, then call `CloseTransient()` when the owner exits. Subscribe to the manager's completed, interrupted and skipped events to distinguish the results. Existing managers can instead use their own configured views.
+5. Use scoped target registrations, or set `Context.Actions.ResolveTarget` to a function taking the hint ID and expected value. Return a live GameObject when available and null while the player cannot act. The first active candidate wins. Set `Context.Focus.WorldCamera` for world targets. `ResolveText` and `ControlHint` are optional, and `Actions.Refresh()` redraws after a language or device change.
+6. Send `manager.Context.Signal("ability.used", abilityId)` from the authoritative result callback. A prompt, a click and an unavailable control never satisfy the operation. The listener stays scoped to this step when a menu closes, so an asynchronous result can still arrive. Filter out automatic play, other actors and stale operations in the game.
+
 ## Authoring
 
 1. Create `TutorialConfigSO` for shared appearance, font, timing and media. Each media item has a stable ID; placeholders include a replacement note.

@@ -31,6 +31,15 @@ query adapter and localization for failure presentation.
 
 `RewardRequest` carries optional stable `RecipientId` independently of `SourceId` and `PayloadId`. The original five-argument constructor remains available to compiled consumers and delegates to a separate six-argument recipient overload. Existing calls retain an empty recipient; shared inventory or party-wide rewards can keep that meaning. An actor-specific consumer validates the explicit recipient against its current roster and request context, refusing missing, ambiguous or obsolete targets. Recipient selection, project definitions and persistent one-shot ledgers stay with consumers.
 
+## Tutorial graph and guided actions (2.9.0)
+
+Double-click a Tutorial Sequence, or use **打开节点编辑器** in its Inspector.
+The Gameplay package includes the GraphView editor and needs no umbrella package.
+Create a Tutorial Action once, then add it from **添加步骤 → 引导操作** in any
+sequence. Ordered hints follow the available controls while only an explicit
+context signal advances the step. The [authoring guide](Runtime/Tutorial/README.md)
+covers bindings, retry, per-step values and the non-saving rehearsal option.
+
 ## Tutorial guidance (2.1.0)
 
 In 2.3.0, corner coaching automatically avoids a focus step's designated UI controls. `WaitQuestStep` can wait on counted objectives using the game's existing quest state provider. See the [tutorial authoring guide](Runtime/Tutorial/README.md).

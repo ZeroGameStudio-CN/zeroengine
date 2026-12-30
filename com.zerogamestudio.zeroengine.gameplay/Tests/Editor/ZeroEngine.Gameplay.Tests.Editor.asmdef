@@ -3,6 +3,7 @@
   "rootNamespace": "ZeroEngine.Gameplay.Tests",
   "references": [
     "ZeroEngine.Gameplay",
+    "ZeroEngine.Gameplay.Editor",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner",
     "ZeroEngine.Core"
