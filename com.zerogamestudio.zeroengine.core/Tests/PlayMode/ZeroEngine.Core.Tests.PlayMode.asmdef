@@ -3,6 +3,8 @@
   "rootNamespace": "ZeroEngine.Pool.Tests",
   "references": [
     "ZeroEngine.Core",
+    "ZeroEngine.Pool.Core",
+    "ZeroEngine.Testing.Allocations",
     "UnityEngine.TestRunner"
   ],
   "includePlatforms": [],

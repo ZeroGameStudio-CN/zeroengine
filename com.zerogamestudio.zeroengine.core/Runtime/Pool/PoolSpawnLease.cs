@@ -7,11 +7,11 @@ namespace ZeroEngine.Pool
     /// <summary>Owns one exact pool spawn, including a setup phase while inactive.</summary>
     public readonly struct PoolSpawnLease : IDisposable, IEquatable<PoolSpawnLease>
     {
-        private readonly PoolManager _owner;
+        private readonly IPoolLeaseOwner _owner;
         private readonly GameObject _instance;
         private readonly ulong _version;
 
-        internal PoolSpawnLease(PoolManager owner, GameObject instance, ulong version)
+        internal PoolSpawnLease(IPoolLeaseOwner owner, GameObject instance, ulong version)
         {
             _owner = owner;
             _instance = instance;
@@ -20,6 +20,8 @@ namespace ZeroEngine.Pool
 
         public bool IsCurrent => _owner != null && _owner.IsSpawnCurrent(_instance, _version);
         public GameObject Instance => IsCurrent ? _instance : null;
+        internal GameObject RawInstance => _instance;
+        internal ulong Version => _version;
 
         /// <summary>Returns this spawn once. Stale/default/copied leases never return a later spawn.</summary>
         public bool TryDespawn() => _owner != null && _owner.TryDespawnLease(_instance, _version);

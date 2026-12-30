@@ -1,0 +1,14 @@
+{
+    "name": "ZeroEngine.Pool.Core",
+    "rootNamespace": "ZeroEngine.Pool.Core",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

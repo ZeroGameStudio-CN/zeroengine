@@ -12,13 +12,23 @@ namespace ZeroEngine.Tests.Editor
         {
             var info = PackageInfo.FindForPackageName("com.zerogamestudio.zeroengine.core");
             Assert.That(info, Is.Not.Null, "Expected com.zerogamestudio.zeroengine.core package.");
-            string asmdefPath = Path.Combine(info.resolvedPath, "Runtime", "ZeroEngine.Core.asmdef");
-            Assert.That(File.Exists(asmdefPath), Is.True, $"Missing {asmdefPath}");
-            string json = File.ReadAllText(asmdefPath);
+            string runtimeDir = Path.Combine(info.resolvedPath, "Runtime");
+            Assert.That(Directory.Exists(runtimeDir), Is.True, $"Missing {runtimeDir}");
 
-            StringAssert.DoesNotContain("Sirenix", json, "ZeroEngine.Core must remain 100% Odin-free.");
-            StringAssert.DoesNotContain("ODIN_INSPECTOR", json, "ZeroEngine.Core must not declare ODIN_INSPECTOR versionDefine.");
-            StringAssert.DoesNotContain("com.sirenix.odin", json, "ZeroEngine.Core must not reference Odin Inspector package.");
+            string[] asmdefFiles = Directory.GetFiles(runtimeDir, "*.asmdef", SearchOption.AllDirectories);
+            Assert.That(asmdefFiles.Length, Is.GreaterThanOrEqualTo(2),
+                "Expected ZeroEngine.Core.asmdef and sub-assembly .asmdef files under Runtime/.");
+
+            foreach (string asmdefPath in asmdefFiles)
+            {
+                string json = File.ReadAllText(asmdefPath);
+                StringAssert.DoesNotContain("Sirenix", json, $"Odin/Sirenix reference leaked in {asmdefPath}");
+                StringAssert.DoesNotContain("ODIN_INSPECTOR", json, $"ODIN_INSPECTOR define leaked in {asmdefPath}");
+                StringAssert.DoesNotContain("com.sirenix.odin", json, $"Odin package reference leaked in {asmdefPath}");
+                StringAssert.DoesNotContain("DOTween", json, $"DOTween reference leaked in {asmdefPath}");
+                StringAssert.DoesNotContain("DG.Tweening", json, $"DG.Tweening reference leaked in {asmdefPath}");
+                StringAssert.DoesNotContain("ZERO_DOTWEEN_SUPPORT", json, $"ZERO_DOTWEEN_SUPPORT define leaked in {asmdefPath}");
+            }
         }
 
         [Test]

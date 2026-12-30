@@ -1,14 +1,10 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-
-using PoolObjectId = UnityEngine.EntityId;
-
 #if UNITASK_ENABLED
 using System.Threading;
 using Cysharp.Threading.Tasks;
 #endif
-
 #if ADDRESSABLES_ENABLED
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
@@ -16,137 +12,29 @@ using UnityEngine.ResourceManagement.AsyncOperations;
 
 namespace ZeroEngine.Pool
 {
-    /// <summary>
-    /// 对象池类型分类
-    /// </summary>
-    public enum PoolType
+    public enum PoolType { None, UI, VFX, Audio, Characters, Projectiles }
+
+    /// <summary>向后兼容对象池管理器薄包装，底层委托 <see cref="ManagedObjectPool"/>。</summary>
+    public class PoolManager : ZeroEngine.Core.PersistentSingleton<PoolManager>, IPoolLeaseOwner
     {
-        None,
-        UI,
-        VFX,
-        Audio,
-        Characters,
-        Projectiles
-    }
+        private const int DefaultPoolMaxCapacity = 1000;
+        private const float DefaultShrinkIntervalSeconds = 60f;
 
-    /// <summary>
-    /// 通用对象池管理器
-    /// 支持 Prefab 直接生成和 Addressables 异步加载（需启用 ADDRESSABLES_ENABLED）
-    /// </summary>
-    public class PoolManager : Core.PersistentSingleton<PoolManager>
-    {
-        #region SmartPool Class
-
-        [Serializable]
-        private class SmartPool
-        {
-            private readonly Queue<GameObject> _queue = new();
-            private readonly HashSet<GameObject> _activeObjects = new();
-
-            private readonly GameObject _prefab;
-            private readonly Transform _parent;
-            private float _lastDespawnTime;
-
-            public PoolObjectId PrefabId { get; }
-            public int CountAll => _queue.Count + _activeObjects.Count;
-            public int CountInactive => _queue.Count;
-            public int CountActive => _activeObjects.Count;
-
-            public int MaxCapacity { get; set; } = 1000;
-            public float ShrinkInterval { get; set; } = 60f;
-            public int MinSize { get; set; }
-
-            public SmartPool(GameObject prefab, Transform parent, int minSize = 0)
-            {
-                _prefab = prefab;
-                _parent = parent;
-                PrefabId = prefab.GetEntityId();
-                MinSize = minSize;
-                _lastDespawnTime = Time.time;
-            }
-
-            public GameObject Spawn(Vector3 position, Quaternion rotation)
-            {
-                GameObject obj;
-                if (_queue.Count > 0)
-                {
-                    obj = _queue.Dequeue();
-                    if (obj == null) return Spawn(position, rotation);
-                }
-                else
-                {
-                    if (CountAll >= MaxCapacity) return null;
-                    obj = UnityEngine.Object.Instantiate(_prefab, position, rotation, _parent);
-                    obj.name = _prefab.name;
-                }
-
-                obj.transform.SetParent(null);
-                obj.transform.position = position;
-                obj.transform.rotation = rotation;
-                _activeObjects.Add(obj);
-                return obj;
-            }
-
-            public bool Despawn(GameObject obj)
-            {
-                if (!_activeObjects.Remove(obj)) return false;
-                if (obj == null) return true;
-
-                obj.transform.SetParent(_parent);
-                _queue.Enqueue(obj);
-                _lastDespawnTime = Time.time;
-                return true;
-            }
-
-            public void Shrink()
-            {
-                if (Time.time - _lastDespawnTime < ShrinkInterval || _queue.Count <= MinSize) return;
-
-                int toShrink = _queue.Count - MinSize;
-                for (int i = 0; i < toShrink; i++)
-                {
-                    UnityEngine.Object.Destroy(_queue.Dequeue());
-                }
-            }
-
-            public void Clear()
-            {
-                foreach (var obj in _queue)
-                    if (obj)
-                        UnityEngine.Object.Destroy(obj);
-                foreach (var obj in _activeObjects)
-                    if (obj)
-                        UnityEngine.Object.Destroy(obj);
-                _queue.Clear();
-                _activeObjects.Clear();
-            }
-        }
-
-        #endregion
-
-        private readonly Dictionary<PoolObjectId, SmartPool> _poolsById = new();
-
-#if ADDRESSABLES_ENABLED
-        private readonly Dictionary<string, SmartPool> _poolsByAddressableKey = new();
-#endif
-
-        private readonly struct ActiveSpawn
-        {
-            public SmartPool Pool { get; }
-            public ulong Version { get; }
-            public ActiveSpawn(SmartPool pool, ulong version) { Pool = pool; Version = version; }
-        }
-
-        private readonly Dictionary<GameObject, ActiveSpawn> _globalActiveLookup = new();
-        private ulong _spawnVersion;
+        private ManagedObjectPool _pool;
+        private Transform _poolsRoot;
         private bool _destroying;
-        private readonly Dictionary<PoolType, Transform> _poolParents = new();
 
 #if ADDRESSABLES_ENABLED
+        private readonly Dictionary<string, GameObject> _prefabsByAddressableKey = new();
         private readonly Dictionary<string, AsyncOperationHandle<GameObject>> _addressableHandles = new();
 #endif
 
-        private Transform _poolsRoot;
+        private static readonly Action<GameObject, byte> InvokePoolableOnSpawn = static (obj, _) =>
+        {
+            if (obj != null && obj.TryGetComponent<IPoolable>(out var poolable)) poolable.OnSpawn();
+        };
+
+        public ManagedObjectPool Kernel => _pool;
 
         protected override void Awake()
         {
@@ -156,12 +44,16 @@ namespace ZeroEngine.Pool
             _poolsRoot = new GameObject("___PoolManager___").transform;
             _poolsRoot.SetParent(transform);
 
+            _pool = new ManagedObjectPool(_poolsRoot);
+            _pool.Buckets.DefaultMaxCapacity = DefaultPoolMaxCapacity;
+            _pool.OnColdCreate = static (go, original) => go.name = original.name;
+
             foreach (PoolType poolType in Enum.GetValues(typeof(PoolType)))
             {
                 if (poolType == PoolType.None) continue;
                 var poolParentGO = new GameObject($"{poolType} Pool");
                 poolParentGO.transform.SetParent(_poolsRoot);
-                _poolParents.Add(poolType, poolParentGO.transform);
+                _pool.BindCategoryContainer((int)poolType, poolParentGO.transform);
             }
 
 #if UNITASK_ENABLED
@@ -171,221 +63,81 @@ namespace ZeroEngine.Pool
 #endif
         }
 
-        #region Public API - Sync
-
-        /// <summary>
-        /// 从池中生成对象
-        /// </summary>
         public GameObject Spawn(GameObject prefab, Vector3 position, Quaternion rotation, PoolType poolType = PoolType.None, bool autoActive = true)
         {
-            if (prefab == null || _destroying) return null;
-            var pool = GetOrCreatePool(prefab, poolType);
-            return SpawnInternal(pool, position, rotation, autoActive);
+            if (prefab == null || _destroying || _pool == null) return null;
+            var lease = SpawnInternalLease(prefab, position, rotation, poolType, autoActive);
+            var instance = lease.Instance;
+            if (instance == null) lease.Dispose();
+            return instance;
         }
 
-        /// <summary>Borrows one exact spawn. Copies share the same idempotent return right.</summary>
-        public PoolSpawnLease SpawnLease(GameObject prefab, Vector3 position, Quaternion rotation,
-            PoolType poolType = PoolType.None, bool autoActive = true)
-        {
-            if (!Application.isPlaying || _destroying || prefab == null) return default;
-            return SpawnInternalLease(GetOrCreatePool(prefab, poolType), position, rotation, autoActive);
-        }
+        public PoolSpawnLease SpawnLease(GameObject prefab, Vector3 position, Quaternion rotation, PoolType poolType = PoolType.None, bool autoActive = true) =>
+            !Application.isPlaying || _destroying || prefab == null || _pool == null ? default : SpawnInternalLease(prefab, position, rotation, poolType, autoActive);
 
-        /// <summary>
-        /// 从池中生成对象（泛型版本）
-        /// </summary>
         public T Spawn<T>(T prefabComponent, Vector3 position, Quaternion rotation, PoolType poolType = PoolType.None, bool autoActive = true) where T : Component
         {
             var obj = Spawn(prefabComponent.gameObject, position, rotation, poolType, autoActive);
             return obj != null ? obj.GetComponent<T>() : null;
         }
 
-        /// <summary>
-        /// 归还对象到池中
-        /// </summary>
         public void Despawn(GameObject obj)
         {
-            if (!Application.isPlaying) return;
-            if (obj == null) return;
-
-            if (_globalActiveLookup.TryGetValue(obj, out var spawn))
-            {
-                DespawnCurrent(obj, spawn);
-            }
-            else
-            {
-                Debug.LogWarning($"[PoolManager] Despawn failed. Object {obj.name} not found in active lookup. Destroying it.");
-                Destroy(obj);
-            }
+            if (!Application.isPlaying || obj == null || _pool == null) return;
+            if (DespawnInternal(obj, expectedVersion: null)) return;
+            Debug.LogWarning($"[PoolManager] Despawn failed. Object {obj.name} not found in active lookup. Destroying it.");
+            Destroy(obj);
         }
 
-        #endregion
-
-        #region Public API - Async (Requires UNITASK_ENABLED)
-
 #if UNITASK_ENABLED
-        /// <summary>
-        /// 预加载对象到池中（分帧）
-        /// </summary>
         public async UniTask PreloadAsync(GameObject prefab, int count, PoolType poolType = PoolType.None, int minSize = 0)
         {
-            var pool = GetOrCreatePool(prefab, poolType);
-            if (pool == null) return;
-            pool.MinSize = Math.Max(pool.MinSize, minSize);
+            if (prefab == null || _destroying || _pool == null) return;
+            SetBucketMinSize(prefab, poolType, minSize);
             for (int i = 0; i < count; i++)
             {
-                var obj = SpawnInternal(pool, Vector3.zero, Quaternion.identity, false);
+                var obj = Spawn(prefab, Vector3.zero, Quaternion.identity, poolType, autoActive: false);
                 if (obj != null) Despawn(obj);
                 await UniTask.Yield();
             }
         }
 #endif
 
-        #endregion
-
-        #region Public API - Addressables (Requires ADDRESSABLES_ENABLED + UNITASK_ENABLED)
-
 #if ADDRESSABLES_ENABLED && UNITASK_ENABLED
-        /// <summary>
-        /// 从 Addressables 异步生成对象
-        /// </summary>
         public async UniTask<GameObject> SpawnAsync(AssetReferenceGameObject assetReference, Vector3 position, Quaternion rotation, PoolType poolType = PoolType.None, bool autoActive = true)
         {
             if (!assetReference.RuntimeKeyIsValid()) return null;
-            var pool = await GetOrCreatePoolAsync(assetReference, poolType);
-            return SpawnInternal(pool, position, rotation, autoActive);
+            var prefab = await GetOrLoadAddressablePrefabAsync(assetReference);
+            return prefab != null ? Spawn(prefab, position, rotation, poolType, autoActive) : null;
         }
 
-        /// <summary>
-        /// 从 Addressables 异步生成对象（泛型版本）
-        /// </summary>
         public async UniTask<T> SpawnAsync<T>(AssetReferenceGameObject assetReference, Vector3 position, Quaternion rotation, PoolType poolType = PoolType.None, bool autoActive = true) where T : Component
         {
             var obj = await SpawnAsync(assetReference, position, rotation, poolType, autoActive);
             return obj != null ? obj.GetComponent<T>() : null;
         }
 
-        /// <summary>
-        /// 预加载 Addressable 对象到池中
-        /// </summary>
         public async UniTask PreloadAsync(AssetReferenceGameObject assetReference, int count, PoolType poolType = PoolType.None, int minSize = 0)
         {
-            var pool = await GetOrCreatePoolAsync(assetReference, poolType);
-            if (pool == null) return;
-            pool.MinSize = Math.Max(pool.MinSize, minSize);
-            for (int i = 0; i < count; i++)
-            {
-                var obj = SpawnInternal(pool, Vector3.zero, Quaternion.identity, false);
-                if (obj != null) Despawn(obj);
-                await UniTask.Yield();
-            }
-        }
-#endif
-
-        #endregion
-
-        #region Internal Logic
-
-        private GameObject SpawnInternal(SmartPool pool, Vector3 position, Quaternion rotation, bool autoActive)
-        {
-            var lease = SpawnInternalLease(pool, position, rotation, autoActive);
-            var instance = lease.Instance;
-            if (instance == null) lease.Dispose();
-            return instance;
+            if (!assetReference.RuntimeKeyIsValid()) return;
+            var prefab = await GetOrLoadAddressablePrefabAsync(assetReference);
+            if (prefab != null) await PreloadAsync(prefab, count, poolType, minSize);
         }
 
-        private PoolSpawnLease SpawnInternalLease(SmartPool pool, Vector3 position, Quaternion rotation, bool autoActive)
-        {
-            if (this == null || _destroying || pool == null) return default;
-            var obj = pool.Spawn(position, rotation);
-            if (obj == null) return default;
-            ulong version = unchecked(++_spawnVersion);
-            _globalActiveLookup[obj] = new ActiveSpawn(pool, version);
-            var lease = new PoolSpawnLease(this, obj, version);
-            try
-            {
-                if (obj.TryGetComponent<IPoolable>(out var poolable)) poolable.OnSpawn();
-                if (lease.IsCurrent) obj.SetActive(autoActive);
-                return lease;
-            }
-            catch
-            {
-                try { lease.Dispose(); }
-                catch (Exception cleanupError) { Debug.LogException(cleanupError); }
-                throw;
-            }
-        }
-
-        internal bool IsSpawnCurrent(GameObject instance, ulong version) =>
-            this != null && !_destroying && instance != null
-            && _globalActiveLookup.TryGetValue(instance, out var current) && current.Version == version;
-
-        internal bool TryDespawnLease(GameObject instance, ulong version)
-        {
-            // A destroyed Unity wrapper still identifies its bookkeeping entry.
-            if (this == null || ReferenceEquals(instance, null)
-                || !_globalActiveLookup.TryGetValue(instance, out var current) || current.Version != version)
-                return false;
-            return DespawnCurrent(instance, current);
-        }
-
-        private bool DespawnCurrent(GameObject instance, ActiveSpawn spawn)
-        {
-            _globalActiveLookup.Remove(instance);
-            try
-            {
-                if (!spawn.Pool.Despawn(instance)) return false;
-                if (instance != null && instance.TryGetComponent<IPoolable>(out var poolable)) poolable.OnDespawn();
-                return true;
-            }
-            finally
-            {
-                // An OnDespawn callback may already have borrowed this object again.
-                if (instance != null && !_globalActiveLookup.ContainsKey(instance)) instance.SetActive(false);
-            }
-        }
-
-        private SmartPool GetOrCreatePool(GameObject prefab, PoolType poolType)
-        {
-            if (this == null || _destroying || prefab == null) return null;
-            PoolObjectId id = prefab.GetEntityId();
-            if (!_poolsById.TryGetValue(id, out var pool))
-            {
-                pool = new SmartPool(prefab, _poolParents.GetValueOrDefault(poolType, _poolsRoot));
-                _poolsById[id] = pool;
-            }
-            return pool;
-        }
-
-#if ADDRESSABLES_ENABLED && UNITASK_ENABLED
-        private async UniTask<SmartPool> GetOrCreatePoolAsync(AssetReferenceGameObject assetReference, PoolType poolType)
+        private async UniTask<GameObject> GetOrLoadAddressablePrefabAsync(AssetReferenceGameObject assetReference)
         {
             string key = assetReference.RuntimeKey.ToString();
-            if (!_poolsByAddressableKey.TryGetValue(key, out var pool))
-            {
-                var prefab = await LoadAddressablePrefab(assetReference);
-                if (prefab == null) return null;
-                pool = new SmartPool(prefab, _poolParents.GetValueOrDefault(poolType, _poolsRoot));
-                _poolsByAddressableKey[key] = pool;
-            }
-            return pool;
-        }
-
-        private async UniTask<GameObject> LoadAddressablePrefab(AssetReferenceGameObject assetReference)
-        {
-            string key = assetReference.RuntimeKey.ToString();
+            if (_prefabsByAddressableKey.TryGetValue(key, out var cached) && cached != null) return cached;
             if (_addressableHandles.TryGetValue(key, out var handle))
             {
                 await handle.ToUniTask();
+                if (handle.Status == AsyncOperationStatus.Succeeded && handle.Result != null) _prefabsByAddressableKey[key] = handle.Result;
                 return handle.Result;
             }
-
             handle = assetReference.LoadAssetAsync<GameObject>();
             _addressableHandles[key] = handle;
             await handle.ToUniTask();
-
-            if (handle.Status == AsyncOperationStatus.Succeeded) return handle.Result;
-
+            if (handle.Status == AsyncOperationStatus.Succeeded && handle.Result != null) { _prefabsByAddressableKey[key] = handle.Result; return handle.Result; }
             Debug.LogError($"[PoolManager] Failed to load Addressable: {key}");
             _addressableHandles.Remove(key);
             Addressables.Release(handle);
@@ -393,89 +145,82 @@ namespace ZeroEngine.Pool
         }
 #endif
 
+        private PoolSpawnLease SpawnInternalLease(GameObject prefab, Vector3 position, Quaternion rotation, PoolType poolType, bool autoActive)
+        {
+            if (this == null || _destroying || _pool == null || prefab == null) return default;
+            _pool.Spawn(prefab, position, rotation, parent: null, category: (int)poolType, ownerId: 0,
+                explicitKey: null, activateOnSpawn: autoActive, state: (byte)0, initialize: InvokePoolableOnSpawn,
+                knownTweenFree: false, out var kernelLease);
+            return kernelLease.IsCurrent ? new PoolSpawnLease(this, kernelLease.RawInstance, kernelLease.Version) : default;
+        }
+
+        private void SetBucketMinSize(GameObject prefab, PoolType poolType, int minSize)
+        {
+            if (minSize <= 0 || _pool == null) return;
+            int prefabKey = _pool.GetOrRegisterPrefabKey(prefab);
+            int bucketId = _pool.Buckets.GetOrCreate(prefabKey, 0, 0, (int)poolType, prefab.name, Time.time, out _);
+            _pool.Buckets.SetMinIdle(bucketId, Math.Max(_pool.Buckets.GetMinIdle(bucketId), minSize));
+        }
+
+        bool IPoolLeaseOwner.IsSpawnCurrent(GameObject instance, ulong version) =>
+            this != null && !_destroying && _pool != null && ((IPoolLeaseOwner)_pool).IsSpawnCurrent(instance, version);
+
+        bool IPoolLeaseOwner.TryDespawnLease(GameObject instance, ulong version) =>
+            this != null && _pool != null && DespawnInternal(instance, version);
+
+        private bool DespawnInternal(GameObject instance, ulong? expectedVersion)
+        {
+            if (!_pool.TryReleaseActiveToIdleForLegacyDespawn(instance, expectedVersion, out bool wasDestroyed)) return false;
+            if (wasDestroyed) return true;
+            try
+            {
+                if (instance != null && instance.TryGetComponent<IPoolable>(out var poolable)) poolable.OnDespawn();
+                return true;
+            }
+            finally { if (instance != null && !_pool.IsActive(instance)) instance.SetActive(false); }
+        }
+
 #if UNITASK_ENABLED
         private async UniTask ShrinkPoolsRoutine(CancellationToken cancellationToken)
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                try
-                {
-                    await UniTask.Delay(TimeSpan.FromSeconds(10), ignoreTimeScale: true, cancellationToken: cancellationToken);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-
-                foreach (var pool in _poolsById.Values) pool.Shrink();
-#if ADDRESSABLES_ENABLED
-                foreach (var pool in _poolsByAddressableKey.Values) pool.Shrink();
-#endif
+                try { await UniTask.Delay(TimeSpan.FromSeconds(10), ignoreTimeScale: true, cancellationToken: cancellationToken); }
+                catch (OperationCanceledException) { break; }
+                _pool?.ShrinkIdleBuckets(DefaultShrinkIntervalSeconds, _poolsRoot);
             }
         }
 #else
         private System.Collections.IEnumerator ShrinkPoolsCoroutine()
         {
             var wait = new WaitForSecondsRealtime(10f);
-            while (true)
-            {
-                yield return wait;
-                foreach (var pool in _poolsById.Values) pool.Shrink();
-            }
+            while (true) { yield return wait; _pool?.ShrinkIdleBuckets(DefaultShrinkIntervalSeconds, _poolsRoot); }
         }
 #endif
 
         protected override void OnDestroy()
         {
             _destroying = true;
-            try
-            {
-                ClearAllPools();
-            }
-            finally
-            {
-                base.OnDestroy();
-            }
+            try { ClearAllPools(); _pool?.Dispose(); }
+            finally { base.OnDestroy(); }
         }
 
-        /// <summary>
-        /// 清除所有池
-        /// </summary>
         public void ClearAllPools()
         {
-            var pools = new List<SmartPool>(_poolsById.Values);
-            _poolsById.Clear();
 #if ADDRESSABLES_ENABLED
-            var addressablePools = new List<SmartPool>(_poolsByAddressableKey.Values);
             var handles = new List<AsyncOperationHandle<GameObject>>(_addressableHandles.Values);
-            _poolsByAddressableKey.Clear();
+            _prefabsByAddressableKey.Clear();
             _addressableHandles.Clear();
 #endif
-            // Revoke the old snapshot before Unity destruction can invoke user callbacks.
-            _globalActiveLookup.Clear();
-            foreach (var pool in pools) pool.Clear();
+            _pool?.Clear(destroyActive: true, destroyStaging: false);
 #if ADDRESSABLES_ENABLED
-            foreach (var pool in addressablePools) pool.Clear();
-            foreach (var handle in handles)
-                if (handle.IsValid()) Addressables.Release(handle);
+            foreach (var handle in handles) if (handle.IsValid()) Addressables.Release(handle);
 #endif
         }
-
-        #endregion
     }
 
-    /// <summary>
-    /// GameObject 扩展方法
-    /// </summary>
     public static class PoolExtensions
     {
-        /// <summary>
-        /// 归还对象到池中
-        /// </summary>
-        public static void Despawn(this GameObject obj)
-        {
-            if (PoolManager.Instance != null)
-                PoolManager.Instance.Despawn(obj);
-        }
+        public static void Despawn(this GameObject obj) { if (PoolManager.Instance != null) PoolManager.Instance.Despawn(obj); }
     }
 }

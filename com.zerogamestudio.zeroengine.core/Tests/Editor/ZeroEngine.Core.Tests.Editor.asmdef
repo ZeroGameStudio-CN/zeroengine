@@ -3,6 +3,7 @@
     "rootNamespace": "ZeroEngine",
     "references": [
         "ZeroEngine.Core",
+        "ZeroEngine.Pool.Core",
         "ZeroEngine.Actor.Core",
         "ZeroEngine.Core.Physics2D",
         "ZeroEngine.Core.Physics3D",
