@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
-  "script": null,
+  "script": "Tools/Lint/ze_lint.py",
+  "args": [],
   "codeQuality": {
     "enabled": true,
     "mode": "block",
