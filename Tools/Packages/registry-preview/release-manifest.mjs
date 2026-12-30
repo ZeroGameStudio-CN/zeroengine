@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-30T15:10:55Z",
+  "updatedAt": "2026-12-30T17:22:27Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -12622,16 +12622,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.ui": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b418790a-f0819fe135e1/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "summary": {
-        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, decoupled editorial HUD toasts, live-radio comms banners, multi-stage emergency banners, NodeGraph UI, and optional MVVM framework.",
         "displayName": "ZeroEngine UI",
+        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, decoupled editorial HUD toasts, live-radio comms banners, multi-stage emergency banners, NodeGraph UI, and optional MVVM framework.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.17.1",
+        "latest": "2.18.0",
         "preview": "2.9.1-ze-core.251.1"
       },
       "versions": {
@@ -13312,6 +13312,31 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "2144f66890478eb09eb03646384a75fe27183ba7",
           "sourceTree": "8f58649a6054e38de56e7b6670fc1b204cae61d9"
+        },
+        "2.18.0": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.18.0.tgz",
+          "bytes": 312365,
+          "sha256": "cd79c37c3c08b7302ef989d674ef281a28d3e76eb146e83a13e862cba31735d3",
+          "sha512": "sha512-5oBgKpLAaDO27GPeO7V9OR4zWf5GSrgifhudFK5n6sNG695+JdKZS34ax5dtm11xs/vweGas8rahUlUbXYORvg==",
+          "sourceCommit": "b418790a1832a64e334cbd625da6585ba8102ad6",
+          "sourceTree": "9c43d654cfd037f8591aff3d598e61c7dc81f49e",
+          "matchedSourceFiles": 303,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.23.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9",
+            "com.unity.textmeshpro": "3.0.6",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "4a1927fb2e73d1493b45468fd1342b72e994d9ea4310fc8ba3d5ecdf7daf0cf6",
+          "excludedFileCount": 131,
+          "excludedFilesSha256": "899d45004bba6bf05f731e1af2f4fa10764434685f28938cb78009f0e407f7c3"
         }
       }
     },
@@ -13391,16 +13416,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.world": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0880836f-9160fb47b5c0/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b418790a-f0819fe135e1/",
       "metadataAsset": "com.zerogamestudio.zeroengine.world-registry.json",
       "summary": {
-        "description": "Unified multi-map WorldGraph, streaming, cross-graph fast travel, minimap presentation, environment state, and presentation arbitration for ZeroEngine.",
         "displayName": "ZeroEngine World",
+        "description": "Unified multi-map WorldGraph, streaming, cross-graph fast travel, minimap presentation, environment state, and presentation arbitration for ZeroEngine.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "3.0.0"
+        "latest": "3.1.0"
       },
       "versions": {
         "2.1.0": {
@@ -13657,6 +13682,30 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "19850fd3894730fc3638e64cd0a23cb58c6cadef",
           "sourceTree": "5c62c4442f567c11e26669fec76ff7d6835cb1fc"
+        },
+        "3.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.world-3.1.0.tgz",
+          "bytes": 102993,
+          "sha256": "90741990abbc653e944ec1b44a2c06356d20b33e6514f5982a51da35074b7af7",
+          "sha512": "sha512-tgw0Jy/hGbRjK+GG7UHWZq1qQnwDfQxprRf892WWfRdwTz0xifQ8zcAqnj3k3EMl4jhgETBsRY0EG2Pc3W4heQ==",
+          "sourceCommit": "b418790a1832a64e334cbd625da6585ba8102ad6",
+          "sourceTree": "2a7548b366ad9ac68785442142797ecac838d569",
+          "matchedSourceFiles": 173,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.23.0",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.5",
+            "com.unity.modules.audio": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "47234cde3a1ef1a7584689bf48050cfd70cff21855bb8116e6e9db06994f1cdd",
+          "excludedFileCount": 61,
+          "excludedFilesSha256": "d067124beb0a6dc361e209a13b53b6326ef2171f57166ebb83addf0ec560dca6"
         }
       }
     },

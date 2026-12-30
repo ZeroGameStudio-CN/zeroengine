@@ -939,20 +939,21 @@
       "targetReleaseId": "",
       "responsibleChat": "01a2bbf1-f138-7380-80c1-7ecd8b1c7bec",
       "chatUrl": "",
-      "entrance": "在 MinimapSurface 上选择 PinLayout，按类别、优先级和可用空间绘制。用 MinimapMarkerBatch 提交可见人物足点。MinimapNavigation.DisplayMode 保持常驻、临时查看与自动显示。",
+      "entrance": "用 MinimapSurface.ApplyOptions 调整实时地图。HudViewport 映射安全区并为标签避让。CountedToastLane 绑定调用方持有的 ToastItemView 和 ToastSettings。",
       "resourcePath": "com.zerogamestudio.zeroengine.world/Runtime/Map/MinimapNavigation.cs",
-      "revision": "保留原分类和完整快照。选中目标、固定图标与玩家优先，普通标记可按数量和距离避让。MinimapPresentation.PinStyle 对应同序的材质数组，默认布局兼容已有项目。",
-      "nextAction": "按项目设置类别、强调阈值和图标尺寸，在实际场景验证任务及视距变化时的可读性。",
+      "revision": "在同一会话调整视距、朝向、滚轮和标记布局。仅改样式保留当前缩放，借用的图表沿用其范围和方向。支持非居中锚点、多区域遮挡、同类收益合并及队列清理。",
+      "nextAction": "各项目按区域设置可见标记、图形与文案，结合实机画面复核避让和字号。",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapNavigationTests.cs",
-        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapControllerTests.cs",
         "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapAdapterTests.cs",
-        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapPresentationTests.cs"
+        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapPresentationTests.cs",
+        "com.zerogamestudio.zeroengine.ui/Tests/Editor/HudPresentationTests.cs"
       ],
-      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-159c42e0-95d816254f91 · World 2.7.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-3a973412-6d9eab0e0edc · World 2.8.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-8ef5339e-1825477a5b56",
-      "verificationScope": "Unity 6000.7.0f1。ZE 原生小地图测试 27 项通过。P5 隔离联调通过 130 项 EditMode 与 6 项 PlayMode，含正式启动、人物与战斗恢复。Registry 与 GitHub 备份均已读回。",
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-159c42e0-95d816254f91 · World 2.7.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-3a973412-6d9eab0e0edc · World 2.8.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-8ef5339e-1825477a5b56 · World 3.1.0 / UI 2.18.0 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-b418790a-f0819fe135e1",
+      "verificationScope": "Unity 6000.7.0f1。ZE 原生小地图、布局及 Toast 69 项通过。P5 隔离联调 103 项 EditMode、9 项 BootScene PlayMode 和 1 项行旅 PlayMode 通过。已读回 Registry 与 GitHub 备份。",
       "packageVersions": {
-        "world": "2.8.0"
+        "world": "3.1.0",
+        "ui": "2.18.0"
       }
     },
     {
