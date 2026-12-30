@@ -56,19 +56,23 @@ namespace ZeroEngine.Pool.Core
         public long PassCount { get; private set; }
         public long BackoffSkipCount { get; private set; }
         public bool IsRunning => _running;
+        public string LastEvictedBucketName { get; private set; }
+        public float LastEvictedBucketTouchTime { get; private set; }
         public void InvalidateBackoff() => _buckets.Lru.InvalidateBackoff();
 
-        public int Run<TFilter>(float now, in PoolEvictionPolicy policy, int excludeBucketId, ref TFilter filter, IPoolEvictionExecutor executor)
+        public int Run<TFilter>(float now, in PoolEvictionPolicy policy, int excludeBucketId, ref TFilter filter,
+            IPoolEvictionExecutor executor, string excludeBucketName = null)
             where TFilter : struct, IEvictionOwnershipFilter
         {
             if (executor == null) throw new ArgumentNullException(nameof(executor));
             if (_running || policy.BatchSize <= 0) return 0;
             _running = true;
-            try { return RunCore(now, policy, excludeBucketId, ref filter, executor); }
+            try { return RunCore(now, policy, excludeBucketId, excludeBucketName, ref filter, executor); }
             finally { _running = false; }
         }
 
-        private int RunCore<TFilter>(float now, in PoolEvictionPolicy policy, int excludeBucketId, ref TFilter filter, IPoolEvictionExecutor executor)
+        private int RunCore<TFilter>(float now, in PoolEvictionPolicy policy, int excludeBucketId, string excludeBucketName,
+            ref TFilter filter, IPoolEvictionExecutor executor)
             where TFilter : struct, IEvictionOwnershipFilter
         {
             bool overLimit = _buckets.TotalIdleCount > policy.MaxTotalIdle;
@@ -76,7 +80,7 @@ namespace ZeroEngine.Pool.Core
             if (CanSkipWithBackoff(now, overLimit, policy)) { BackoffSkipCount++; return 0; }
 
             PassCount++;
-            int count = CollectCandidates(now, policy, overLimit, excludeBucketId, ref filter, out float nextEligible, out bool skippedExcluded);
+            int count = CollectCandidates(now, policy, overLimit, excludeBucketId, excludeBucketName, ref filter, out float nextEligible, out bool skippedExcluded);
             if (count == 0)
             {
                 if (!skippedExcluded) RecordBackoff(now, nextEligible, overLimit, policy);
@@ -101,7 +105,7 @@ namespace ZeroEngine.Pool.Core
         }
 
         private int CollectCandidates<TFilter>(float now, in PoolEvictionPolicy policy, bool overLimit, int excludeBucketId,
-            ref TFilter filter, out float nextEligible, out bool skippedExcluded)
+            string excludeBucketName, ref TFilter filter, out float nextEligible, out bool skippedExcluded)
             where TFilter : struct, IEvictionOwnershipFilter
         {
             var lru = _buckets.Lru;
@@ -125,7 +129,7 @@ namespace ZeroEngine.Pool.Core
                     if (fromNonEmpty) nonEmpty = -1; else empty = -1;
                     continue;
                 }
-                if (id == excludeBucketId) { skippedExcluded = true; continue; }
+                if (id == excludeBucketId || (excludeBucketName != null && string.Equals(_buckets.GetName(id), excludeBucketName, StringComparison.Ordinal))) { skippedExcluded = true; continue; }
                 if (!filter.CanEvictBucket(id)) continue;
                 AppendCandidate(count++, id, ts);
             }
@@ -198,6 +202,8 @@ namespace ZeroEngine.Pool.Core
             IPoolEvictionExecutor executor, ref int destroyed) where TFilter : struct, IEvictionOwnershipFilter
         {
             int category = _buckets.GetCategory(id);
+            LastEvictedBucketName = _buckets.GetName(id);
+            LastEvictedBucketTouchTime = _buckets.GetLastTouchTime(id);
             var batch = TakeScratch();
             try
             {
@@ -210,8 +216,10 @@ namespace ZeroEngine.Pool.Core
 
         private int EvictWholeBucket(int id, IPoolEvictionExecutor executor, ref int destroyed)
         {
-            // Capture category before RemoveBucket frees the bucket id.
+            // Capture category/name/touch before RemoveBucket frees the bucket id.
             int category = _buckets.GetCategory(id);
+            LastEvictedBucketName = _buckets.GetName(id);
+            LastEvictedBucketTouchTime = _buckets.GetLastTouchTime(id);
             var batch = TakeScratch();
             try
             {

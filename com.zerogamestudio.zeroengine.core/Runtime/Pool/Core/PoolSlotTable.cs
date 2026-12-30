@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 
 namespace ZeroEngine.Pool.Core
 {
@@ -132,12 +133,33 @@ namespace ZeroEngine.Pool.Core
             _highWater = _freeCount = _allocated = 0;
         }
 
+        private static readonly FieldInfo MonoDelegatesField =
+            typeof(MulticastDelegate).GetField("delegates", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static Delegate[] TryGetMulticastLeaves(Action<TInstance> listener)
+        {
+            if (MonoDelegatesField != null)
+            {
+                var delegates = MonoDelegatesField.GetValue(listener) as Delegate[];
+                return delegates != null && delegates.Length > 1 ? delegates : null;
+            }
+            var list = listener.GetInvocationList();
+            return list.Length > 1 ? list : null;
+        }
+
+        private static void AddSingleReturnListener(ref PoolSlot<TInstance> slot, Action<TInstance> listener)
+        {
+            if (slot.ReturnListener == null) slot.ReturnListener = listener;
+            else (slot.OverflowListeners ??= new List<Action<TInstance>>(2)).Add(listener);
+        }
+
         public bool AddReturnListener(int index, Action<TInstance> listener)
         {
             if (listener == null || !IsAllocated(index)) return false;
             ref var slot = ref _slots[index];
-            if (slot.ReturnListener == null) { slot.ReturnListener = listener; return true; }
-            (slot.OverflowListeners ??= new List<Action<TInstance>>(2)).Add(listener);
+            var leaves = TryGetMulticastLeaves(listener);
+            if (leaves == null) { AddSingleReturnListener(ref slot, listener); return true; }
+            for (int i = 0; i < leaves.Length; i++) AddSingleReturnListener(ref slot, (Action<TInstance>)leaves[i]);
             return true;
         }
 
@@ -145,14 +167,35 @@ namespace ZeroEngine.Pool.Core
         {
             if (listener == null || !IsAllocated(index)) return false;
             ref var slot = ref _slots[index];
-            if (slot.ReturnListener == listener)
+            var leaves = TryGetMulticastLeaves(listener);
+            if (leaves != null) return RemoveMulticastReturnListener(ref slot, listener);
+            var overflow = slot.OverflowListeners;
+            if (overflow != null)
             {
-                slot.ReturnListener = null;
-                var overflow = slot.OverflowListeners;
-                if (overflow != null && overflow.Count > 0) { slot.ReturnListener = overflow[0]; overflow.RemoveAt(0); }
-                return true;
+                for (int i = overflow.Count - 1; i >= 0; i--)
+                    if (Equals(overflow[i], listener)) { overflow.RemoveAt(i); return true; }
             }
-            return slot.OverflowListeners != null && slot.OverflowListeners.Remove(listener);
+            if (!Equals(slot.ReturnListener, listener)) return false;
+            slot.ReturnListener = null;
+            if (overflow != null && overflow.Count > 0) { slot.ReturnListener = overflow[0]; overflow.RemoveAt(0); }
+            return true;
+        }
+
+        private static bool RemoveMulticastReturnListener(ref PoolSlot<TInstance> slot, Action<TInstance> listener)
+        {
+            Delegate combined = slot.ReturnListener;
+            var overflow = slot.OverflowListeners;
+            if (overflow != null) for (int i = 0; i < overflow.Count; i++) combined = Delegate.Combine(combined, overflow[i]);
+            if (combined == null) return false;
+            var remaining = Delegate.Remove(combined, listener);
+            if (ReferenceEquals(remaining, combined)) return false;
+            slot.ReturnListener = null; overflow?.Clear();
+            if (remaining != null)
+            {
+                var rem = remaining.GetInvocationList();
+                for (int i = 0; i < rem.Length; i++) AddSingleReturnListener(ref slot, (Action<TInstance>)rem[i]);
+            }
+            return true;
         }
 
         public bool HasReturnListeners(int index) =>

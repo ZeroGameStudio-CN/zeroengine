@@ -100,6 +100,7 @@ namespace ZeroEngine.Pool.Core
 
         private void EnsureCategory(int category)
         {
+            if (category > 4096) throw new ArgumentOutOfRangeException(nameof(category));
             if (category < _categoryEvictable.Length) return;
             int size = _categoryEvictable.Length;
             while (size <= category) size *= 2;
@@ -200,6 +201,18 @@ namespace ZeroEngine.Pool.Core
         }
 
         public void Touch(int id, float now) { if (IsLive(id)) Lru.Touch(id, now); }
+
+        public void SetBucketCategory(int id, int category)
+        {
+            if (!IsLive(id) || category < 0) return;
+            EnsureCategory(category);
+            ref var b = ref _buckets[id];
+            if (b.Category == category) return;
+            _idleByCategory[b.Category] -= b.IdleCount;
+            b.Category = category;
+            _idleByCategory[category] += b.IdleCount;
+            Refresh(id);
+        }
         public void IncrementActive(int id) { _buckets[id].ActiveCount++; TotalActiveCount++; Refresh(id); }
         public void DecrementActive(int id) { ref var b = ref _buckets[id]; if (b.ActiveCount <= 0) return; b.ActiveCount--; TotalActiveCount--; Refresh(id); }
         public void BeginReturning(int id) { _buckets[id].ReturningRefCount++; Refresh(id); }

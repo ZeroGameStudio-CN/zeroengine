@@ -185,6 +185,12 @@ namespace ZeroEngine.Pool.Addressables
         public bool IsCloneSourceDestroyed(GameObject candidateGo) =>
             candidateGo && _cloneMetadata.TryGetValue(candidateGo, out var meta) && meta.HasSourcePrefab && !meta.SourcePrefab;
 
+        public bool IsCloneSourceCompatible(GameObject candidateGo, Object expectedSource)
+        {
+            if (!candidateGo || !_cloneMetadata.TryGetValue(candidateGo, out var meta) || !meta.HasSourcePrefab) return true;
+            return meta.SourcePrefab && (!expectedSource || ReferenceEquals(meta.SourcePrefab, expectedSource));
+        }
+
         public bool IsPooledCloneRetiredOrStale(GameObject candidateGo, out ResourceOwnerHandle cloneOwner)
         {
             cloneOwner = AddressableCloneLease.GetSharedOwner(candidateGo);
@@ -259,7 +265,7 @@ namespace ZeroEngine.Pool.Addressables
             finally { if (lateHandle.IsValid()) ReleaseHandle(lateHandle); }
         }
 
-        public int RetireOwner(ResourceOwnerHandle owner, bool destroyIdleClones = true, Transform ownerRoot = null)
+        public int RetireOwner(ResourceOwnerHandle owner, bool destroyIdleClones = true, Transform ownerRoot = null, bool requireParentOwnership = true)
         {
             if (owner == null) return 0;
             owner.Retire(); NotifyOwnerRegistryChanged(); OnOwnerRetired?.Invoke(owner);
@@ -267,7 +273,7 @@ namespace ZeroEngine.Pool.Addressables
 
             bool hasTracked = _ownedClones.TryGetValue(owner, out var tracked) && tracked.Count > 0;
             var destroyedByPool = hasTracked && _pool != null ? new List<GameObject>() : null;
-            int destroyed = _pool != null ? _pool.RetireOwner(owner.OwnerId, true, ownerRoot, destroyedByPool) : 0;
+            int destroyed = _pool != null ? _pool.RetireOwner(owner.OwnerId, true, ownerRoot, destroyedByPool, requireParentOwnership) : 0;
             if (!_ownedClones.TryGetValue(owner, out tracked) || tracked.Count == 0) return destroyed;
             if (destroyedByPool != null) for (int i = 0; i < destroyedByPool.Count; i++) tracked.Remove(destroyedByPool[i]);
 
@@ -276,7 +282,7 @@ namespace ZeroEngine.Pool.Addressables
             if (residual != null)
             {
                 for (int i = 0; i < residual.Count; i++) tracked.Remove(residual[i]);
-                destroyed += _pool != null ? _pool.DestroyRetiredClones(residual, ownerRoot) : DestroyUnpooledClones(residual, ownerRoot);
+                destroyed += _pool != null ? _pool.DestroyRetiredClones(residual, ownerRoot, null, requireParentOwnership) : DestroyUnpooledClones(residual, requireParentOwnership ? ownerRoot : null);
             }
             tracked.RemoveWhere(static go => !go); if (tracked.Count == 0) _ownedClones.Remove(owner);
             return destroyed;

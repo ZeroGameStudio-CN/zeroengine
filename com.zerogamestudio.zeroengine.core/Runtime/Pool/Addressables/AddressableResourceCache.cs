@@ -28,6 +28,9 @@ namespace ZeroEngine.Pool.Addressables
 
         public static int TrimColdEntriesForMemoryPressure()
         { int evicted = 0; foreach (var e in Caches.ToArray()) if (e.TryGetTarget(out var c)) evicted += c.TrimColdEntriesForMemoryPressure(); PruneDead(); return evicted; }
+        public static WeakReference<IAddressableCacheSession>[] SnapshotForTests() => Caches.ToArray();
+        public static void ClearForTests() => Caches.Clear();
+        public static void RestoreForTests(IReadOnlyList<WeakReference<IAddressableCacheSession>> snapshot) { Caches.Clear(); if (snapshot != null) for (int i = 0; i < snapshot.Count; i++) if (snapshot[i] != null) Caches.Add(snapshot[i]); }
 
         private static void PruneDead() => Caches.RemoveAll(static e => !e.TryGetTarget(out _));
         private static void ForEach(Action<IAddressableCacheSession> action, bool prune) { foreach (var e in Caches.ToArray()) if (e.TryGetTarget(out var c)) action(c); if (prune) PruneDead(); }
@@ -600,5 +603,19 @@ namespace ZeroEngine.Pool.Addressables
         }
 
         private bool MustDestroyPool(T obj, bool force) => force || _destroyPoolOnUnload || !obj || ShouldDestroyPool(obj);
+
+        protected void SeedEntryForTests(string key, T asset, AsyncOperationHandle handle, ResourceOwnerHandle owner, bool touchUsage) { _cache[key] = (handle, asset); if (owner != null) _ownerTokens[key] = owner; if (touchUsage) TrackUsage(key); }
+        protected bool ContainsKeyForTests(string key) => key != null && _cache.ContainsKey(key);
+        protected void SeedDestroyedReleaseForTests(string key, AsyncOperationHandle h) => _destroyedReleases[key] = h;
+        protected int DestroyedReleaseCountForTests => _destroyedReleases.Count;
+        protected long DeferredReleaseGenerationForTests => _deferredReleases.CurrentGeneration;
+        protected void ScheduleDeferredReleaseForTests(string key, AsyncOperationHandle h) => ScheduleDeferredRelease(key, h);
+        protected void ReleaseHandleForTests(AsyncOperationHandle h, string key) { try { ReleaseHandleWithTrace("cache.release", key, h); } finally { OnDeferredReleased(new PendingDeferredRelease(key, h)); } }
+        protected void TrackPendingLoadForTests(string key, Task<T> load) => _pendingLoads[load] = key;
+        protected void SetLoadingTaskForTests(string key, Task<T> load) => _loadingTasks[key] = load;
+        protected bool RemoveLoadingTaskForTests(string key) => _loadingTasks.Remove(key);
+        protected bool HasLoadingTaskForTests(string key) => key != null && _loadingTasks.ContainsKey(key);
+        protected int LoadingTaskCountForTests => _loadingTasks.Count;
+        protected bool RemoveRecentDeliveryVersionForTests(string key) => _recentDeliveryVersions.Remove(key);
     }
 }
