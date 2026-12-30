@@ -1,223 +1,149 @@
 using System;
 using System.Runtime.InteropServices;
 using UnityEngine;
-using UnityEngine.Rendering;
+using ZeroEngine.Animation.Core;
 
 namespace ZeroEngine.Animation
 {
-    /// <summary>
-    /// 64 字节对齐的 Crowd GPU 实例数据（4 × float4），零位运算歧义，
-    /// 供 ZeroCrowdGpuInstanced.shader 的全部 4 个 URP Pass 通过 SV_InstanceID 直接读取。
-    /// </summary>
+    /// <summary>GPU 实例化单角色数据块（严格 64 字节对齐）：同时支持直传 UV 与 GPU Frame-LUT 模式。</summary>
     [StructLayout(LayoutKind.Sequential)]
-    public struct CrowdGpuAnimInstance
+    public struct CrowdGpuInstanceData
     {
-        public const int StrideBytes = 64;
-
-        /// <summary>xyz = 世界坐标，w = 统一缩放。</summary>
-        public Vector4 PositionScale;
-
-        /// <summary>x = 图集列号，y = 图集行号，z = 遮挡不透明度 [0,1]，w = 拱手弯折度 [0,1]。</summary>
-        public Vector4 CellOpacityBend;
-
-        /// <summary>rgb = 染色系数（线性空间），a = 预留/闪白强度。</summary>
-        public Vector4 TintFlash;
-
-        /// <summary>x = sin(yaw)，y = cos(yaw)，z = 色板行索引，w = 镜像符号（+1 正常，-1 水平镜像）。</summary>
-        public Vector4 FacingPaletteMirror;
-
-        public static CrowdGpuAnimInstance Create(
-            Vector3 worldPosition,
-            float uniformScale,
-            int cellCol,
-            int cellRow,
-            float opacity,
-            float bend,
-            Color linearTint,
-            float yawRadians,
-            int paletteRow,
-            bool mirrorX,
-            float flash = 0f)
-        {
-            return new CrowdGpuAnimInstance
-            {
-                PositionScale = new Vector4(worldPosition.x, worldPosition.y, worldPosition.z, uniformScale),
-                CellOpacityBend = new Vector4(cellCol, cellRow, Mathf.Clamp01(opacity), Mathf.Clamp01(bend)),
-                TintFlash = new Vector4(linearTint.r, linearTint.g, linearTint.b, Mathf.Clamp01(flash)),
-                FacingPaletteMirror = new Vector4(
-                    Mathf.Sin(yawRadians),
-                    Mathf.Cos(yawRadians),
-                    paletteRow,
-                    mirrorX ? -1f : 1f)
-            };
-        }
+        public Vector4 PosAndScale;      // xyz=脚底世界坐标, w=高度缩放
+        public Vector4 UvRect;           // 直传模式=xy(u0,v0)+zw(du,dv); GPU LUT 模式=x(trackIndex), y(phaseSeconds), z(cols), w(rows)
+        public Vector4 ColorAndFade;     // rgb=染色, a=LOD/淡入淡出透明度
+        public Vector4 FlipAndMeta;      // x=flipX(0/1), y=yawRad, z=aspectWidthOverHeight, w=paletteRow(<0 关闭)
     }
 
     /// <summary>
-    /// 零 GC Crowd GPU Instancing 批渲染器：
-    /// 使用预分配固定数组 + CPU 视锥剔除 + Structured GraphicsBuffer + Graphics.RenderMeshPrimitives，
-    /// 绕开 1023/64KB CBUFFER 限制与 SRP Batcher 冲突，把数百名群演实例压成单次 Draw Call。
+    /// 高密度像素人群 GPU Instancing 批渲染器（DrawMeshInstancedProcedural）：
+    /// 支持经典 UV 直传与 GPU Frame-LUT 零 CPU 帧表采样双模式，零每帧 GC。
     /// </summary>
     public sealed class CrowdGpuAnimBatcher : IDisposable
     {
-        public static readonly int InstancesBufferId = Shader.PropertyToID("_ZeroCrowdInstances");
+        private static readonly int InstancesId = Shader.PropertyToID("_ZeroCrowdInstances");
+        private static readonly int TracksId = Shader.PropertyToID("_ZeroAnimTracks");
+        private static readonly int FramesId = Shader.PropertyToID("_ZeroAnimFrames");
+        private static readonly int UseGpuLutId = Shader.PropertyToID("_ZeroUseGpuFrameLut");
 
-        private readonly Plane[] _frustumPlanes = new Plane[6];
-        private readonly MaterialPropertyBlock _propertyBlock = new MaterialPropertyBlock();
-        private CrowdGpuAnimInstance[] _cpuBuffer;
-        private GraphicsBuffer _gpuBuffer;
-        private int _count;
-        private Vector3 _boundsMin;
-        private Vector3 _boundsMax;
-        private bool _hasFrustum;
-        private bool _disposed;
+        private readonly MaterialPropertyBlock _mpb = new();
+        private Mesh _quadMesh;
+        private GraphicsBuffer _instanceBuffer, _gpuTracksBuffer, _gpuFramesBuffer;
+        private CrowdGpuInstanceData[] _cpuStaging;
+        private int _capacity, _count;
+        private bool _hasGpuLut, _disposed;
 
-        public int Capacity => _cpuBuffer.Length;
+        public int Capacity => _capacity;
         public int Count => _count;
+        public bool HasGpuFrameLut => _hasGpuLut;
+        public static int InstanceStrideBytes => Marshal.SizeOf<CrowdGpuInstanceData>();
 
         public CrowdGpuAnimBatcher(int initialCapacity = 256)
         {
-            int cap = Mathf.Max(16, initialCapacity);
-            _cpuBuffer = new CrowdGpuAnimInstance[cap];
+            EnsureCapacity(Mathf.Max(16, initialCapacity));
+            _quadMesh = BuildFootPivotedQuad();
         }
 
-        /// <summary>每帧提交前重置计数并可选更新相机视锥平面（零分配）。</summary>
-        public void BeginFrame(Camera cullCamera = null)
+        /// <summary>将扁平 AnimLibraryBlob 帧表一次上传至 GPU StructuredBuffer（开启 GPU 帧表 LUT 模式）。</summary>
+        public void BindGpuFrameLut(AnimLibraryBlob library)
         {
-            _count = 0;
-            _boundsMin = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
-            _boundsMax = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+            ReleaseLutBuffers();
+            if (library == null) return;
+            library.BuildGpuFrameLut(out AnimGpuTrackDesc[] tracks, out AnimGpuFrameEntry[] frames);
+            if (tracks.Length == 0 || frames.Length == 0) return;
 
-            if (cullCamera != null)
-            {
-                GeometryUtility.CalculateFrustumPlanes(cullCamera, _frustumPlanes);
-                _hasFrustum = true;
-            }
-            else
-            {
-                _hasFrustum = false;
-            }
+            _gpuTracksBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tracks.Length, Marshal.SizeOf<AnimGpuTrackDesc>());
+            _gpuTracksBuffer.SetData(tracks);
+            _gpuFramesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, frames.Length, Marshal.SizeOf<AnimGpuFrameEntry>());
+            _gpuFramesBuffer.SetData(frames);
+            _hasGpuLut = true;
         }
 
-        /// <summary>尝试提交一个角色实例（带快速包围球视锥剔除，零 GC）。</summary>
-        public bool TryAdd(in CrowdGpuAnimInstance instance, float cullRadius = 1.6f)
+        public void BeginFrame() => _count = 0;
+
+        public void AddInstance(in CrowdGpuInstanceData data)
         {
-            if (_disposed)
-            {
-                return false;
-            }
-
-            Vector3 center = new Vector3(
-                instance.PositionScale.x,
-                instance.PositionScale.y + Mathf.Max(0.5f, cullRadius * 0.5f),
-                instance.PositionScale.z);
-
-            if (_hasFrustum && !IsSphereInsideFrustum(center, cullRadius))
-            {
-                return false;
-            }
-
-            EnsureCpuCapacity(_count + 1);
-            _cpuBuffer[_count++] = instance;
-
-            Vector3 pad = new Vector3(cullRadius, cullRadius, cullRadius);
-            _boundsMin = Vector3.Min(_boundsMin, center - pad);
-            _boundsMax = Vector3.Max(_boundsMax, center + pad);
-            return true;
+            if (_disposed) return;
+            if (_count >= _capacity) EnsureCapacity(_capacity * 2);
+            _cpuStaging[_count++] = data;
         }
 
-        /// <summary>上传本帧可见实例至 GPU 并以单次过程化合批提交给 URP。</summary>
-        public int Submit(
-            Mesh quadMesh,
-            Material crowdMaterial,
-            int layer = 0,
-            ShadowCastingMode shadowCastingMode = ShadowCastingMode.TwoSided,
-            bool receiveShadows = true,
-            Camera targetCamera = null)
+        /// <summary>GPU Frame-LUT 快速写入：CPU 只写位置与相位，零帧表二分查表。</summary>
+        public void AddGpuLutInstance(
+            Vector3 footWorldPos, float worldHeight, float aspectWidthOverHeight,
+            int trackIndex, float phaseSeconds, int atlasCols, int atlasRows,
+            bool flipX, float yawRad, Color tint, float alpha = 1f, float paletteRow = -1f)
         {
-            if (_disposed || _count <= 0 || quadMesh == null || crowdMaterial == null)
+            AddInstance(new CrowdGpuInstanceData
             {
-                return 0;
-            }
-
-            EnsureGpuBuffer(_count);
-            _gpuBuffer.SetData(_cpuBuffer, 0, 0, _count);
-            _propertyBlock.SetBuffer(InstancesBufferId, _gpuBuffer);
-
-            Bounds worldBounds = new Bounds((_boundsMin + _boundsMax) * 0.5f, Vector3.Max(Vector3.one, _boundsMax - _boundsMin));
-            Graphics.DrawMeshInstancedProcedural(
-                quadMesh,
-                0,
-                crowdMaterial,
-                worldBounds,
-                _count,
-                _propertyBlock,
-                shadowCastingMode,
-                receiveShadows,
-                layer,
-                targetCamera);
-            return _count;
+                PosAndScale = new Vector4(footWorldPos.x, footWorldPos.y, footWorldPos.z, worldHeight),
+                UvRect = new Vector4(trackIndex, phaseSeconds, Mathf.Max(1, atlasCols), Mathf.Max(1, atlasRows)),
+                ColorAndFade = new Vector4(tint.r, tint.g, tint.b, Mathf.Clamp01(alpha)),
+                FlipAndMeta = new Vector4(flipX ? 1f : 0f, yawRad, aspectWidthOverHeight, paletteRow)
+            });
         }
 
-        public ReadOnlySpan<CrowdGpuAnimInstance> GetVisibleSlice() => new ReadOnlySpan<CrowdGpuAnimInstance>(_cpuBuffer, 0, _count);
+        public void Submit(Material material, Bounds worldBounds, Camera targetCamera = null, int layer = 0,
+            UnityEngine.Rendering.ShadowCastingMode castShadows = UnityEngine.Rendering.ShadowCastingMode.On,
+            bool receiveShadows = true, bool useGpuFrameLut = false)
+        {
+            if (_disposed || _count <= 0 || material == null || _quadMesh == null) return;
+            _instanceBuffer.SetData(_cpuStaging, 0, 0, _count);
+            _mpb.Clear();
+            _mpb.SetBuffer(InstancesId, _instanceBuffer);
+            bool lutOn = useGpuFrameLut && _hasGpuLut && _gpuTracksBuffer != null && _gpuFramesBuffer != null;
+            _mpb.SetFloat(UseGpuLutId, lutOn ? 1f : 0f);
+            if (lutOn)
+            {
+                _mpb.SetBuffer(TracksId, _gpuTracksBuffer);
+                _mpb.SetBuffer(FramesId, _gpuFramesBuffer);
+            }
+            Graphics.DrawMeshInstancedProcedural(_quadMesh, 0, material, worldBounds, _count, _mpb,
+                castShadows, receiveShadows, layer, targetCamera);
+        }
 
         public void Dispose()
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            if (_disposed) return;
             _disposed = true;
-            _count = 0;
-            _gpuBuffer?.Dispose();
-            _gpuBuffer = null;
+            _instanceBuffer?.Release(); _instanceBuffer = null;
+            ReleaseLutBuffers();
+            if (_quadMesh != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(_quadMesh);
+                else UnityEngine.Object.DestroyImmediate(_quadMesh);
+                _quadMesh = null;
+            }
         }
 
-        private bool IsSphereInsideFrustum(Vector3 center, float radius)
+        private void ReleaseLutBuffers()
         {
-            for (int i = 0; i < 6; i++)
-            {
-                if (_frustumPlanes[i].GetDistanceToPoint(center) < -radius)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            _gpuTracksBuffer?.Release(); _gpuTracksBuffer = null;
+            _gpuFramesBuffer?.Release(); _gpuFramesBuffer = null;
+            _hasGpuLut = false;
         }
 
-        private void EnsureCpuCapacity(int required)
+        private void EnsureCapacity(int required)
         {
-            if (required <= _cpuBuffer.Length)
-            {
-                return;
-            }
-
-            int next = _cpuBuffer.Length;
-            while (next < required)
-            {
-                next <<= 1;
-            }
-
-            Array.Resize(ref _cpuBuffer, next);
+            if (required <= _capacity && _instanceBuffer != null) return;
+            int next = Math.Max(16, required);
+            var arr = new CrowdGpuInstanceData[next];
+            if (_cpuStaging != null && _count > 0) Array.Copy(_cpuStaging, arr, _count);
+            _cpuStaging = arr;
+            _instanceBuffer?.Release();
+            _instanceBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, next, InstanceStrideBytes);
+            _capacity = next;
         }
 
-        private void EnsureGpuBuffer(int required)
+        private static Mesh BuildFootPivotedQuad()
         {
-            if (_gpuBuffer != null && _gpuBuffer.count >= required)
-            {
-                return;
-            }
-
-            int next = _gpuBuffer != null ? _gpuBuffer.count : 256;
-            while (next < required)
-            {
-                next <<= 1;
-            }
-
-            _gpuBuffer?.Dispose();
-            _gpuBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, next, CrowdGpuAnimInstance.StrideBytes);
+            var mesh = new Mesh { name = "ZeroCrowdFootQuad", hideFlags = HideFlags.HideAndDontSave };
+            mesh.SetVertices(new[] { new Vector3(-0.5f, 0f, 0f), new Vector3(0.5f, 0f, 0f), new Vector3(0.5f, 1f, 0f), new Vector3(-0.5f, 1f, 0f) });
+            mesh.SetUVs(0, new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f) });
+            mesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0, false);
+            mesh.bounds = new Bounds(new Vector3(0f, 0.5f, 0f), new Vector3(1f, 1f, 0.1f));
+            mesh.UploadMeshData(true);
+            return mesh;
         }
     }
 }

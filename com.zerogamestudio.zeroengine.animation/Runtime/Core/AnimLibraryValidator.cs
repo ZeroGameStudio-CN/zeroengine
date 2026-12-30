@@ -3,27 +3,14 @@ using System.Collections.Generic;
 
 namespace ZeroEngine.Animation.Core
 {
-    public enum AnimValidationSeverity : byte
-    {
-        Warning = 0,
-        Error = 1
-    }
+    public enum AnimValidationSeverity : byte { Warning = 0, Error = 1 }
 
     public readonly struct AnimValidationIssue
     {
-        public AnimValidationSeverity Severity { get; }
-        public string Code { get; }
-        public string Path { get; }
-        public string Message { get; }
-
-        public AnimValidationIssue(AnimValidationSeverity severity, string code, string path, string message)
-        {
-            Severity = severity;
-            Code = code ?? string.Empty;
-            Path = path ?? string.Empty;
-            Message = message ?? string.Empty;
-        }
-
+        public readonly AnimValidationSeverity Severity;
+        public readonly string Code, Path, Message;
+        public AnimValidationIssue(AnimValidationSeverity s, string code, string path, string msg)
+        { Severity = s; Code = code ?? string.Empty; Path = path ?? string.Empty; Message = msg ?? string.Empty; }
         public override string ToString() => $"[{Severity}:{Code}] {Path}: {Message}";
     }
 
@@ -36,397 +23,181 @@ namespace ZeroEngine.Animation.Core
 
     public sealed class AnimValidationResult
     {
-        public IReadOnlyList<AnimValidationIssue> Issues => _issues;
-        public bool HasErrors { get; }
+        public readonly AnimValidationIssue[] Issues;
+        public readonly bool HasErrors;
         public bool IsValid => !HasErrors;
-
-        private readonly AnimValidationIssue[] _issues;
-
         public AnimValidationResult(List<AnimValidationIssue> issues)
         {
-            _issues = issues == null || issues.Count == 0
-                ? Array.Empty<AnimValidationIssue>()
-                : issues.ToArray();
-
-            bool hasErrors = false;
-            for (int i = 0; i < _issues.Length; i++)
-            {
-                if (_issues[i].Severity == AnimValidationSeverity.Error)
-                {
-                    hasErrors = true;
-                    break;
-                }
-            }
-
-            HasErrors = hasErrors;
+            Issues = issues == null || issues.Count == 0 ? Array.Empty<AnimValidationIssue>() : issues.ToArray();
+            for (int i = 0; i < Issues.Length; i++) if (Issues[i].Severity == AnimValidationSeverity.Error) { HasErrors = true; break; }
         }
     }
 
-    /// <summary>纯 C# 静态动画库校验器（可用于导入门禁、CI 检查与纯 .NET 单测）。</summary>
+    /// <summary>扁平 AnimLibraryBlob 静态校验器（导入门禁 / CI / 纯 .NET 共用）。</summary>
     public static class AnimLibraryValidator
     {
-        public static AnimValidationResult Validate(AnimLibraryDef library, AnimValidationOptions options = null)
+        public static AnimValidationResult Validate(AnimLibraryBlob lib, AnimValidationOptions opt = null)
         {
             var issues = new List<AnimValidationIssue>();
-            if (library == null)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "LIB_NULL", "$", "动画库不能为空。"));
-                return new AnimValidationResult(issues);
-            }
+            if (lib == null) { Err(issues, "LIB_NULL", "$", "动画库不能为空。"); return new AnimValidationResult(issues); }
+            if (lib.SchemaVersion != AnimLibraryBlob.CurrentSchemaVersion)
+                Err(issues, "UNSUPPORTED_SCHEMA", "$.schemaVersion", $"仅支持 schemaVersion={AnimLibraryBlob.CurrentSchemaVersion}。");
+            if (!lib.LibraryId.IsValid || !AnimStableId.IsValidCanonicalId(lib.LibraryId.Raw))
+                Err(issues, "INVALID_LIBRARY_ID", "$.libraryId", $"无效 libraryId：{lib.LibraryId.Raw}");
 
-            if (library.SchemaVersion != AnimLibraryDef.CurrentSchemaVersion)
-            {
-                issues.Add(new AnimValidationIssue(
-                    AnimValidationSeverity.Error,
-                    "UNSUPPORTED_SCHEMA",
-                    "$.schemaVersion",
-                    $"仅支持 schemaVersion={AnimLibraryDef.CurrentSchemaVersion}，当前为 {library.SchemaVersion}。"));
-            }
+            if (lib.Atlases == null || lib.Atlases.Length == 0) Err(issues, "ATLAS_MISSING", "$.atlas", "缺少图集配置。");
+            else for (int a = 0; a < lib.Atlases.Length; a++) ValidateAtlas(in lib.Atlases[a], a == 0 ? "$.atlas" : $"$.additionalAtlases[{a - 1}]", issues);
 
-            if (!library.LibraryId.IsValid || !AnimStableId.IsValidCanonicalId(library.LibraryId.Raw))
-            {
-                issues.Add(new AnimValidationIssue(
-                    AnimValidationSeverity.Error,
-                    "INVALID_LIBRARY_ID",
-                    "$.libraryId",
-                    $"libraryId 必须是规范小写语义 ID：{library.LibraryId.Raw}"));
-            }
-
-            ValidateAtlas(library.Atlas, issues);
-            ValidateClips(library, options, issues);
-
+            ValidateClips(lib, opt, issues);
             return new AnimValidationResult(issues);
         }
 
-        private static void ValidateAtlas(AnimAtlasSpec atlas, List<AnimValidationIssue> issues)
+        private static void ValidateAtlas(in AnimAtlasBlob atlas, string p, List<AnimValidationIssue> issues)
         {
-            if (atlas == null)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "ATLAS_MISSING", "$.atlas", "缺少图集基线配置 atlas。"));
-                return;
-            }
+            if (float.IsNaN(atlas.PixelsPerUnit) || float.IsInfinity(atlas.PixelsPerUnit) || atlas.PixelsPerUnit <= 0f)
+                Err(issues, "INVALID_PPU", p + ".pixelsPerUnit", "pixelsPerUnit 必须为有限正数。");
+            if (atlas.CanvasWidth <= 0 || atlas.CanvasHeight <= 0) Err(issues, "INVALID_CANVAS", p + ".canvas", "画布宽高必须大于 0。");
+            if (atlas.Columns <= 0 || atlas.Rows <= 0) Err(issues, "INVALID_GRID", p + ".grid", "行列数必须大于 0。");
+            if (atlas.FootRow < 0 || atlas.FootRow >= atlas.CanvasHeight) Err(issues, "INVALID_FOOT_ROW", p + ".footRow", "footRow 越界。");
 
-            if (!IsFinite(atlas.PixelsPerUnit) || atlas.PixelsPerUnit <= 0f)
+            int expW = atlas.CanvasWidth * atlas.Columns, expH = atlas.CanvasHeight * atlas.Rows;
+            if (atlas.SecondaryMaps == null) return;
+            for (int i = 0; i < atlas.SecondaryMaps.Length; i++)
             {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_PPU", "$.atlas.pixelsPerUnit", "pixelsPerUnit 必须为有限正数。"));
-            }
-
-            if (atlas.CanvasWidth <= 0 || atlas.CanvasHeight <= 0)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_CANVAS", "$.atlas.canvas", "canvasWidth 与 canvasHeight 必须大于 0。"));
-            }
-
-            if (atlas.Columns <= 0 || atlas.Rows <= 0)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_GRID", "$.atlas.grid", "columns 与 rows 必须大于 0。"));
-            }
-
-            if (atlas.FootRow < 0 || atlas.FootRow >= atlas.CanvasHeight)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_FOOT_ROW", "$.atlas.footRow", "footRow 超出画布高度范围。"));
-            }
-
-            int expectedAtlasW = atlas.CanvasWidth * atlas.Columns;
-            int expectedAtlasH = atlas.CanvasHeight * atlas.Rows;
-            for (int i = 0; i < atlas.SecondaryMaps.Count; i++)
-            {
-                AnimSecondaryMapSpec map = atlas.SecondaryMaps[i];
-                string path = $"$.atlas.secondaryMaps[{i}]";
-                if (string.IsNullOrWhiteSpace(map.AssetPath))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "SECONDARY_MAP_EMPTY_PATH", path, "附加贴图路径不能为空。"));
-                }
-
-                if (map.Kind != AnimSecondaryMapKind.Palette
-                    && ((map.ExpectedWidth > 0 && map.ExpectedWidth != expectedAtlasW)
-                        || (map.ExpectedHeight > 0 && map.ExpectedHeight != expectedAtlasH)))
-                {
-                    issues.Add(new AnimValidationIssue(
-                        AnimValidationSeverity.Error,
-                        "SECONDARY_MAP_SIZE_MISMATCH",
-                        path,
-                        $"附加贴图预期尺寸 {map.ExpectedWidth}x{map.ExpectedHeight} 与主图集 {expectedAtlasW}x{expectedAtlasH} 不一致。"));
-                }
+                ref AnimSecondaryMapBlob m = ref atlas.SecondaryMaps[i];
+                string mp = $"{p}.secondaryMaps[{i}]";
+                if (string.IsNullOrWhiteSpace(m.AssetPath)) Err(issues, "SECONDARY_MAP_EMPTY_PATH", mp, "附加贴图路径不能为空。");
+                if (m.Kind != AnimSecondaryMapKind.Palette
+                    && ((m.ExpectedWidth > 0 && m.ExpectedWidth != expW) || (m.ExpectedHeight > 0 && m.ExpectedHeight != expH)))
+                    Err(issues, "SECONDARY_MAP_SIZE_MISMATCH", mp, $"附加贴图尺寸 {m.ExpectedWidth}x{m.ExpectedHeight} 与主图集 {expW}x{expH} 不一致。");
             }
         }
 
-        private static void ValidateClips(AnimLibraryDef library, AnimValidationOptions options, List<AnimValidationIssue> issues)
+        private static void ValidateClips(AnimLibraryBlob lib, AnimValidationOptions opt, List<AnimValidationIssue> issues)
         {
-            if (library.Clips.Count == 0)
+            if (lib.Clips == null || lib.Clips.Length == 0) { Err(issues, "CLIPS_EMPTY", "$.clips", "至少需要定义一个动作。"); return; }
+
+            var seen = new Dictionary<uint, string>();
+            for (int i = 0; i < lib.Clips.Length; i++)
             {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "CLIPS_EMPTY", "$.clips", "动画库至少需要定义一个动作。"));
-                return;
+                ref AnimClipBlob c = ref lib.Clips[i];
+                string cp = $"$.clips[{i}]";
+                if (!c.ClipId.IsValid || !AnimStableId.IsValidCanonicalId(c.ClipId.Raw)) Err(issues, "INVALID_CLIP_ID", cp + ".clipId", $"无效 clipId：{c.ClipId.Raw}");
+                else if (seen.TryGetValue(c.ClipId.Hash, out string prev))
+                    Err(issues, string.Equals(prev, c.ClipId.Raw, StringComparison.Ordinal) ? "DUPLICATE_CLIP_ID" : "CLIP_HASH_COLLISION", cp + ".clipId", $"动作 ID 冲突：{c.ClipId.Raw}");
+                else seen.Add(c.ClipId.Hash, c.ClipId.Raw);
+
+                if (double.IsNaN(c.MetersPerCycle) || double.IsInfinity(c.MetersPerCycle) || c.MetersPerCycle < 0d)
+                    Err(issues, "INVALID_STRIDE", cp + ".metersPerCycle", "metersPerCycle 必须为非负有限值。");
+                if (opt != null && opt.RequireProductionReady && c.IsPlaceholder)
+                    Err(issues, "PLACEHOLDER_IN_PRODUCTION", cp, $"正式发布门禁拒绝占位动作：{c.ClipId.Raw}");
+                if (opt != null && opt.RequireOffensiveContactMarker && c.IsOffensive && !lib.ClipHasMarker(i, AnimKnownIds.MarkerContact))
+                    Err(issues, "MISSING_OFFENSIVE_CONTACT", cp, $"进攻动作缺少 contact 标记：{c.ClipId.Raw}");
+
+                ValidateTracks(lib, in c, cp, issues);
+                ValidateMarkersAndWindows(lib, in c, cp, issues);
             }
 
-            var seenIds = new Dictionary<uint, string>();
-            for (int i = 0; i < library.Clips.Count; i++)
-            {
-                AnimClipDef clip = library.Clips[i];
-                string path = $"$.clips[{i}]";
-                if (clip == null)
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "CLIP_NULL", path, "动作定义不能为空。"));
-                    continue;
-                }
+            lib.EnsureIndices();
+            ValidateChains(lib, issues);
 
-                if (!clip.ClipId.IsValid || !AnimStableId.IsValidCanonicalId(clip.ClipId.Raw))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_CLIP_ID", path + ".clipId", $"无效的语义动作 ID：{clip.ClipId.Raw}"));
-                }
-                else if (seenIds.TryGetValue(clip.ClipId.Hash, out string existingRaw))
-                {
-                    string code = string.Equals(existingRaw, clip.ClipId.Raw, StringComparison.Ordinal)
-                        ? "DUPLICATE_CLIP_ID"
-                        : "CLIP_HASH_COLLISION";
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, code, path + ".clipId", $"动作 ID 冲突：{clip.ClipId.Raw} 与 {existingRaw}。"));
-                }
-                else
-                {
-                    seenIds.Add(clip.ClipId.Hash, clip.ClipId.Raw);
-                }
-
-                if (!IsFinite(clip.MetersPerCycle) || clip.MetersPerCycle < 0d)
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_STRIDE", path + ".metersPerCycle", "metersPerCycle 必须为非负有限值。"));
-                }
-
-                if (options != null && options.RequireProductionReady && clip.IsPlaceholder)
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "PLACEHOLDER_IN_PRODUCTION", path, $"正式发布门禁拒绝占位动作：{clip.ClipId.Raw}。"));
-                }
-
-                if (options != null && options.RequireOffensiveContactMarker && clip.IsOffensive && !clip.HasMarker(AnimKnownIds.MarkerContact))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "MISSING_OFFENSIVE_CONTACT", path, $"进攻动作缺少 contact 命中帧标记：{clip.ClipId.Raw}。"));
-                }
-
-                ValidateTracks(library.Atlas, clip, path, issues);
-                ValidateMarkersAndWindows(clip, path, issues);
-            }
-
-            ValidateEnterExitChains(library, issues);
-
-            if (options?.RequiredClipIds != null)
-            {
-                for (int i = 0; i < options.RequiredClipIds.Count; i++)
-                {
-                    AnimStableId req = options.RequiredClipIds[i];
-                    if (!library.TryGetClip(req, out _))
-                    {
-                        issues.Add(new AnimValidationIssue(
-                            AnimValidationSeverity.Error,
-                            "MISSING_REQUIRED_CLIP",
-                            "$.clips",
-                            $"缺少必需语义动作：{req}。"));
-                    }
-                }
-            }
+            if (opt?.RequiredClipIds != null)
+                for (int i = 0; i < opt.RequiredClipIds.Count; i++)
+                    if (!lib.TryGetClipIndex(opt.RequiredClipIds[i], out _))
+                        Err(issues, "MISSING_REQUIRED_CLIP", "$.clips", $"缺少必需动作：{opt.RequiredClipIds[i]}");
         }
 
-        private static void ValidateTracks(AnimAtlasSpec atlas, AnimClipDef clip, string clipPath, List<AnimValidationIssue> issues)
+        private static void ValidateTracks(AnimLibraryBlob lib, in AnimClipBlob clip, string cp, List<AnimValidationIssue> issues)
         {
-            if (clip.Tracks.Count == 0)
+            if (clip.TrackCount <= 0) { Err(issues, "TRACKS_EMPTY", cp + ".tracks", $"动作 {clip.ClipId.Raw} 缺少方向轨。"); return; }
+            if (clip.DirectionMode == AnimDirectionMode.Single && clip.TrackCount != 1)
+                Err(issues, "SINGLE_TRACK_COUNT", cp + ".tracks", $"Single 模式只能有 1 条轨道。");
+
+            var seenDir = new HashSet<AnimDirection8>();
+            int tEnd = Math.Min(lib.Tracks.Length, clip.TrackStart + clip.TrackCount);
+            for (int t = Math.Max(0, clip.TrackStart); t < tEnd; t++)
             {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "TRACKS_EMPTY", clipPath + ".tracks", $"动作 {clip.ClipId.Raw} 至少需要一条方向轨。"));
-                return;
-            }
-
-            if (clip.DirectionMode == AnimDirectionMode.Single && clip.Tracks.Count != 1)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "SINGLE_TRACK_COUNT", clipPath + ".tracks", $"Single 方向模式只能有 1 条轨道，当前为 {clip.Tracks.Count}。"));
-            }
-
-            var seenDirections = new HashSet<AnimDirection8>();
-            for (int t = 0; t < clip.Tracks.Count; t++)
-            {
-                AnimDirectionTrackDef track = clip.Tracks[t];
-                string trackPath = $"{clipPath}.tracks[{t}]";
-                if (track == null)
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "TRACK_NULL", trackPath, "方向轨不能为空。"));
-                    continue;
-                }
-
-                if (!Enum.IsDefined(typeof(AnimDirection8), track.Direction))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_DIRECTION", trackPath, $"方向枚举值越界：{track.Direction}。"));
-                    continue;
-                }
-
-                if (!seenDirections.Add(track.Direction))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "DUPLICATE_DIRECTION", trackPath, $"动作 {clip.ClipId.Raw} 存在重复方向轨：{track.Direction}。"));
-                }
-
+                ref AnimTrackBlob tr = ref lib.Tracks[t];
+                string tp = $"{cp}.tracks[{t - clip.TrackStart}]";
+                if (!Enum.IsDefined(typeof(AnimDirection8), tr.Direction)) { Err(issues, "INVALID_DIRECTION", tp, "方向枚举越界。"); continue; }
+                if (!seenDir.Add(tr.Direction)) Err(issues, "DUPLICATE_DIRECTION", tp, $"重复方向轨：{tr.Direction}");
                 if (clip.DirectionMode == AnimDirectionMode.Four
-                    && track.Direction != AnimDirection8.North
-                    && track.Direction != AnimDirection8.East
-                    && track.Direction != AnimDirection8.South
-                    && track.Direction != AnimDirection8.West)
+                    && tr.Direction != AnimDirection8.North && tr.Direction != AnimDirection8.East
+                    && tr.Direction != AnimDirection8.South && tr.Direction != AnimDirection8.West)
+                    Err(issues, "NON_CARDINAL_IN_FOUR_MODE", tp, $"Four 模式不允许斜向轨道：{tr.Direction}");
+                if (tr.FrameCount <= 0) { Err(issues, "FRAMES_EMPTY", tp + ".frames", "帧序列为空。"); continue; }
+
+                bool hasAtlas = lib.TryGetAtlas(tr.AtlasIndex, out AnimAtlasBlob atlas);
+                if (!hasAtlas) Err(issues, "ATLAS_INDEX_OUT_OF_RANGE", tp + ".atlasIndex", $"图集索引越界：{tr.AtlasIndex}");
+
+                int fEnd = Math.Min(lib.Frames.Length, tr.FrameStart + tr.FrameCount);
+                for (int f = Math.Max(0, tr.FrameStart); f < fEnd; f++)
                 {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "NON_CARDINAL_IN_FOUR_MODE", trackPath, $"Four 方向模式不允许斜向轨道：{track.Direction}。"));
-                }
+                    ref AnimFrameBlob fr = ref lib.Frames[f];
+                    string fp = $"{tp}.frames[{f - tr.FrameStart}]";
+                    if (fr.DurationMs <= 0) Err(issues, "NON_POSITIVE_DURATION", fp + ".durationMs", "帧时长必须 > 0 ms。");
+                    if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
+                    else if (hasAtlas && atlas.Columns > 0 && atlas.Rows > 0 && (fr.CellCol >= atlas.Columns || fr.CellRow >= atlas.Rows))
+                        Err(issues, "CELL_OUT_OF_BOUNDS", fp, $"坐标 ({fr.CellCol},{fr.CellRow}) 超出网格 {atlas.Columns}x{atlas.Rows}。");
+                    if (float.IsNaN(fr.RootDeltaX) || float.IsInfinity(fr.RootDeltaX) || float.IsNaN(fr.RootDeltaY) || float.IsInfinity(fr.RootDeltaY))
+                        Err(issues, "INVALID_ROOT_DELTA", fp, "根运动增量必须为有限值。");
 
-                if (track.Frames.Count == 0)
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "FRAMES_EMPTY", trackPath + ".frames", $"方向轨 {track.Direction} 帧序列为空。"));
-                    continue;
-                }
-
-                for (int f = 0; f < track.Frames.Count; f++)
-                {
-                    AnimFrameDef frame = track.Frames[f];
-                    string framePath = $"{trackPath}.frames[{f}]";
-                    if (frame == null)
+                    int sEnd = Math.Min(lib.Sockets.Length, fr.SocketStart + fr.SocketCount);
+                    for (int s = Math.Max(0, fr.SocketStart); s < sEnd; s++)
                     {
-                        issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "FRAME_NULL", framePath, "帧定义不能为空。"));
-                        continue;
-                    }
-
-                    if (frame.DurationMs <= 0)
-                    {
-                        issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "NON_POSITIVE_DURATION", framePath + ".durationMs", $"帧时长必须大于 0 ms，当前为 {frame.DurationMs}。"));
-                    }
-
-                    if (frame.CellCol < 0 || frame.CellRow < 0)
-                    {
-                        issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "NEGATIVE_CELL", framePath, "图集格子坐标不能为负数。"));
-                    }
-                    else if (atlas != null && atlas.Columns > 0 && atlas.Rows > 0
-                        && (frame.CellCol >= atlas.Columns || frame.CellRow >= atlas.Rows))
-                    {
-                        issues.Add(new AnimValidationIssue(
-                            AnimValidationSeverity.Error,
-                            "CELL_OUT_OF_BOUNDS",
-                            framePath,
-                            $"图集坐标 ({frame.CellCol},{frame.CellRow}) 超出网格范围 {atlas.Columns}x{atlas.Rows}。"));
-                    }
-
-                    if (!IsFinite(frame.RootDeltaX) || !IsFinite(frame.RootDeltaY))
-                    {
-                        issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_ROOT_DELTA", framePath, "2D 根运动增量必须为有限值。"));
-                    }
-
-                    for (int s = 0; s < frame.Sockets.Count; s++)
-                    {
-                        AnimSocketDef socket = frame.Sockets[s];
-                        string socketPath = $"{framePath}.sockets[{s}]";
-                        if (!socket.SocketId.IsValid || !AnimStableId.IsValidCanonicalId(socket.SocketId.Raw))
-                        {
-                            issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_SOCKET_ID", socketPath, $"无效挂点 ID：{socket.SocketId.Raw}"));
-                        }
-
-                        if (!IsFinite(socket.X) || !IsFinite(socket.Y) || !IsFinite(socket.RotationDeg))
-                        {
-                            issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_SOCKET_VALUE", socketPath, "挂点坐标和角度必须为有限值。"));
-                        }
+                        ref AnimSocketBlob sk = ref lib.Sockets[s];
+                        if (!sk.SocketId.IsValid || !AnimStableId.IsValidCanonicalId(sk.SocketId.Raw))
+                            Err(issues, "INVALID_SOCKET_ID", $"{fp}.sockets[{s - fr.SocketStart}]", $"无效挂点 ID：{sk.SocketId.Raw}");
                     }
                 }
             }
         }
 
-        private static void ValidateMarkersAndWindows(AnimClipDef clip, string clipPath, List<AnimValidationIssue> issues)
+        private static void ValidateMarkersAndWindows(AnimLibraryBlob lib, in AnimClipBlob clip, string cp, List<AnimValidationIssue> issues)
         {
-            double maxDuration = clip.MinTrackDurationSeconds > 0d ? clip.MinTrackDurationSeconds : clip.PrimaryDurationSeconds;
-            for (int i = 0; i < clip.Markers.Count; i++)
+            double dur = clip.MinTrackDurationSeconds;
+            int mEnd = Math.Min(lib.Markers.Length, clip.MarkerStart + clip.MarkerCount);
+            for (int i = Math.Max(0, clip.MarkerStart); i < mEnd; i++)
             {
-                AnimMarkerDef marker = clip.Markers[i];
-                string path = $"{clipPath}.markers[{i}]";
-                if (!marker.MarkerId.IsValid || !AnimStableId.IsValidCanonicalId(marker.MarkerId.Raw))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_MARKER_ID", path, $"无效事件标记 ID：{marker.MarkerId.Raw}"));
-                }
-
-                if (!IsFinite(marker.TimeSeconds) || marker.TimeSeconds < 0d || (maxDuration > 0d && marker.TimeSeconds > maxDuration))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "MARKER_OUT_OF_RANGE", path, $"事件时间戳 {marker.TimeSeconds:F4}s 超出最短方向轨总时长 {maxDuration:F4}s。"));
-                }
+                ref AnimMarkerBlob m = ref lib.Markers[i];
+                string mp = $"{cp}.markers[{i - clip.MarkerStart}]";
+                if (!m.MarkerId.IsValid || !AnimStableId.IsValidCanonicalId(m.MarkerId.Raw)) Err(issues, "INVALID_MARKER_ID", mp, $"无效标记 ID：{m.MarkerId.Raw}");
+                if (double.IsNaN(m.TimeSeconds) || double.IsInfinity(m.TimeSeconds) || m.TimeSeconds < 0d || (dur > 0d && m.TimeSeconds > dur + 1e-6d))
+                    Err(issues, "MARKER_OUT_OF_RANGE", mp, $"标记时间 {m.TimeSeconds:F4}s 超出 [0, {dur:F4}]。");
             }
-
-            for (int i = 0; i < clip.Windows.Count; i++)
+            int wEnd = Math.Min(lib.Windows.Length, clip.WindowStart + clip.WindowCount);
+            for (int i = Math.Max(0, clip.WindowStart); i < wEnd; i++)
             {
-                AnimWindowDef window = clip.Windows[i];
-                string path = $"{clipPath}.windows[{i}]";
-                if (!window.WindowId.IsValid || !AnimStableId.IsValidCanonicalId(window.WindowId.Raw))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "INVALID_WINDOW_ID", path, $"无效判定窗口 ID：{window.WindowId.Raw}"));
-                }
-
-                if (!IsFinite(window.StartSeconds) || !IsFinite(window.EndSeconds)
-                    || window.StartSeconds < 0d
-                    || window.EndSeconds <= window.StartSeconds
-                    || (maxDuration > 0d && window.EndSeconds > maxDuration))
-                {
-                    issues.Add(new AnimValidationIssue(
-                        AnimValidationSeverity.Error,
-                        "WINDOW_OUT_OF_RANGE",
-                        path,
-                        $"判定窗口 [{window.StartSeconds:F4}, {window.EndSeconds:F4}] 非法或超出最短方向轨总时长 {maxDuration:F4}s。"));
-                }
+                ref AnimWindowBlob w = ref lib.Windows[i];
+                string wp = $"{cp}.windows[{i - clip.WindowStart}]";
+                if (!w.WindowId.IsValid || !AnimStableId.IsValidCanonicalId(w.WindowId.Raw)) Err(issues, "INVALID_WINDOW_ID", wp, $"无效窗口 ID：{w.WindowId.Raw}");
+                if (double.IsNaN(w.StartSeconds) || double.IsNaN(w.EndSeconds) || w.StartSeconds < 0d || w.EndSeconds < w.StartSeconds || (dur > 0d && w.EndSeconds > dur + 1e-6d))
+                    Err(issues, "WINDOW_OUT_OF_RANGE", wp, $"窗口 [{w.StartSeconds:F4}, {w.EndSeconds:F4}] 非法或越界。");
             }
         }
 
-        private static void ValidateEnterExitChains(AnimLibraryDef library, List<AnimValidationIssue> issues)
+        private static void ValidateChains(AnimLibraryBlob lib, List<AnimValidationIssue> issues)
         {
-            for (int i = 0; i < library.Clips.Count; i++)
+            for (int i = 0; i < lib.Clips.Length; i++)
             {
-                AnimClipDef clip = library.Clips[i];
-                if (clip == null)
-                {
-                    continue;
-                }
-
-                string path = $"$.clips[{i}]";
-                CheckChainTarget(library, clip, clip.EnterClipId, path + ".enterClipId", isEnter: true, issues);
-                CheckChainTarget(library, clip, clip.ExitClipId, path + ".exitClipId", isEnter: false, issues);
+                ref AnimClipBlob c = ref lib.Clips[i];
+                string cp = $"$.clips[{i}]";
+                CheckRef(lib, i, c.EnterClipId, c.EnterClipIndex, cp + ".enterClipId", "ENTER", issues);
+                CheckRef(lib, i, c.ExitClipId, c.ExitClipIndex, cp + ".exitClipId", "EXIT", issues);
             }
         }
 
-        private static void CheckChainTarget(
-            AnimLibraryDef library,
-            AnimClipDef origin,
-            AnimStableId targetId,
-            string path,
-            bool isEnter,
-            List<AnimValidationIssue> issues)
+        private static void CheckRef(AnimLibraryBlob lib, int selfIdx, AnimStableId targetId, int targetIdx, string path, string tag, List<AnimValidationIssue> issues)
         {
-            if (!targetId.IsValid)
-            {
-                return;
-            }
-
-            if (targetId == origin.ClipId)
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "TRANSITION_SELF_CYCLE", path, $"动作 {origin.ClipId.Raw} 不能指向自身。"));
-                return;
-            }
-
-            if (!library.TryGetClip(targetId, out AnimClipDef target))
-            {
-                issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "TRANSITION_TARGET_MISSING", path, $"过渡目标动作不存在：{targetId.Raw}。"));
-                return;
-            }
-
-            // 检测过渡链是否成环（最大遍历深度不超过动作总数）。
-            var visited = new HashSet<AnimStableId> { origin.ClipId };
-            AnimClipDef cursor = target;
-            while (cursor != null)
-            {
-                if (!visited.Add(cursor.ClipId))
-                {
-                    issues.Add(new AnimValidationIssue(AnimValidationSeverity.Error, "TRANSITION_CYCLE", path, $"动作 {origin.ClipId.Raw} 的过渡链存在环路。"));
-                    return;
-                }
-
-                AnimStableId nextId = isEnter ? cursor.EnterClipId : cursor.ExitClipId;
-                if (!nextId.IsValid || !library.TryGetClip(nextId, out cursor))
-                {
-                    break;
-                }
-            }
+            if (!targetId.IsValid) return;
+            if (targetIdx < 0) { Err(issues, $"MISSING_{tag}_CLIP", path, $"引用的 {tag} 动作不存在：{targetId.Raw}"); return; }
+            if (targetIdx == selfIdx) { Err(issues, "TRANSITION_SELF_CYCLE", path, "不允许自循环。"); return; }
+            ref AnimClipBlob t = ref lib.Clips[targetIdx];
+            if (t.LoopMode == AnimLoopMode.Loop) Err(issues, $"{tag}_CLIP_MUST_NOT_LOOP", path, $"{tag} 过渡动作不得为 Loop。");
+            if (t.EnterClipId.IsValid || t.ExitClipId.IsValid) Err(issues, "TRANSITION_CHAIN_DEPTH", path, $"{tag} 动作禁止嵌套过渡。");
         }
 
-        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
-        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        private static void Err(List<AnimValidationIssue> list, string code, string path, string msg)
+            => list.Add(new AnimValidationIssue(AnimValidationSeverity.Error, code, path, msg));
     }
 }

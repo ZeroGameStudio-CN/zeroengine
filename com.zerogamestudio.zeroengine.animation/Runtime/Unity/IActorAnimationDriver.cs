@@ -4,71 +4,68 @@ using ZeroEngine.Animation.Core;
 
 namespace ZeroEngine.Animation
 {
-    /// <summary>
-    /// 零 GC 角色单帧渲染姿态（直接供 URP pixel character renderer features、残影与状态叠加读取）。
-    /// </summary>
-    public readonly struct PixelFramePose
+    /// <summary>零 GC 程序化像素表现层（挤压拉伸、像素对齐受击震动、受击闪白、调色板行号）。</summary>
+    public readonly struct PixelJuiceState
     {
-        public bool IsValid { get; }
-        public Texture2D DiffuseTexture { get; }
-        public Texture2D NormalTexture { get; }
-        public Texture2D EmissionTexture { get; }
-        public Texture2D MaskTexture { get; }
-        public Rect UvRect { get; }
-        public Vector2 PivotNormalized { get; }
-        public Vector2 NativePixelSize { get; }
-        public float PixelsPerUnit { get; }
-        public bool FlipX { get; }
-        public bool InvertNormalTangentX { get; }
-        public Color Tint { get; }
-        public int SortingLayerId { get; }
-        public int SortingOrder { get; }
-        public AnimSampleResult Sample { get; }
+        public static readonly PixelJuiceState Identity = new PixelJuiceState(Vector2.one, Vector2.zero, 0f, -1f);
 
-        public PixelFramePose(
-            bool isValid,
-            Texture2D diffuseTexture,
-            Texture2D normalTexture,
-            Texture2D emissionTexture,
-            Texture2D maskTexture,
-            Rect uvRect,
-            Vector2 pivotNormalized,
-            Vector2 nativePixelSize,
-            float pixelsPerUnit,
-            bool flipX,
-            bool invertNormalTangentX,
-            Color tint,
-            int sortingLayerId,
-            int sortingOrder,
-            AnimSampleResult sample)
+        public readonly Vector2 ScaleMultiplier;
+        public readonly Vector2 PixelOffset;
+        public readonly float FlashAmount;
+        public readonly float PaletteRow;
+
+        public bool HasPaletteRow => PaletteRow >= 0f;
+
+        public PixelJuiceState(Vector2 scaleMultiplier, Vector2 pixelOffset, float flashAmount, float paletteRow = -1f)
         {
-            IsValid = isValid;
-            DiffuseTexture = diffuseTexture;
-            NormalTexture = normalTexture;
-            EmissionTexture = emissionTexture;
-            MaskTexture = maskTexture;
-            UvRect = uvRect;
-            PivotNormalized = pivotNormalized;
-            NativePixelSize = nativePixelSize;
-            PixelsPerUnit = pixelsPerUnit;
-            FlipX = flipX;
-            InvertNormalTangentX = invertNormalTangentX;
-            Tint = tint;
-            SortingLayerId = sortingLayerId;
-            SortingOrder = sortingOrder;
-            Sample = sample;
+            ScaleMultiplier = scaleMultiplier;
+            PixelOffset = pixelOffset;
+            FlashAmount = flashAmount;
+            PaletteRow = paletteRow;
         }
     }
 
-    /// <summary>统一像素帧姿态读取接口（Hero 后端实现，屏蔽 SpriteRenderer 耦合）。</summary>
+    /// <summary>零 GC 逐帧渲染姿态快照（直接对接 URP 渲染特性、法线贴图、调色板换色与像素 Juice）。</summary>
+    public readonly struct PixelFramePose
+    {
+        public readonly bool IsValid;
+        public readonly Texture2D DiffuseTexture;
+        public readonly Texture2D NormalTexture;
+        public readonly Texture2D EmissionTexture;
+        public readonly Texture2D MaskTexture;
+        public readonly Texture2D PaletteLutTexture;
+        public readonly Rect UvRect;
+        public readonly Vector2 PivotNormalized;
+        public readonly Vector2 NativePixelSize;
+        public readonly float PixelsPerUnit;
+        public readonly bool FlipX;
+        public readonly bool InvertNormalTangentX;
+        public readonly Color Tint;
+        public readonly int SortingLayerId;
+        public readonly int SortingOrder;
+        public readonly PixelJuiceState Juice;
+        public readonly AnimSampleResult Sample;
+
+        public PixelFramePose(
+            bool isValid, Texture2D diffuse, Texture2D normal, Texture2D emission, Texture2D mask,
+            Rect uvRect, Vector2 pivot, Vector2 nativeSize, float ppu, bool flipX, bool invertNormalX,
+            Color tint, int sortingLayerId, int sortingOrder, AnimSampleResult sample,
+            Texture2D paletteLut = null, PixelJuiceState? juice = null)
+        {
+            IsValid = isValid; DiffuseTexture = diffuse; NormalTexture = normal; EmissionTexture = emission;
+            MaskTexture = mask; PaletteLutTexture = paletteLut; UvRect = uvRect; PivotNormalized = pivot;
+            NativePixelSize = nativeSize; PixelsPerUnit = ppu; FlipX = flipX; InvertNormalTangentX = invertNormalX;
+            Tint = tint; SortingLayerId = sortingLayerId; SortingOrder = sortingOrder; Sample = sample;
+            Juice = juice ?? PixelJuiceState.Identity;
+        }
+    }
+
     public interface IPixelFramePoseSource
     {
         bool TryGetPixelFramePose(out PixelFramePose pose);
     }
 
-    /// <summary>
-    /// 业务层统一角色动画驱动窄接口（探索/战斗/演出/AI 仅依赖此契约，未来可扩展 Spine 或 3D PlayableGraph 适配器）。
-    /// </summary>
+    /// <summary>业务层与具体动画后端（逐帧 / 骨骼 / Spine）解耦的统一驱动契约。</summary>
     public interface IActorAnimationDriver
     {
         event Action<AnimActionHandle, AnimEndReason> ActionEnded;

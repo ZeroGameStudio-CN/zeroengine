@@ -1,29 +1,36 @@
 # ZeroEngine Animation (`com.zerogamestudio.zeroengine.animation`)
 
-Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework for HD-2D / pixel / stylized games in Unity 6, designed to replace heavy `AnimatorController` state graphs while keeping Unity Timeline, Cinemachine, and custom URP renderers first-class.
+Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework for HD-2D / pixel / stylized games in Unity 6, built with a DOTS-style flat Blob architecture to replace heavy `AnimatorController` state graphs while keeping Unity Timeline, Cinemachine, and custom URP renderers first-class.
 
-## Architecture
+## Architecture (v2.0 Lean & Superior)
 
-1. **Pure C# Deterministic Core (`ZeroEngine.Animation.Core`, `noEngineReferences: true`)**
+1. **Pure C# Deterministic Flat-Blob Core (`ZeroEngine.Animation.Core`, `noEngineReferences: true`)**
    - Zero Unity or third-party DLL dependencies (runs in Unity, headless servers, CI, and `.NET` portable tests).
-   - 3-layer arbitration: `Base < Action < ExternalOverrideLease` (with optional owner-liveness probe for deferred PlayableGraph teardown).
-   - `double` wrapped clocks, non-uniform per-frame durations (e.g. 85ms blink), `dt` sanitization, strict half-open `(prevTime, currTime]` marker collection with `maxLoops` burst cap, `Enter/Loop/Exit` phase transitions, combo cancel windows, distance-driven `MetersPerCycle` locomotion + `CarryNormalizedPhase`, `MirrorX` socket/rootDelta/normal-tangent flip, multiplicative `AnimSpeedLease` (including `0` hitstop), `ResetForPool()`, and `CaptureSnapshot()`/`RestoreSnapshot()`.
-   - Zero-dependency `.animlib` (UTF-8 JSON Schema v1) parser, SHA-256 `SourceHash`, and static validator (`RequireProductionReady`, `RequireOffensiveContactMarker`).
+   - **Flat `[Serializable]` `AnimLibraryBlob`**: Baked once at import time (`AnimLibScriptedImporter` v2) directly into `AnimLibraryAsset` -> **0 ms runtime JSON parsing and 0 GC cold-start**.
+   - **Multi-Atlas Support**: Primary atlas plus `additionalAtlases[]` and per-frame `atlasIndex` for multi-sheet characters without runtime repacking.
+   - **Unified `ClipSlot` 3-Layer Arbitration (`LayeredAnimPlayer`)**: `Base < Action < ExternalOverrideLease` (with owner-liveness probe, `double` wrapped clocks, non-uniform per-frame durations, `dt` sanitization, strict half-open `(prevTime, currTime]` marker collection with `maxLoops` burst cap, `Enter/Loop/Exit` phase transitions, combo cancel windows, distance-driven `MetersPerCycle` locomotion + `CarryNormalizedPhase`, `MirrorX` socket/rootDelta/normal-tangent flip, `AnimSpeedLease` hitstop, `ResetForPool()`, and `CaptureSnapshot()`/`RestoreSnapshot()`).
+   - **Symmetric Zero-Dependency Codec (`AnimLibraryJsonCodec`)**: Canonical `.animlib` JSON reader + serializer + SHA-256 `SourceHash` + Aseprite JSON geometry parser.
+   - **GPU Frame-LUT Export (`AnimLibraryBlob.BuildGpuFrameLut()`)**: Packs all tracks and cumulative frame tables into compact GPU structs for O(1) CPU crowd rendering.
 
 2. **Pluggable Unity Runtime (`ZeroEngine.Animation`)**
-   - Thin narrow contracts: `IActorAnimationDriver`, `IPixelFramePoseSource`, `PixelFramePose` (also compatible with future Spine or 3D `PlayableGraph` adapters).
-   - `PixelAnimationPlayerBehaviour`: Hero runtime host with optional `SpriteRenderer` flip mirror.
-   - `AnimLibraryAsset`: read-only imported asset storing canonical JSON, `SourceHash`, and paired textures.
-   - `AtlasResidencyService` & `IAtlasTextureLoader`: reference-counted async texture residency with stale-completion discard.
-   - `CrowdGpuAnimBatcher` + `ZeroCrowdGpuInstanced.shader`: 64-byte `CrowdGpuAnimInstance` + CPU frustum culling + `StructuredBuffer` + `Graphics.RenderMeshPrimitives` + 4-pass URP shader (`UniversalForwardOnly`, `ShadowCaster`, `DepthOnly`, `DepthNormalsOnly`) with 4×4 Bayer dithered AlphaClip.
+   - Thin narrow contracts: `IActorAnimationDriver`, `IPixelFramePoseSource`, `PixelFramePose`, `PixelJuiceState`.
+   - `PixelAnimationPlayerBehaviour`: Hero runtime host with `ExternalFlipXOverride`, built-in zero-GC **Pixel Juice** (`TriggerSquashStretch`, `TriggerShake`, `TriggerFlash`, `PaletteRow`), and **Paper-Doll multi-layer sync** (`PixelPaperDollLayer` syncing hair/cloak/weapon layers in lockstep).
+   - `AnimLibraryAsset`: Read-only imported asset storing baked `AnimLibraryBlob`, `SourceHash`, and paired primary/additional diffuse & normal textures.
+   - `AtlasResidencyService` & `IAtlasTextureLoader`: Reference-counted async texture residency with generation-guarded stale-completion discard.
+   - `CrowdGpuAnimBatcher` + `ZeroCrowdGpuInstanced.shader`:
+     - **True GPU Frame-LUT Mode (`BindGpuFrameLut` + `AddGpuLutInstance`)**: Uploads tracks & frames once to `StructuredBuffer`, evaluates non-uniform frame binary search on GPU (8 unrolled steps) -> zero per-agent CPU frame sampling.
+     - **GPU Palette Swap LUT (`_PaletteLutTex` + `paletteRow`)**: 1-pixel row color ramp remapping for instant faction/costume variants in the same instanced draw call.
+     - 4-pass URP 17 shader (`UniversalForwardOnly`, `ShadowCaster`, `DepthOnly`, `DepthNormalsOnly`) with 4×4 Bayer dithered AlphaClip.
 
 3. **Optional Adapters (Auto-Enabled via `versionDefines`, Zero Hard Dependencies)**
-   - `ZeroEngine.Animation.Timeline` (active when `com.unity.timeline >= 1.0.0` is installed): `PixelAnimTrack`, `PixelAnimPlayableAsset`, `PixelAnimMixerBehaviour` using `ExternalOverrideLease`.
-   - `ZeroEngine.Animation.Addressables` (active when `com.unity.addressables >= 1.0.0` is installed): `AddressablesAtlasTextureLoader`.
+   - `ZeroEngine.Animation.Timeline` (active when `com.unity.timeline >= 1.0.0`): `PixelAnimTrack`, `PixelAnimPlayableAsset`, `PixelAnimMixerBehaviour` using `ExternalOverrideLease`.
+   - `ZeroEngine.Animation.Addressables` (active when `com.unity.addressables >= 1.0.0`): `AddressablesAtlasTextureLoader`.
 
-4. **Single-Source Editor Importer & Audit (`ZeroEngine.Animation.Editor`)**
-   - `AnimLibScriptedImporter` (`[ScriptedImporter(1, "animlib")]`): imports `.animlib` directly into read-only `AnimLibraryAsset`, validating SHA-256, optional upstream Aseprite JSON geometry (`ctx.DependsOnSourceAsset`), and paired texture dimensions.
-   - `AnimLibAuditUtility`: project-wide `.animlib` schema, hash, and strict production gate audit.
+4. **Single-Source Editor Workflow (`ZeroEngine.Animation.Editor`)**
+   - `AnimLibScriptedImporter` (`[ScriptedImporter(2, "animlib")]`): Bakes `AnimLibraryBlob`, validates SHA-256, multi-atlas textures, and optional Aseprite JSON geometry.
+   - `AnimLibInspectorEditor`: Interactive `.animlib` Inspector with live sprite preview, Play/Pause/Scrub timeline, FPS control, and one-click `contact` marker & `window.cancel` authoring.
+   - `AnimLibAsepriteAutoSync`: `AssetPostprocessor` automatically syncing frame durations/rects from updated `.aseprite.json` files while preserving authored `markers`, `windows`, and `sockets`.
+   - `AnimLibAuditUtility`: Project-wide `.animlib` schema, hash, and strict production gate audit.
 
 ## Dependencies
 
@@ -31,11 +38,6 @@ Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework f
 - Optional integrations enabled automatically when present:
   - `com.unity.timeline` (`ZEROENGINE_TIMELINE`)
   - `com.unity.addressables` (`ZEROENGINE_ADDRESSABLES`)
-
-## Downstream Integration & Migration Notes
-
-- **TCE / Combat Integration**: Gameplay systems (e.g. `ZeroEngine.Combat` / `ZeroEngine.RPG` / `TceVisualDynamics`) should depend only on `IActorAnimationDriver` and await both `MarkerTriggered` (`contact`) and `ActionEnded(handle, reason)` so high-priority Break/Defeat preemption or pooling never deadlocks turn flow.
-- **Custom URP Renderers**: Read `PixelFramePose` via `IPixelFramePoseSource` to obtain `DiffuseTexture`, `NormalTexture`, `UvRect`, `FlipX`, and `InvertNormalTangentX` directly without requiring `SpriteRenderer.sprite`.
 
 ## Verification
 

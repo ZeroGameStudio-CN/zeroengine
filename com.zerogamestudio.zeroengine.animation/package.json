@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.animation",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "displayName": "ZeroEngine Animation",
-  "description": "Deterministic zero-GC 3-layer frame-by-frame animation core, Hero pose source, Crowd GPU instancing batcher, optional Timeline/Addressables adapters, and single-source .animlib ScriptedImporter.",
+  "description": "Lean flat-blob zero-GC 3-layer frame-by-frame animation core, import-time baked AnimLibraryBlob, multi-atlas hero poses, Pixel Juice & Paper-Doll layers, GPU Frame-LUT & Palette Swap crowd instancing, interactive Inspector marker editor, and Aseprite auto-sync.",
   "unity": "6000.6",
   "dependencies": {},
   "keywords": [
@@ -11,6 +11,8 @@
     "pixel",
     "hd2d",
     "gpu-instancing",
+    "gpu-lut",
+    "palette-swap",
     "deterministic"
   ],
   "author": {

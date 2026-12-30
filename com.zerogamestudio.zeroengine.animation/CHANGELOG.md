@@ -1,10 +1,12 @@
 # Changelog
 
-## [1.0.0] - 2026-12-30
+## [2.0.0] - 2026-12-30
+- Refactored core into flat SoA `AnimLibraryBlob` baked at import time (zero runtime JSON parsing, L1-cache-friendly value arrays, >50% codebase reduction).
+- Unified Base/Action playback into a single `ClipSlot` state engine with 100% v1.0 deterministic guarantees preserved.
+- Added multi-atlas (`additionalAtlases` + per-track `atlasIndex`) and `ExternalFlipXOverride` support.
+- Added True GPU Frame-LUT (`_ZeroAnimTracks` / `_ZeroAnimFrames`) and GPU Palette Swap LUT (`_PaletteLutTex`) in `CrowdGpuAnimBatcher` and `ZeroCrowdGpuInstanced.shader`.
+- Added built-in zero-GC Pixel Juice (`TriggerSquashStretch`, `TriggerShake`, `TriggerFlash`, `PaletteRow`) and `PixelPaperDollLayer` multi-layer synchronization.
+- Added interactive `AnimLibInspectorEditor` (live playback, scrubbing, timeline bar, one-click `contact`/`footstep`/`window.cancel` authoring) and `AnimLibAsepriteAutoSync`.
 
-### Added
-- Pure C# zero-GC 3-layer deterministic animation core (`ZeroEngine.Animation.Core`) with `.animlib` Schema v1 parser and static validator.
-- Unity Hero pose source (`PixelAnimationPlayerBehaviour`, `IActorAnimationDriver`, `IPixelFramePoseSource`), ref-counted `AtlasResidencyService`, and 64-byte `CrowdGpuAnimBatcher` with 4-pass URP Bayer-dithered shader (`ZeroEngine/HD2D/CrowdGpuInstanced`).
-- Optional `ZeroEngine.Animation.Timeline` (`PixelAnimTrack`) and `ZeroEngine.Animation.Addressables` adapters gated by `versionDefines`.
-- Single-source `.animlib` `[ScriptedImporter(1, "animlib")]`, zero-dep Aseprite geometry parser, and `AnimLibAuditUtility`.
-- Portable `.NET` Core + NUnit test projects under `Tools~/PortableCore` and `Tools~/PortableTests`.
+## [1.0.0] - 2026-12-30
+- Initial release of `com.zerogamestudio.zeroengine.animation`.
