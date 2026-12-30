@@ -3,8 +3,14 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.17.0
+- **当前版本** 2.18.0
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
+
+### 2.18.0 · 安全区与累计提示
+
+`ZeroEngine.UI.Hud.HudViewport` 把完整画布与屏幕安全区映射到同一个坐标系，提供锚点布局。将需避开的矩形数组传给 `IsObscured` 和 `TrySideLabel`，可检查目标遮挡并在两侧寻找标签位置。两侧都放不下时返回 false，调用方可保留图形并隐藏文字。
+
+`ZeroEngine.UI.Toast.CountedToastLane` 使用项目传入的单个 ToastItemView 和 ToastSettings。将可见数量设为 1，重复策略设为 RefreshExisting。用 Add 传入唯一键、显示名和正增量。队列和合并交给现有 ToastManager。调用方负责译文、图案和锚点。Clear 清除本通道，Dispose 释放订阅，均不影响其他通道或设置资产。
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
 session generation 清理、按生命周期管理的 Addressables handle cache、modal mask owner/排序

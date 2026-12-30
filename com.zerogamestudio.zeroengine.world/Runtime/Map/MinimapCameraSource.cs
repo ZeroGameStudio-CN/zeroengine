@@ -92,8 +92,9 @@ namespace ZeroEngine.World.Map
             if (_followPlayer && TargetTransform)
             {
                 Vector2 heading = GetHeading();
+                bool headingUp = _owner ? _owner.HeadingUp(_rotateWithPlayer) : _rotateWithPlayer;
                 map.SetPose(TargetTransform.position, heading,
-                    _rotateWithPlayer ? Mathf.Atan2(heading.x, heading.y) * Mathf.Rad2Deg : 0f);
+                    headingUp ? Mathf.Atan2(heading.x, heading.y) * Mathf.Rad2Deg : 0f);
             }
             else
             {
@@ -139,6 +140,7 @@ namespace ZeroEngine.World.Map
                 return false;
             }
             map = SyncPose();
+            owner.PrepareCamera(map);
             _orthographicSize = map.Viewport.Zoom;
             map.ApplyCamera(_minimapCamera, _renderTexture, _cameraHeight, _cullingMask.value);
             return _minimapCamera.enabled;

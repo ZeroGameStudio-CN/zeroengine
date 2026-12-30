@@ -2,6 +2,33 @@ using UnityEngine;
 
 namespace ZeroEngine.World.Map
 {
+    /// <summary>Display-only tuning. Wheel step is in world units per notch.</summary>
+    public readonly struct MinimapViewOptions
+    {
+        public readonly MinimapPinLayout Pins;
+        public readonly bool WheelEnabled, HeadingUp;
+        public readonly float WheelStep, SmoothSeconds, InitialZoom, MinZoom, MaxZoom;
+
+        public MinimapViewOptions(MinimapPinLayout pins, bool wheelEnabled, float wheelStep, float smoothSeconds,
+            float initialZoom, float minZoom, float maxZoom, bool headingUp = false)
+        {
+            if (!(minZoom >= .01f && minZoom <= initialZoom && initialZoom <= maxZoom && maxZoom < float.PositiveInfinity))
+                throw new System.ArgumentOutOfRangeException(nameof(initialZoom));
+            if (!(wheelStep > 0f && wheelStep < float.PositiveInfinity))
+                throw new System.ArgumentOutOfRangeException(nameof(wheelStep));
+            if (!(smoothSeconds >= 0f && smoothSeconds < float.PositiveInfinity))
+                throw new System.ArgumentOutOfRangeException(nameof(smoothSeconds));
+            Pins = pins;
+            WheelEnabled = wheelEnabled;
+            WheelStep = wheelStep;
+            SmoothSeconds = smoothSeconds;
+            InitialZoom = initialZoom;
+            MinZoom = minZoom;
+            MaxZoom = maxZoom;
+            HeadingUp = headingUp;
+        }
+    }
+
     /// <summary>One display lifecycle for a live camera or a borrowed chart. The host supplies UI and input.</summary>
     [DisallowMultipleComponent]
     public abstract class MinimapSurface : MonoBehaviour, IMinimapSurface
@@ -18,7 +45,33 @@ namespace ZeroEngine.World.Map
         private string _lastSnapshotError;
         private WorldMapMarkerFilter _markerFilter;
         private MinimapZoom _zoom;
+        private MinimapViewOptions _options;
+        private bool _zoomDirty, _resetZoom;
+        private bool HasOptions => _options.MinZoom > 0f;
+        private MinimapPinLayout CurrentLayout => HasOptions ? _options.Pins : PinLayout;
         internal WorldMapMarkerFilter Filter => _markerFilter;
+
+        /// <summary>Refresh a live surface in place. Borrowed charts retain their owner's range and orientation.</summary>
+        public void ApplyOptions(in MinimapViewOptions options)
+        {
+            if (!(options.MinZoom > 0)) throw new System.ArgumentException("Uninitialized view options.", nameof(options));
+            _resetZoom |= !HasOptions || _options.InitialZoom != options.InitialZoom;
+            _zoomDirty |= _resetZoom || _options.MinZoom != options.MinZoom || _options.MaxZoom != options.MaxZoom;
+            if (_zoomDirty || !options.WheelEnabled) _zoom = default;
+            _options = options;
+            ZoomSeconds = options.SmoothSeconds;
+            if (_bound != null && _bound.Material) _bound.PinLayout = options.Pins;
+        }
+
+        internal bool HeadingUp(bool fallback) => HasOptions ? _options.HeadingUp : fallback;
+
+        internal void PrepareCamera(MinimapPresentation map)
+        {
+            if (!HasOptions || (!_zoomDirty && _bound == map)) return;
+            map.Viewport.SetZoomRange(_options.MinZoom, _options.MaxZoom);
+            if (_resetZoom || _bound != map) map.Viewport.SetZoom(_options.InitialZoom);
+            _zoomDirty = _resetZoom = false;
+        }
 
         public float ZoomSeconds
         {
@@ -104,7 +157,7 @@ namespace ZeroEngine.World.Map
         private void BindImage(MinimapPresentation map, Texture background)
         {
             _zoom = default;
-            map.PinLayout = PinLayout;
+            map.PinLayout = CurrentLayout;
             _bound = map;
             SetOutput(background, map.Material);
         }
@@ -136,8 +189,8 @@ namespace ZeroEngine.World.Map
                 Show(false);
                 return;
             }
-            if (_enableScrollZoom && _bound.IsVisible)
-                ApplyZoom(ReadScroll(), _zoomSeconds);
+            if ((HasOptions ? _options.WheelEnabled : _enableScrollZoom) && _bound.IsVisible)
+                ApplyZoom(ReadScroll(), ZoomSeconds);
             else
                 _zoom = default;
             Show(_bound.Draw(_markerFilter));
@@ -146,7 +199,8 @@ namespace ZeroEngine.World.Map
 
         private void ApplyZoom(float scroll, float duration)
         {
-            if (_zoom.Tick(_bound.Viewport, scroll, _zoomSpeed * 10f, duration, Time.unscaledDeltaTime) &&
+            float step = HasOptions ? _options.WheelStep : _zoomSpeed * 10f;
+            if (_zoom.Tick(_bound.Viewport, scroll, step, duration, Time.unscaledDeltaTime) &&
                 !_chart && _controller && _controller.isActiveAndEnabled)
                 _controller.SetZoom(_bound.Viewport.Zoom);
         }

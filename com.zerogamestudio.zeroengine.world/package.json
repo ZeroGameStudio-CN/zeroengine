@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.world",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "displayName": "ZeroEngine World",
   "description": "Unified multi-map WorldGraph, streaming, cross-graph fast travel, minimap presentation, environment state, and presentation arbitration for ZeroEngine.",
   "unity": "6000.6",

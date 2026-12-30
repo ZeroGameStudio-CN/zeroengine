@@ -133,6 +133,96 @@ namespace ZeroEngine.World.Tests.Editor
         }
 
         [Test]
+        public void OptionsUpdateChartInPlaceWithoutOwningItsPose()
+        {
+            var go = new GameObject("Chart tuning");
+            var template = new Material(Shader.Find("UI/Default"));
+            using var map = new MinimapPresentation(new WorldMapState(), new WorldMapViewportState(Vector3.zero, 27));
+            try
+            {
+                var view = go.AddComponent<Surface>();
+                using var data = new SerializedObject(view);
+                data.FindProperty("_skin").objectReferenceValue = template;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                view.BindChart(map, Texture2D.whiteTexture, new Bounds(default, new Vector3(60, 1, 60)));
+                view.SelectMarker("temple");
+                var material = map.Material;
+                var layout = new MinimapPinLayout(WorldMapMarkerCategory.Npc, 2, 7, .05f, .09f, .12f, .11f);
+                view.ApplyOptions(new MinimapViewOptions(layout, false, 4, 0, 15, 10, 20, true));
+                view.Delta = 1;
+                view.Tick();
+                Assert.AreSame(material, view.Skin);
+                Assert.AreEqual(7, map.PinLayout.OrdinaryLimit);
+                Assert.AreEqual(27, map.Viewport.Zoom);
+                Assert.AreEqual(100, map.Viewport.MaxZoom);
+                Assert.AreEqual("temple", map.Viewport.SelectedMarkerId);
+                view.ApplyOptions(new MinimapViewOptions(default, true, 4, 0, 15, 10, 20));
+                view.Tick();
+                Assert.AreEqual(23, map.Viewport.Zoom);
+                Assert.False(map.PinLayout.Enabled);
+                Assert.AreSame(material, map.Material);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(template);
+            }
+        }
+
+        [Test]
+        public void LiveZoomSurvivesRestylingAndRespectsNewBounds()
+        {
+            var go = new GameObject("Live tuning");
+            var cameraObject = new GameObject("Live feed");
+            var template = new Material(Shader.Find("UI/Default"));
+            var output = new RenderTexture(16, 16, 0);
+            try
+            {
+                var camera = cameraObject.AddComponent<Camera>();
+                var feed = cameraObject.AddComponent<Feed>();
+                using var source = new SerializedObject(feed);
+                source.FindProperty("_minimapCamera").objectReferenceValue = camera;
+                source.FindProperty("_renderTexture").objectReferenceValue = output;
+                source.FindProperty("_followPlayer").boolValue = false;
+                source.ApplyModifiedPropertiesWithoutUndo();
+                var view = go.AddComponent<Surface>();
+                using var data = new SerializedObject(view);
+                data.FindProperty("_skin").objectReferenceValue = template;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                view.Source = feed;
+                view.ApplyOptions(new MinimapViewOptions(default, true, 2, .3f, 14, 10, 32));
+                view.Tick();
+                Assert.AreEqual(14, feed.ViewportState.Zoom);
+                feed.SetZoom(25);
+                view.ApplyOptions(new MinimapViewOptions(default, false, 1, .15f, 14, 10, 32));
+                view.Tick();
+                Assert.AreEqual(25, feed.ViewportState.Zoom);
+                view.ApplyOptions(new MinimapViewOptions(default, true, 1, .15f, 14, 10, 19));
+                view.Tick();
+                Assert.AreEqual(19, feed.ViewportState.Zoom);
+                view.ApplyOptions(new MinimapViewOptions(default, true, 1, .15f, 16, 10, 19));
+                view.Tick();
+                Assert.AreEqual(16, camera.orthographicSize);
+                Assert.AreEqual(1, feed.Session.MarkerRegistry.Providers.Count);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(cameraObject);
+                Object.DestroyImmediate(template);
+                Object.DestroyImmediate(output);
+            }
+        }
+
+        [Test]
+        public void InvalidOptionsNeverReplaceWorkingSettings()
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => new MinimapViewOptions(default, true, 0, 0, 12, 10, 24));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new MinimapViewOptions(default, true, 2, float.NaN, 12, 10, 24));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new MinimapViewOptions(default, true, 2, 0, 25, 10, 24));
+        }
+
+        [Test]
         public void ProjectionCopiesOnlyCommittedCellAndNeverMutatesDiscovery()
         {
             var graph = ScriptableObject.CreateInstance<WorldGraphSO>();

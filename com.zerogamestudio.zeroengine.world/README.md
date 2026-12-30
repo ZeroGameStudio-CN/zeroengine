@@ -11,6 +11,17 @@ World and environment systems.
 - **Navigation** - Ground passage envelope and bounded travel search
 - **Presentation** - Engine-agnostic camera, environment, interior occupancy, and visibility arbitration contracts
 
+## 3.1.0 · Live minimap options
+
+Pass a validated `MinimapViewOptions` value to `MinimapSurface.ApplyOptions`
+when a profile changes. This updates layout on the existing material and
+keeps the active target, filter and temporary marker. Live cameras apply
+zoom bounds and orientation at their next draw. Changing the initial zoom
+resets the live zoom. Other changes keep the current zoom within the new
+bounds. A borrowed chart keeps its own range, rotation and initial zoom.
+The wheel step is in world units per notch. Existing surfaces that never
+call this API keep their authored behavior.
+
 ## 3.0.0 · Multi-map unification & 50% slimming
 
 - **Removed legacy modules**: retired legacy `Runtime/Minimap` (replaced by `Runtime/Map`), `CalendarManager` and calendar event runtime, `LightingManager`, `DefaultWeatherPresentationAdapter`, `IWeatherFollowTargetAdapter`, `DayNightPresetSO`, `WorldCellPresentationStabilityResult` / `IWorldCellPresentationStabilityService`, and legacy `AreaAuthoring*` validators (retaining minimal `AreaAuthoringIssue` + YAML component scanner for `WorldGraph` validators).
