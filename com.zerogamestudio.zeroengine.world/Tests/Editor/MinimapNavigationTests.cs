@@ -202,6 +202,95 @@ namespace ZeroEngine.World.Tests.Editor
         }
 
         [Test]
+        public void PersistentDialSurvivesNearbyTargetsAndDoesNotNeedAMarker()
+        {
+            Assert.AreEqual(MinimapDisplayMode.Automatic, _nav.DisplayMode);
+            _nav.DisplayMode = MinimapDisplayMode.Persistent;
+            Assert.True(_nav.Refresh(default, 1, Rank));
+            Assert.AreEqual(MinimapCue.Map, _nav.Evaluate(default, default, _safe, 8, 2));
+            Assert.True(_nav.MapVisible);
+            Assert.False(_nav.DetailsVisible || _nav.WorldCueVisible);
+            Add("bridge", 4);
+            Assert.True(_nav.Refresh(default, 1, Rank));
+            Assert.AreEqual(MinimapCue.MapAndWorld, _nav.Evaluate(default, _inView, _safe, 8, 2));
+            Assert.True(_nav.MapVisible && _nav.WorldCueVisible);
+            _nav.ToggleMap();
+            _nav.Evaluate(default, _inView, _safe, 8, 2);
+            Assert.True(_nav.DetailsVisible && _nav.MapVisible && _nav.WorldCueVisible);
+            _nav.ToggleMap();
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.False(_nav.DetailsVisible || _nav.WorldCueVisible);
+            Assert.True(_nav.MapVisible);
+            _points.Clear();
+            Assert.True(_nav.Refresh(default, 1, Rank));
+            Assert.AreEqual(MinimapCue.Map, _nav.Evaluate(default, _inView, _safe, 8, 2));
+        }
+
+        [Test]
+        public void HiddenDialNeverOpensForATargetAndKeepsWorldCues()
+        {
+            _nav.DisplayMode = MinimapDisplayMode.Hidden;
+            Add("gate", 12);
+            _nav.Refresh(default, 1, Rank);
+            Assert.AreEqual(MinimapCue.Hidden, _nav.Evaluate(default, _inView, _safe, 8, 2));
+            var close = new Vector3(7, 0, 0);
+            Assert.AreEqual(MinimapCue.World, _nav.Evaluate(close, _inView, _safe, 8, 2));
+            Assert.True(_nav.WorldCueVisible);
+            Assert.False(_nav.MapVisible);
+            _nav.ToggleMap();
+            _nav.Evaluate(close, _inView, _safe, 8, 2);
+            Assert.True(_nav.DetailsVisible && _nav.MapVisible);
+            _nav.ToggleMap();
+            Assert.AreEqual(MinimapCue.World, _nav.Evaluate(close, _inView, _safe, 8, 2));
+            Assert.False(_nav.DetailsVisible || _nav.MapVisible);
+        }
+
+        [TestCase(MinimapDisplayMode.Persistent, true)]
+        [TestCase(MinimapDisplayMode.Hidden, false)]
+        public void SuspendAndRebindRestorePreferenceButNotDetails(MinimapDisplayMode mode, bool visible)
+        {
+            _nav.DisplayMode = mode;
+            _nav.Refresh(default, 1, Rank);
+            _nav.ToggleMap();
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.True(_nav.DetailsVisible);
+            _nav.Suspend();
+            Assert.False(_nav.WorldCueVisible || _nav.MapVisible || _nav.DetailsVisible);
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.AreEqual(visible, _nav.MapVisible);
+            Assert.False(_nav.DetailsVisible);
+            _nav.ToggleMap();
+            Enter("dock");
+            _nav.Refresh(default, 1, Rank);
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.AreEqual(mode, _nav.DisplayMode);
+            Assert.AreEqual(visible, _nav.MapVisible);
+            Assert.False(_nav.DetailsVisible);
+            _nav.Dispose();
+            Assert.AreEqual(MinimapCue.Hidden, _nav.Evaluate(default, _inView, _safe, 8, 2));
+            Assert.False(_nav.MapVisible || _nav.WorldCueVisible || _nav.DetailsVisible);
+        }
+
+        [Test]
+        public void PolicySwitchRestoresBaselineWithoutClearingAPin()
+        {
+            _nav.Refresh(default, 1, Rank);
+            Assert.True(_nav.TogglePin(Vector2.right * .7f));
+            _nav.Refresh(default, 1, Rank);
+            _nav.DisplayMode = MinimapDisplayMode.Persistent;
+            _nav.ToggleMap();
+            _nav.DisplayMode = MinimapDisplayMode.Persistent;
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.True(_nav.DetailsVisible);
+            _nav.DisplayMode = MinimapDisplayMode.Hidden;
+            _nav.Evaluate(default, default, _safe, 8, 2);
+            Assert.False(_nav.MapVisible || _nav.DetailsVisible);
+            Assert.True(_nav.HasPin);
+            _nav.DisplayMode = MinimapDisplayMode.Automatic;
+            Assert.AreEqual(MinimapCue.Map, _nav.Evaluate(default, default, _safe, 8, 2));
+        }
+
+        [Test]
         public void DuplicateWaypointRegistrationReleasesOnlyTheTemporaryPin()
         {
             _nav.Refresh(default,1,Rank);

@@ -4,7 +4,11 @@ using UnityEngine;
 
 namespace ZeroEngine.World.Map
 {
-    public enum MinimapCue { Hidden, Map, World }
+    public enum MinimapCue { Hidden, Map, World, MapAndWorld }
+
+    /// <summary>Automatic preserves target-driven behavior. Persistent and Hidden
+    /// define the resting dial state independently of nearby world cues.</summary>
+    public enum MinimapDisplayMode { Automatic, Persistent, Hidden }
 
     /// <summary>
     /// Optional navigation for one surface. Poll markers at the host's cadence and evaluate
@@ -19,6 +23,7 @@ namespace ZeroEngine.World.Map
         private string _graph, _cell, _owned, _dismissed;
         private WorldMapMarkerDefinition _pin;
         private bool _near, _disposed;
+        private MinimapDisplayMode _displayMode;
 
         public MinimapNavigation(MinimapSurface surface, string waypointId)
         {
@@ -33,6 +38,24 @@ namespace ZeroEngine.World.Map
         public bool HasPin => _pin.IsValid && IsCurrent;
         public bool Manual { get; private set; }
         public MinimapCue Cue { get; private set; }
+        public bool MapVisible => Cue == MinimapCue.Map || Cue == MinimapCue.MapAndWorld;
+        public bool WorldCueVisible => Cue == MinimapCue.World || Cue == MinimapCue.MapAndWorld;
+        public bool DetailsVisible => MapVisible && Manual;
+
+        /// <summary>Owned by the host. A load, suspension or change of cell
+        /// clears temporary details without changing this preference.</summary>
+        public MinimapDisplayMode DisplayMode
+        {
+            get => _displayMode;
+            set
+            {
+                if (_displayMode == value) return;
+                _displayMode = value;
+                _dismissed = null;
+                Suspend();
+            }
+        }
+
         public string LastError { get; private set; } = string.Empty;
         private bool IsCurrent => _map != null && _map.State.WorldGraphId == _graph && _map.State.ActiveCellId == _cell;
 
@@ -137,27 +160,36 @@ namespace ZeroEngine.World.Map
             if (Target.MarkerId == _pinId) Target = default;
         }
 
-        /// <summary>Request the opposite of the current map state. A dismissed automatic map
-        /// stays dismissed for that target; a close world cue can still take over.</summary>
+        /// <summary>Toggle map visibility in automatic mode. With a fixed preference,
+        /// toggle details and temporarily reveal a hidden dial without changing the preference.</summary>
         public void ToggleMap()
         {
             if (_disposed) return;
+            if (DisplayMode != MinimapDisplayMode.Automatic)
+            {
+                Manual = !Manual;
+                return;
+            }
             Manual = Cue != MinimapCue.Map;
             _dismissed = Manual ? null : Target.MarkerId;
         }
 
         /// <summary>The projected anchor is in camera viewport units. Z must be positive
-        /// and XY must fit the host's safe area before a nearby target replaces the map.</summary>
+        /// and XY must fit the host's safe area before showing a nearby target.</summary>
         public MinimapCue Evaluate(Vector3 viewer, Vector3 projected, Rect safeArea, float nearRadius, float hysteresis)
         {
             if (_disposed || !_surface) return Cue = MinimapCue.Hidden;
-            if (Manual) return Cue = MinimapCue.Map;
-            if (!IsCurrent || !Target.IsValid) return Cue = MinimapCue.Hidden;
+            bool automatic = DisplayMode == MinimapDisplayMode.Automatic;
+            if (automatic && Manual) return Cue = MinimapCue.Map;
+            bool showMap = DisplayMode == MinimapDisplayMode.Persistent || Manual;
+            if (!IsCurrent || !Target.IsValid)
+                return Cue = showMap ? MinimapCue.Map : MinimapCue.Hidden;
             float distance = nearRadius + (_near ? Mathf.Max(0f, hysteresis) : 0f);
             _near = projected.z > 0f && projected.z < float.PositiveInfinity &&
                 safeArea.Contains(new Vector2(projected.x, projected.y)) && Within(viewer, Target.WorldPosition, distance);
-            if (_near) return Cue = MinimapCue.World;
-            return Cue = _dismissed == Target.MarkerId ? MinimapCue.Hidden : MinimapCue.Map;
+            if (_near) return Cue = showMap ? MinimapCue.MapAndWorld : MinimapCue.World;
+            if (automatic) showMap = _dismissed != Target.MarkerId;
+            return Cue = showMap ? MinimapCue.Map : MinimapCue.Hidden;
         }
 
         private static bool Within(Vector3 a, Vector3 b, float radius)

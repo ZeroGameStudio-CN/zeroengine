@@ -9,6 +9,21 @@ World and environment systems.
 - **Minimap** - Minimap rendering and markers
 - **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
 
+## Minimap display preferences (2.7)
+
+Choose a per-surface `MinimapNavigation.DisplayMode`. The default `Automatic`
+retains the original behavior below. In `Persistent`, keep the map visible even
+without a target. A nearby target can also display an in-world cue. In `Hidden`,
+a target never opens the map automatically. `ToggleMap()` toggles details in
+both fixed modes and temporarily shows the dial when hidden.
+
+After `Evaluate`, bind the surface to `MapVisible` and the in-world hint to
+`WorldCueVisible`. Both are true for `MapAndWorld`. Bind optional information
+to `DetailsVisible`. On loss of focus call `Suspend()` and disable the surface.
+On return refresh before processing input. Suspension and cell changes clear
+temporary details but retain the mode. The host stores the preference in its
+settings service, independently of player saves.
+
 ## Circular input and navigation (2.5)
 
 Use `MinimapDial.TryScreenPoint` with the map rectangle and its event camera for
