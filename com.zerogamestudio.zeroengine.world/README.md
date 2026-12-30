@@ -9,6 +9,26 @@ World and environment systems.
 - **Minimap** - Minimap rendering and markers
 - **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
 
+## Minimap marker layout (2.8)
+
+Use `MinimapMarkerBatch.BeginFrame(state)` once before submitting live positions.
+Add only visible actors with stable IDs, then call `Detach()` when the view
+leaves. The batch clears on the next frame and stops reporting positions from
+an earlier cell. The caller decides which actors are visible and supplies their
+priorities. A presentation can also use regular scene markers.
+
+Override `MinimapSurface.PinLayout` or set `MinimapPresentation.PinLayout` for a
+standalone map. A `MinimapPinLayout` controls one category. Selected and fixed
+pins reserve space first. The configured category uses priority to distinguish
+emphasized markers, leaves room for the viewer and higher priority markers,
+and caps ordinary pins. All radii use the dial radius as one unit. Symbols stay
+at their projected coordinates. Filtering and snapshot identities are unchanged.
+
+Skins can read `_MapPinStyles[32]` alongside `_MapPins[32]`. X holds the reserved
+radius and Y is 1 for emphasized markers. Use `PinStyle(index)` for the CPU value.
+`Suppressed` counts layout exclusions and `Overflow` reports capacity pressure.
+The default layout retains the existing marker order and capacity rules.
+
 ## Minimap display preferences (2.7)
 
 Choose a per-surface `MinimapNavigation.DisplayMode`. The default `Automatic`

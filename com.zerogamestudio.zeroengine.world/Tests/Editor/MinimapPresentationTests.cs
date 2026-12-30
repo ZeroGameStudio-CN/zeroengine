@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using ZeroEngine.World.Map;
+using ZeroEngine.World.WorldGraph;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.World.Tests.Editor
@@ -23,6 +24,134 @@ namespace ZeroEngine.World.Tests.Editor
 
         [TearDown]
         public void TearDown() => _map.Dispose();
+
+        private static MinimapPinLayout People(int limit = 2) =>
+            new MinimapPinLayout(WorldMapMarkerCategory.Npc, 40, limit, .07f, .10f, .15f, .11f);
+
+        private void Person(string id, float x, float z, int priority = 0)
+        {
+            _points.Add(new WorldMapMarkerDefinition(id, WorldMapMarkerCategory.Npc, "local", "town", "", "",
+                new Vector3(x, 0, z), Quaternion.identity, priority));
+        }
+
+        [Test]
+        public void Layout_PreservesIdentityAndSnapshotWhileSeparatingPeopleFromOtherPins()
+        {
+            _map.PinLayout = People();
+            Person("hidden.by.viewer", .2f, 0, 99);
+            Person("regular", -4, 0);
+            Person("covered", 4.1f, 0);
+            Person("lead", 4, 0, 40);
+            Person("under.shop", 0, 5, 51);
+            Add("shop", 0, 5, -10);
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(3, _map.Count);
+            Assert.AreEqual(3, _map.Suppressed);
+            Assert.AreEqual(0, _map.Overflow);
+            Assert.AreEqual(.07f, _map.PinStyle(0).x);
+            Assert.AreEqual(.10f, _map.PinStyle(1).x);
+            Assert.AreEqual(1f, _map.PinStyle(1).y);
+            Assert.AreEqual((float)WorldMapMarkerCategory.Npc, _map.Pin(1).z);
+            Assert.AreEqual((float)WorldMapMarkerCategory.Shop, _map.Pin(2).z);
+            var filter = new WorldMapMarkerFilter(new[] { WorldMapMarkerCategory.Npc });
+            Assert.True(_map.TryBuildSnapshot(out var all, out _, filter));
+            Assert.AreEqual(5, all.Markers.Count);
+            Assert.True(_map.Prepare(filter));
+            Assert.AreEqual(3, _map.Count);
+            Assert.That(_map.Pin(2).y, Is.EqualTo(.5f).Within(.0001f));
+            Assert.AreEqual(1f, _map.PinStyle(2).y);
+        }
+
+        [Test]
+        public void Layout_BoundsOrdinaryPinsAndKeepsPriorityPairsUnderReorderingAndZoom()
+        {
+            _map.PinLayout = People(1);
+            Person("a", 3, 0);
+            Person("b", 0, 3);
+            Person("c", -4, 0, 40);
+            Person("d", -5, 0, 41);
+            for (int i = 0; i < 2; i++)
+            {
+                Assert.True(_map.Prepare());
+                Assert.AreEqual(2, _map.Count);
+                Assert.That(_map.Pin(0).y, Is.EqualTo(.3f).Within(.0001f));
+                Assert.That(_map.Pin(1).x, Is.EqualTo(-.5f).Within(.0001f));
+                Assert.AreEqual(0f, _map.PinStyle(0).y);
+                Assert.AreEqual(1f, _map.PinStyle(1).y);
+                _points.Reverse();
+            }
+            _map.Viewport.ZoomBy(20);
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(0, _map.Count);
+            Assert.AreEqual(4, _map.Suppressed);
+            _map.PinLayout = default;
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(4, _map.Count);
+            Assert.AreEqual(0, _map.Suppressed);
+            for (int i = 0; i < 4; i++) Assert.AreEqual(Vector4.zero, _map.PinStyle(i));
+            Assert.Throws<ArgumentOutOfRangeException>(() => _map.PinStyle(4));
+        }
+
+        [Test]
+        public void Layout_SelectedPersonRetainsEdgeDirectionAndSelectionOverAFullCrowd()
+        {
+            _map.PinLayout = People(0);
+            for (int i = 0; i < 50; i++) Person("person." + i, 3, 3);
+            Person("target", 100, 0, 50);
+            Person("behind.target", 8, 0, 100);
+            _map.Viewport.SelectMarker("target");
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(1, _map.Count);
+            Assert.AreEqual(51, _map.Suppressed);
+            Assert.That(_map.Pin(0).x, Is.EqualTo(MinimapPresentation.Edge).Within(.0001f));
+            Assert.AreEqual(2f, _map.Pin(0).w);
+            Assert.AreEqual(1f, _map.PinStyle(0).y);
+            _map.Viewport.SelectMarker("person.0");
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(2, _map.Count);
+            Assert.AreEqual(1f, _map.Pin(1).w);
+            Assert.AreEqual(0f, _map.PinStyle(1).y);
+        }
+
+        [Test]
+        public void Layout_RejectsInvalidSpacing()
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => People(-1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => People(MinimapPresentation.Capacity + 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new MinimapPinLayout(WorldMapMarkerCategory.Npc, 10, 2, .1f, .07f, .15f, .1f));
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                new MinimapPinLayout(WorldMapMarkerCategory.Npc, 10, 2, .1f, .12f, float.NaN, .1f));
+        }
+
+        [Test]
+        public void Batch_ResamplesAcrossVisibilityCellAndSessionChangesWithoutGhosts()
+        {
+            var first = _map.State;
+            var next = new WorldMapState("next");
+            var batch = new MinimapMarkerBatch();
+            batch.BeginFrame(first);
+            batch.Add("resident.1", WorldMapMarkerCategory.Npc, Vector3.right, 42);
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(1, _map.Count);
+            Assert.True(first.ApplyRuntimeLocation(new WorldGraphRuntimeLocation("local","region","cell","","",
+                default, default, Quaternion.identity, default, Quaternion.identity)));
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(0, _map.Count);
+            batch.BeginFrame(first);
+            batch.Add("resident.1", WorldMapMarkerCategory.Npc, Vector3.left * 3);
+            Assert.True(_map.Prepare());
+            Assert.That(_map.Pin(0).x, Is.EqualTo(-.3f).Within(.0001f));
+            batch.BeginFrame(first);
+            Assert.True(_map.Prepare());
+            Assert.AreEqual(0, _map.Count);
+            batch.BeginFrame(next);
+            Assert.AreEqual(1, first.MarkerRegistry.Providers.Count);
+            Assert.AreEqual(1, next.MarkerRegistry.Providers.Count);
+            batch.Detach();
+            batch.Detach();
+            Assert.IsEmpty(next.MarkerRegistry.Providers);
+        }
 
         private void Add(string id, float x, float z, int priority = 0,
             WorldMapMarkerVisibility visibility = WorldMapMarkerVisibility.Always, string graph = "local")

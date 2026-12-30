@@ -48,6 +48,7 @@ namespace ZeroEngine.World.Map
         protected abstract bool OutputReady { get; }
         protected abstract void SetOutput(Texture texture, Material material);
         protected abstract void SetOutputVisible(bool visible);
+        protected virtual MinimapPinLayout PinLayout => default;
         protected virtual MinimapCameraSource ResolveSource() => null;
         protected virtual float ReadScroll() => 0;
         protected virtual void RegisterLiveDisplay() { }
@@ -103,6 +104,7 @@ namespace ZeroEngine.World.Map
         private void BindImage(MinimapPresentation map, Texture background)
         {
             _zoom = default;
+            map.PinLayout = PinLayout;
             _bound = map;
             SetOutput(background, map.Material);
         }

@@ -67,6 +67,46 @@ namespace ZeroEngine.World.Map
         }
     }
 
+    /// <summary>
+    /// A live view can submit already sampled positions without creating objects per marker.
+    /// BeginFrame starts an empty batch and tracks the current session. Detach on disable.
+    /// </summary>
+    public sealed class MinimapMarkerBatch : IWorldMapMarkerProvider
+    {
+        private readonly List<WorldMapMarkerDefinition> _markers = new List<WorldMapMarkerDefinition>();
+        private WorldMapState _owner;
+        private string _graph;
+        private string _cell;
+
+        public void BeginFrame(WorldMapState state)
+        {
+            _markers.Clear();
+            if (_owner != state)
+            {
+                _owner?.MarkerRegistry.UnregisterProvider(this);
+                _owner = state;
+                _owner?.MarkerRegistry.RegisterProvider(this);
+            }
+            _graph = state?.WorldGraphId;
+            _cell = state?.ActiveCellId;
+        }
+
+        public void Add(string markerId, WorldMapMarkerCategory category, Vector3 position, int priority = 0)
+        {
+            if (_owner == null) return;
+            _markers.Add(new WorldMapMarkerDefinition(markerId, category, _graph, _cell, "", "",
+                position, Quaternion.identity, priority));
+        }
+
+        public void CollectMarkers(List<WorldMapMarkerDefinition> results)
+        {
+            if (_owner != null && _owner.WorldGraphId == _graph && _owner.ActiveCellId == _cell)
+                results.AddRange(_markers);
+        }
+
+        public void Detach() => BeginFrame(null);
+    }
+
     /// <summary>Per-scope registrations. Only explicitly requested enumerations snapshot the membership.</summary>
     public sealed class MinimapMarkerSet<T> : IWorldMapMarkerProvider where T : MinimapSceneMarker
     {
