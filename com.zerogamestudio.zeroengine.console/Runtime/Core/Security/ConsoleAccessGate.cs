@@ -171,13 +171,14 @@ namespace ZeroEngine.Console.Security
                 return Current;
 
             long now = utcNowProvider();
-            var binding = CreateBindingContextLocked();
+            IReadOnlyCollection<string> deviceIds = deviceIdsProvider();
             ConsoleAccessSnapshot changedTo = null;
             bool shouldPreTaintUnbound = false;
             QaSessionDescriptor? preIsolateDescriptor = null;
 
             lock (sync)
             {
+                var binding = new QaTicketBindingContext(deviceIds, currentSteamId);
                 for (int i = 0; i < candidates.Count; i++)
                 {
                     var item = candidates[i];
@@ -300,7 +301,8 @@ namespace ZeroEngine.Console.Security
 
         /// <summary>
         /// Unlocks a verified Tier 2 trusted private channel when RequirePasscodeOnPrivateChannel is enabled.
-        /// Strictly fail-closed: retail/public/beta/demo/unverified channels always return false and never unlock.
+        /// Strictly fail-closed: retail/public/beta/demo/unverified channels, locked sessions, and sessions
+        /// preempted by Priority 1/2 states (explicitCliRejected or active manual/CLI tickets) always return false.
         /// </summary>
         public bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true)
         {
@@ -310,10 +312,16 @@ namespace ZeroEngine.Console.Security
             ConsoleAccessSnapshot changedTo = null;
             bool newlyTainted = false;
             bool unlocked = false;
+            long now = utcNowProvider();
 
             lock (sync)
             {
                 if (lockedByUser || !options.RequirePasscodeOnPrivateChannel)
+                    return false;
+
+                if (explicitCliRejected ||
+                    IsValidCandidateAt(manualCandidate, now) ||
+                    IsValidCandidateAt(explicitCliCandidate, now))
                     return false;
 
                 if (!ConsoleAccessChannelRules.IsTrustedPrivateChannel(
@@ -327,7 +335,7 @@ namespace ZeroEngine.Console.Security
                     newlyTainted = !isTainted;
                     isTainted = true;
                 }
-                changedTo = RefreshSnapshotIfChangedLocked(utcNowProvider(), out _, out _);
+                changedTo = RefreshSnapshotIfChangedLocked(now, out _, out _);
             }
 
             if (newlyTainted)
@@ -336,6 +344,57 @@ namespace ZeroEngine.Console.Security
                 Changed?.Invoke(changedTo);
 
             return unlocked;
+        }
+
+        /// <summary>
+        /// Atomically clears verified platform channel evidence, private-channel passcode state,
+        /// and platform identity in one lock acquisition and one snapshot notification (avoiding transient
+        /// fallback snapshots when a Steam-bound passive ticket was present alongside a private channel).
+        /// </summary>
+        public ConsoleAccessSnapshot ClearPlatformSession()
+        {
+            if (IsEditorOrDevelopmentBuild)
+                return Current;
+
+            long now = utcNowProvider();
+            ConsoleAccessSnapshot changedTo;
+            lock (sync)
+            {
+                channelEvidence = RuntimeChannelEvidence.None;
+                privateChannelPasscodeUnlocked = false;
+
+                bool identityWasSet = !string.IsNullOrEmpty(currentSteamId);
+                currentSteamId = string.Empty;
+                if (identityWasSet)
+                {
+                    bool revokedAny = false;
+                    if (explicitCliCandidate != null && !MatchesSteamBinding(explicitCliCandidate.Ticket, currentSteamId))
+                    {
+                        explicitCliCandidate = null;
+                        revokedAny = true;
+                    }
+                    if (manualCandidate != null && !MatchesSteamBinding(manualCandidate.Ticket, currentSteamId))
+                    {
+                        manualCandidate = null;
+                        revokedAny = true;
+                    }
+                    if (passiveCandidate != null && !MatchesSteamBinding(passiveCandidate.Ticket, currentSteamId))
+                    {
+                        passiveCandidate = null;
+                        revokedAny = true;
+                    }
+                    if (revokedAny)
+                    {
+                        revokedByExpiryOrIdentity = true;
+                        lastRevocationReason = "QA ticket revoked due to Steam session end.";
+                    }
+                }
+
+                changedTo = RefreshSnapshotIfChangedLocked(now, out _, out _);
+            }
+            if (changedTo != null)
+                Changed?.Invoke(changedTo);
+            lock (sync) return currentSnapshot;
         }
 
         public ConsoleAccessSnapshot UpdateIdentity(string steamId64)

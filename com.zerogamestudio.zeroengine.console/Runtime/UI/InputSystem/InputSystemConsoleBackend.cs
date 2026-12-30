@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
@@ -27,8 +28,9 @@ namespace ZeroEngine.Console.UI
 #endif
             );
             ConsoleInputBackend.ConfigureModifiers(Held, ReadActiveTouchCount);
-            ConsoleInputBackend.ConfigureActivationInput(ReadText, PointerDown);
+            ConsoleInputBackend.ConfigureActivationInput(ReadText, PointerDown, ClearText);
             ConsoleInputBackend.ConfigureActivationKeyInput(ReadPressedActivationKey);
+            ConsoleInputBackend.ConfigureActivationKeysInput(ReadPressedActivationKeys);
         }
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
@@ -158,6 +160,24 @@ namespace ZeroEngine.Console.UI
             }
         }
 
+        private static void ReadPressedActivationKeys(List<KeyCode> destination)
+        {
+            var keyboard = Keyboard.current;
+            if (keyboard == null || !keyboard.anyKey.wasPressedThisFrame)
+                return;
+
+            var allKeys = keyboard.allKeys;
+            for (int i = 0; i < allKeys.Count; i++)
+            {
+                var control = allKeys[i];
+                if (control == null || !control.wasPressedThisFrame)
+                    continue;
+                KeyCode mapped = MapToKeyCode(control.keyCode);
+                if (mapped != KeyCode.None)
+                    destination.Add(mapped);
+            }
+        }
+
         private static KeyCode? ReadPressedActivationKey()
         {
             var keyboard = Keyboard.current;
@@ -242,6 +262,16 @@ namespace ZeroEngine.Console.UI
                 case Key.F12: return KeyCode.F12;
                 default: return KeyCode.None;
             }
+        }
+
+        private static void ClearText()
+        {
+            if (activationKeyboard != null)
+            {
+                activationKeyboard.onTextInput -= ReceiveText;
+                activationKeyboard = null;
+            }
+            activationText.Clear();
         }
 
         private static string ReadText()

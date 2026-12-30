@@ -205,6 +205,9 @@ namespace ZeroEngine.Console.Unity
         public bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true) =>
             !disposed && gate.UnlockPrivateChannelWithPasscode(taintGameplay);
 
+        public ConsoleAccessSnapshot ClearPlatformSession() =>
+            disposed ? gate.Current : gate.ClearPlatformSession();
+
         public void Lock()
         {
             if (!disposed) gate.Lock();

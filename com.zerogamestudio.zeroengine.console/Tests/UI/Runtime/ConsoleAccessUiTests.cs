@@ -355,13 +355,87 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.IsOpen, Is.False, "openConsoleOnUnlock=false should leave panel closed until hotkey toggle.");
 
                 // 4. Ending Steam channel session immediately revokes access and requires passcode again.
-                session.UpdateChannel(RuntimeChannelEvidence.None);
+                session.ClearPlatformSession();
                 yield return null;
                 Assert.That(access.CanOpen, Is.False);
                 Assert.That(host.Session, Is.Null);
             }
             finally
             {
+                Object.DestroyImmediate(root);
+                ConsoleAccess.Clear();
+                ConsoleAccessSession.ResetStaticTestHooks();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PrivateChannelPasscode_DiscardsBufferedTextWhileCanListenFalse_AndDrainsMultiKeySameFrame()
+        {
+            var root = new GameObject("Private channel input isolation & multi-key test");
+            root.SetActive(false);
+            string pendingText = string.Empty;
+            int clearCalls = 0;
+            KeyCode[] nextKeys = Array.Empty<KeyCode>();
+            try
+            {
+                ConsoleAccessSession.SimulateReleaseBuildForTests = true;
+                ConsoleAccessSession.UtcNowProviderForTests = () => TestNow;
+
+                ConsoleInputBackend.ConfigureActivationInput(
+                    () => { string t = pendingText; pendingText = string.Empty; return t; },
+                    () => null,
+                    () => { clearCalls++; pendingText = string.Empty; });
+                ConsoleInputBackend.ConfigureActivationKeysInput(dst =>
+                {
+                    for (int i = 0; i < nextKeys.Length; i++) dst.Add(nextKeys[i]);
+                    nextKeys = Array.Empty<KeyCode>();
+                });
+
+                var effects = new FakeEffects();
+                var core = new ConsoleAccessOptions(
+                    expectedApp: "pob",
+                    keyring: QaTicketKeyring.Single(UnitKeyId, UnitPublicKeyHex),
+                    privateChannels: new[] { "pobtest" },
+                    requirePasscodeOnPrivateChannel: true);
+                var session = ConsoleAccess.Install(new ConsoleAccessUnityOptions(core, enableDiskDiscovery: false), effects);
+                session.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+
+                var host = root.AddComponent<ConsoleHost>();
+                var view = root.AddComponent<NativeConsole>();
+                var access = root.AddComponent<ConsoleAccessController>();
+
+                bool inMenu = true;
+                access.ConfigurePrivateChannelPasscode("open", canListen: () => inMenu, taintOnUnlock: true);
+                root.SetActive(true);
+                yield return null; // Enters listening state
+
+                // Leave menu -> type full passcode during gameplay -> return to menu: MUST NOT unlock or taint.
+                inMenu = false;
+                yield return null;
+                pendingText = "open";
+                inMenu = true;
+                yield return null;
+                Assert.That(access.CanOpen, Is.False, "Buffered text from canListen()==false must be discarded on re-entry.");
+                Assert.That(effects.TaintCalls, Is.Zero);
+                Assert.That(clearCalls, Is.GreaterThanOrEqualTo(2));
+
+                // Multi-key same-frame drain: switch to key sequence [UpArrow, DownArrow, B, A] and emit B+A in one frame.
+                access.ConfigurePrivateChannelKeyPasscode(
+                    new[] { KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.B, KeyCode.A },
+                    canListen: () => inMenu,
+                    taintOnUnlock: true);
+                nextKeys = new[] { KeyCode.UpArrow, KeyCode.DownArrow };
+                yield return null;
+                Assert.That(access.CanOpen, Is.False);
+                nextKeys = new[] { KeyCode.B, KeyCode.A };
+                yield return null;
+                Assert.That(access.CanOpen, Is.True, "Multiple keys pressed in the same frame must all be drained into matcher.");
+                Assert.That(effects.TaintCalls, Is.EqualTo(1));
+            }
+            finally
+            {
+                ConsoleInputBackend.ConfigureActivationInput(null, null, null);
+                ConsoleInputBackend.ConfigureActivationKeysInput(null);
                 Object.DestroyImmediate(root);
                 ConsoleAccess.Clear();
                 ConsoleAccessSession.ResetStaticTestHooks();

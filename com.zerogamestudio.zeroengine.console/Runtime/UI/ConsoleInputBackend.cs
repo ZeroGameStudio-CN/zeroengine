@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -14,7 +15,9 @@ namespace ZeroEngine.Console.UI
         private static Action<GameObject> addModule;
         private static Func<GameObject, BaseInput> createInput;
         private static Func<string> activationText;
+        private static Action clearActivationText;
         private static Func<KeyCode?> activationKey;
+        private static Action<List<KeyCode>> activationKeys;
         private static Func<Vector2?> activationPointer;
         public static bool NeedsInputOverride { get; private set; }
 
@@ -69,16 +72,29 @@ namespace ZeroEngine.Console.UI
             return text.Length == 0 ? .04f : 0f;
         }
 
-        public static void ConfigureActivationInput(Func<string> readText, Func<Vector2?> readPointerDown)
-        { activationText = readText; activationPointer = readPointerDown; }
+        public static void ConfigureActivationInput(Func<string> readText, Func<Vector2?> readPointerDown, Action clearText = null)
+        { activationText = readText; activationPointer = readPointerDown; clearActivationText = clearText; }
 
         public static void ConfigureActivationKeyInput(Func<KeyCode?> readKeyDown)
         { activationKey = readKeyDown; }
+
+        public static void ConfigureActivationKeysInput(Action<List<KeyCode>> readKeysDown)
+        { activationKeys = readKeysDown; }
 
         internal static string ReadActivationText()
         {
             if (activationText != null) return activationText() ?? string.Empty;
             try { return Input.inputString; } catch (InvalidOperationException) { return string.Empty; }
+        }
+
+        internal static void ClearActivationText()
+        {
+            if (clearActivationText != null)
+            {
+                clearActivationText();
+                return;
+            }
+            if (activationText != null) _ = activationText();
         }
 
         internal static bool TryReadActivationKey(out KeyCode key)
@@ -118,6 +134,39 @@ namespace ZeroEngine.Console.UI
             return false;
         }
 
+        internal static void ReadActivationKeys(List<KeyCode> destination)
+        {
+            if (destination == null) return;
+            destination.Clear();
+
+            if (activationKeys != null)
+            {
+                activationKeys(destination);
+                return;
+            }
+
+            if (activationKey != null)
+            {
+                var value = activationKey();
+                if (value.HasValue && value.Value != KeyCode.None)
+                    destination.Add(value.Value);
+                return;
+            }
+
+            try
+            {
+                if (!Input.anyKeyDown)
+                    return;
+
+                for (int i = 0; i < LegacyActivationKeys.Length; i++)
+                {
+                    if (Input.GetKeyDown(LegacyActivationKeys[i]))
+                        destination.Add(LegacyActivationKeys[i]);
+                }
+            }
+            catch (InvalidOperationException) { }
+        }
+
         private static readonly KeyCode[] LegacyActivationKeys =
         {
             KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow,
@@ -126,7 +175,7 @@ namespace ZeroEngine.Console.UI
             KeyCode.S, KeyCode.T, KeyCode.U, KeyCode.V, KeyCode.W, KeyCode.X, KeyCode.Y, KeyCode.Z,
             KeyCode.Alpha0, KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4,
             KeyCode.Alpha5, KeyCode.Alpha6, KeyCode.Alpha7, KeyCode.Alpha8, KeyCode.Alpha9,
-            KeyCode.Space, KeyCode.Return, KeyCode.Tab, KeyCode.Backspace, KeyCode.Escape,
+            KeyCode.Space, KeyCode.Return, KeyCode.KeypadEnter, KeyCode.Tab, KeyCode.Backspace, KeyCode.Escape, KeyCode.BackQuote,
             KeyCode.F1, KeyCode.F2, KeyCode.F3, KeyCode.F4, KeyCode.F5, KeyCode.F6,
             KeyCode.F7, KeyCode.F8, KeyCode.F9, KeyCode.F10, KeyCode.F11, KeyCode.F12
         };

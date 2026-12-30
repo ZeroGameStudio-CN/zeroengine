@@ -400,6 +400,7 @@ namespace ZeroEngine.Console.Security
         ConsoleResult Check(ConsoleCommand command, ConsoleCaller caller);
         Task<ConsoleResult> PrepareExecutionAsync(ConsoleCommand command, ConsoleCaller caller, CancellationToken cancellation);
         bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true);
+        ConsoleAccessSnapshot ClearPlatformSession();
         void Lock();
         event Action<ConsoleAccessSnapshot> Changed;
     }

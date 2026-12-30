@@ -496,5 +496,82 @@ namespace ZeroEngine.Console.Tests
             Assert.That(timed.AdvanceWithTimeout('b', nowSeconds: 21.0, timeoutSeconds: 3.0), Is.False);
             Assert.That(timed.AdvanceWithTimeout('c', nowSeconds: 22.0, timeoutSeconds: 3.0), Is.True);
         }
+
+        [Test]
+        public void UnlockPrivateChannelWithPasscode_FailsClosedWhenPreemptedByExplicitCliOrManualTicket()
+        {
+            long now = 1798171800L;
+            var opts = new ConsoleAccessOptions(
+                expectedApp: "pob",
+                keyring: UnitKeyring(),
+                privateChannels: new[] { "pobtest" },
+                requirePasscodeOnPrivateChannel: true);
+
+            // Case A: Rejected explicit CLI ticket must block passcode unlock and avoid taint.
+            var cliEffects = new FakeEffects();
+            var cliGate = new ConsoleAccessGate(opts, isEditor: false, isDevelopmentBuild: false, effects: cliEffects, utcNowProvider: () => now);
+            cliGate.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+            cliGate.IngestDiscoveredCandidates(new[]
+            {
+                new DiscoveredTicketCandidate(ConsoleAccessSource.SignedTicketCli, "INVALID.TOKEN", "cli")
+            });
+            Assert.That(cliGate.Current.CanOpenConsole, Is.False);
+            Assert.That(cliGate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(cliGate.UnlockPrivateChannelWithPasscode(taintGameplay: true), Is.False);
+            Assert.That(cliGate.Current.IsTainted, Is.False);
+            Assert.That(cliEffects.GameplayTaintCalls, Is.Zero);
+
+            // Case B: Active clean readonly manual ticket must block passcode unlock, stay clean,
+            // and NOT escalate to gameplay access once the readonly ticket expires.
+            var roEffects = new FakeEffects();
+            var roGate = new ConsoleAccessGate(opts, isEditor: false, isDevelopmentBuild: false, effects: roEffects, utcNowProvider: () => now);
+            roGate.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+            var act = roGate.ActivateManualAsync(CanonicalZgsReadonlyToken).GetAwaiter().GetResult();
+            Assert.That(act.IsSuccess, Is.True, act.Diagnostic);
+            Assert.That(roGate.Current.CanOpenConsole, Is.True);
+            Assert.That(roGate.Current.CanExecuteGameplay, Is.False);
+            Assert.That(roGate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(roGate.UnlockPrivateChannelWithPasscode(taintGameplay: true), Is.False);
+            Assert.That(roGate.Current.IsTainted, Is.False);
+            Assert.That(roEffects.GameplayTaintCalls, Is.Zero);
+
+            // After readonly ticket expires, Priority 3 becomes active again and MUST still require passcode.
+            now = 1798174801L;
+            Assert.That(roGate.Current.CanOpenConsole, Is.False);
+            Assert.That(roGate.Current.CanExecuteGameplay, Is.False);
+            Assert.That(roGate.Current.IsPrivateChannelPasscodeRequired, Is.True);
+            Assert.That(roGate.Current.IsTainted, Is.False);
+        }
+
+        [Test]
+        public void ClearPlatformSession_AtomicallyClearsChannelAndSteamIdentityWithoutTransientAuthorization()
+        {
+            var opts = new ConsoleAccessOptions(
+                expectedApp: "pob",
+                keyring: UnitKeyring(),
+                privateChannels: new[] { "pobtest" },
+                acceptedPrefixes: new[] { QaTicketValidationOptions.CanonicalPrefix, "POBQA1" },
+                requirePasscodeOnPrivateChannel: true);
+            var gate = new ConsoleAccessGate(opts, isEditor: false, isDevelopmentBuild: false, utcNowProvider: () => Year2099Now);
+
+            gate.IngestDiscoveredCandidates(new[]
+            {
+                new DiscoveredTicketCandidate(ConsoleAccessSource.SignedTicketSharedStudio, LegacySteamPermanentToken, "shared")
+            });
+            gate.UpdateIdentity("76561198000000001");
+            gate.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.True);
+
+            var observedSnapshots = new List<ConsoleAccessSnapshot>();
+            gate.Changed += snap => observedSnapshots.Add(snap);
+
+            gate.ClearPlatformSession();
+
+            Assert.That(observedSnapshots.Count, Is.EqualTo(1), "Atomic clear should emit a single snapshot transition.");
+            Assert.That(observedSnapshots[0].CanOpenConsole, Is.False, "Must never flash Authorized via passive Steam ticket.");
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+        }
     }
 }

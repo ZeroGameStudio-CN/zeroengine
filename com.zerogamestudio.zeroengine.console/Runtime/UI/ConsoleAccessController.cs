@@ -32,6 +32,8 @@ namespace ZeroEngine.Console.UI
         private bool privateChannelTaintOnUnlock = true;
         private bool privateChannelOpenOnUnlock;
         private float privateChannelInputTimeoutSeconds = 3f;
+        private bool wasListeningPrivatePasscode;
+        private readonly List<KeyCode> activationKeysBuffer = new List<KeyCode>(8);
         private int cornerTaps;
         private float lastInput;
         private float lastPrivateChannelInput;
@@ -99,6 +101,7 @@ namespace ZeroEngine.Console.UI
             privateChannelTaintOnUnlock = taintOnUnlock;
             privateChannelOpenOnUnlock = openConsoleOnUnlock;
             privateChannelInputTimeoutSeconds = Mathf.Clamp(inputTimeoutSeconds, 0.5f, 30f);
+            ResetPrivateChannelListening();
         }
 
         /// <summary>
@@ -126,6 +129,7 @@ namespace ZeroEngine.Console.UI
             privateChannelTaintOnUnlock = taintOnUnlock;
             privateChannelOpenOnUnlock = openConsoleOnUnlock;
             privateChannelInputTimeoutSeconds = Mathf.Clamp(inputTimeoutSeconds, 0.5f, 30f);
+            ResetPrivateChannelListening();
         }
 
         public void ClearPrivateChannelPasscode()
@@ -134,6 +138,18 @@ namespace ZeroEngine.Console.UI
             privateChannelKeyMatcher = null;
             privateChannelCanListen = null;
             privateChannelOnUnlocked = null;
+            ResetPrivateChannelListening();
+        }
+
+        private void ResetPrivateChannelListening()
+        {
+            privateChannelTextMatcher?.Reset();
+            privateChannelKeyMatcher?.Reset();
+            if (wasListeningPrivatePasscode)
+            {
+                wasListeningPrivatePasscode = false;
+                ConsoleInputBackend.ClearActivationText();
+            }
         }
 
         private void PrepareSequence()
@@ -196,8 +212,7 @@ namespace ZeroEngine.Console.UI
         {
             if (gate == null || !gate.UnlockPrivateChannelWithPasscode(privateChannelTaintOnUnlock))
                 return false;
-            privateChannelTextMatcher?.Reset();
-            privateChannelKeyMatcher?.Reset();
+            ResetPrivateChannelListening();
             NotifyIfAccessChanged();
             privateChannelOnUnlocked?.Invoke();
             if (privateChannelOpenOnUnlock && CanOpen && view)
@@ -264,8 +279,7 @@ namespace ZeroEngine.Console.UI
             if (view) view.Close();
             if (activationDialog && activationDialog.IsOpen) activationDialog.Close();
             editorUnlockMatcher?.Reset();
-            privateChannelTextMatcher?.Reset();
-            privateChannelKeyMatcher?.Reset();
+            ResetPrivateChannelListening();
             cornerTaps = 0;
             ResolveGate()?.Lock();
             if (host) host.SetReleaseAccessForSession(false);
@@ -278,6 +292,7 @@ namespace ZeroEngine.Console.UI
 
             if (CanOpen)
             {
+                if (wasListeningPrivatePasscode) ResetPrivateChannelListening();
                 if (!view.IsComposing)
                 {
                     bool toggled = ConsoleKeyboard.Pressed(KeyCode.BackQuote) ||
@@ -306,28 +321,36 @@ namespace ZeroEngine.Console.UI
                 editorUnlockMatcher?.Reset();
                 cornerTaps = 0;
             }
-            if (Time.unscaledTime - lastPrivateChannelInput > privateChannelInputTimeoutSeconds)
-            {
-                privateChannelTextMatcher?.Reset();
-                privateChannelKeyMatcher?.Reset();
-            }
 
-            // Plaintext Editor/Dev activation sequences are strictly Editor/Development-only.
-            if (IsEditorOrDevelopmentEnvironment() && editorUnlockMatcher != null)
+            bool hasPrivateMatcher = privateChannelKeyMatcher != null || privateChannelTextMatcher != null;
+            if (hasPrivateMatcher && CanAcceptPrivateChannelPasscode(out _))
             {
-                string text = ConsoleInputBackend.ReadActivationText();
-                if (!string.IsNullOrEmpty(text))
+                if (!wasListeningPrivatePasscode)
                 {
-                    lastInput = Time.unscaledTime;
-                    if (FeedHiddenInput(text)) { Toggle(); return; }
-                }
-            }
-            else if (CanAcceptPrivateChannelPasscode(out _))
-            {
-                if (privateChannelKeyMatcher != null && ConsoleInputBackend.TryReadActivationKey(out KeyCode key))
-                {
+                    wasListeningPrivatePasscode = true;
                     lastPrivateChannelInput = Time.unscaledTime;
-                    if (FeedPrivateChannelKey(key)) return;
+                    privateChannelTextMatcher?.Reset();
+                    privateChannelKeyMatcher?.Reset();
+                    // Discard any activation text accumulated before canListen() became true.
+                    ConsoleInputBackend.ClearActivationText();
+                }
+                else if (Time.unscaledTime - lastPrivateChannelInput > privateChannelInputTimeoutSeconds)
+                {
+                    privateChannelTextMatcher?.Reset();
+                    privateChannelKeyMatcher?.Reset();
+                }
+
+                if (privateChannelKeyMatcher != null)
+                {
+                    ConsoleInputBackend.ReadActivationKeys(activationKeysBuffer);
+                    if (activationKeysBuffer.Count > 0)
+                    {
+                        lastPrivateChannelInput = Time.unscaledTime;
+                        for (int i = 0; i < activationKeysBuffer.Count; i++)
+                        {
+                            if (FeedPrivateChannelKey(activationKeysBuffer[i])) return;
+                        }
+                    }
                 }
                 else if (privateChannelTextMatcher != null)
                 {
@@ -339,6 +362,11 @@ namespace ZeroEngine.Console.UI
                     }
                 }
             }
+            else if (wasListeningPrivatePasscode)
+            {
+                ResetPrivateChannelListening();
+            }
+
             ReadHiddenCorner();
         }
 
@@ -372,10 +400,7 @@ namespace ZeroEngine.Console.UI
             {
                 if (view && view.IsOpen) view.Close();
                 if (snapshot == null || !snapshot.IsPrivateChannelPasscodeRequired)
-                {
-                    privateChannelTextMatcher?.Reset();
-                    privateChannelKeyMatcher?.Reset();
-                }
+                    ResetPrivateChannelListening();
             }
             NotifyIfAccessChanged();
         }
@@ -406,8 +431,7 @@ namespace ZeroEngine.Console.UI
             if (view) { view.Close(); view.KeyboardShortcutEnabled = previousShortcut; }
             if (host) host.SetReleaseAccessForSession(false);
             editorUnlockMatcher?.Reset();
-            privateChannelTextMatcher?.Reset();
-            privateChannelKeyMatcher?.Reset();
+            ResetPrivateChannelListening();
             cornerTaps = 0;
         }
     }
