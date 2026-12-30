@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-30T13:34:58Z",
+  "updatedAt": "2026-12-30T13:50:15Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -1590,11 +1590,11 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.authoring": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2a7da436-74e38c341a97/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-950a811b-4ad369eb91c8/",
       "metadataAsset": "com.zerogamestudio.zeroengine.authoring-registry.json",
       "summary": {
-        "displayName": "ZeroEngine Authoring",
         "description": "Consolidated editor authoring and engineering suite: Dashboard, Favorites, Asset Budget, Data Toolkit, Inspector, Preview, Asset Catalog, Particle Catalog, and Capture.",
+        "displayName": "ZeroEngine Authoring",
         "unity": "6000.6"
       },
       "tags": {
@@ -1712,16 +1712,8 @@ export default {
         "1.3.0": {
           "asset": "com.zerogamestudio.zeroengine.authoring-1.3.0.tgz",
           "bytes": 420765,
-          "sha256": "620845a4086d35c19138afd2b9d85ede3dc109f1a3c8b17b7db96d958aac3598",
-          "sha512": "sha512-V+BFcicQeBR+T6s+MkTqG5xfzMxFTBHnkmbKEX1SYjObj1ezslQwVsKp+LoJQwvrqtyS8nNvORw01to0HVAAqA==",
-          "sourceCommit": "2a7da436f8a2ffcfda830e09e861318041c7dc7a",
-          "sourceTree": "e94cc8a1c077e2afddbb497b08c3606af7f85550",
-          "matchedSourceFiles": 487,
-          "sourceBytesUnchanged": true,
-          "runtimeBytesUnchanged": true,
-          "packageJsonReformatted": false,
-          "omittedGitIgnore": [],
-          "signingOrganizationId": "16767998560366",
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
           "dependencies": {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.imgui": "1.0.0",
@@ -1729,11 +1721,20 @@ export default {
             "com.unity.modules.uielements": "1.0.0",
             "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9"
           },
-          "deliveryProfile": "consumer-v1",
-          "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "d0a04d4f5b35e3c0fa3eaa8c68fcb2211e84723a4d08fcea5d1612cb0d0aeb0f",
           "excludedFileCount": 114,
-          "excludedFilesSha256": "c8271db8674b7ccc2882371a89caaa56c84ebb345241cef3d8a6da758a5388af"
+          "excludedFilesSha256": "c8271db8674b7ccc2882371a89caaa56c84ebb345241cef3d8a6da758a5388af",
+          "fullSourceSha256": "d0a04d4f5b35e3c0fa3eaa8c68fcb2211e84723a4d08fcea5d1612cb0d0aeb0f",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2a7da436-74e38c341a97/",
+          "matchedSourceFiles": 487,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
+          "sha256": "620845a4086d35c19138afd2b9d85ede3dc109f1a3c8b17b7db96d958aac3598",
+          "sha512": "sha512-V+BFcicQeBR+T6s+MkTqG5xfzMxFTBHnkmbKEX1SYjObj1ezslQwVsKp+LoJQwvrqtyS8nNvORw01to0HVAAqA==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
+          "sourceCommit": "2a7da436f8a2ffcfda830e09e861318041c7dc7a",
+          "sourceTree": "e94cc8a1c077e2afddbb497b08c3606af7f85550"
         }
       }
     },
@@ -5478,15 +5479,15 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.editortools": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-5dc04950-8688f02219d2/",
       "metadataAsset": "com.zerogamestudio.zeroengine.editortools-registry.json",
       "summary": {
-        "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, test runner tasks, snapshots, and asset/file utilities.",
         "displayName": "ZeroEngine Editor Tools",
+        "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, test runner tasks, snapshots, asset/file utilities, and build-time scene static mesh consolidation/LOD/shadow-proxy optimization.",
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "1.2.1"
+        "latest": "1.3.0"
       },
       "versions": {
         "1.1.1": {
@@ -5553,6 +5554,30 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "384fd5529bea9dfb6d8df29097828d8b7e01c1ed",
           "sourceTree": "3f96b8a7d25bc09187387b7ae503b65894f6402b"
+        },
+        "1.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.editortools-1.3.0.tgz",
+          "bytes": 32933,
+          "sha256": "5d891ed1bc3ddb16e39219a43fd584e2431e7e34a796dac92923e04d55841225",
+          "sha512": "sha512-pTttftizLDFjuvnQb/LqI3vcQZ4+zu6VqvRuuzehIXpFChfvmu85mxO43SG4n/Ymkc+t7aCI79oS6Mgl+0FQqg==",
+          "sourceCommit": "5dc04950d483bff35cd43910478de924eec2a313",
+          "sourceTree": "8252b72076a1c4257b68005868e5fd9ceb36063d",
+          "matchedSourceFiles": 41,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.test-framework": "1.8.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "45fb6e7a774d3a11c544787f8c72a5685fbd4335129c5bcb9cd9786bef0df430",
+          "excludedFileCount": 16,
+          "excludedFilesSha256": "f0664a6c7b0a4a97bc0cb99dd3ddc25136dbe10b5239a97fc0cde6ba290f4504"
         }
       }
     },
