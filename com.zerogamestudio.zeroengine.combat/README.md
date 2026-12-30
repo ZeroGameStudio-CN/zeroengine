@@ -11,10 +11,15 @@ Consolidated combat suite: Combat and Turn-Based RPG.
 战斗系统框架包。
 
 ## 版本
-- **当前版本** 4.1.2
+- **当前版本** 4.2.0
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
+
+## 4.2.0 · BattleRewardManager 确定性随机源与子类扩展钩子
+
+- `ZeroEngine.RPG.BattleReward.IBattleRewardRandomSource` 与 `ItemDropEntry.RollDrop/GetRandomAmount` 确定性重载，支持外部注入可复现随机源脱离 `UnityEngine.Random`。
+- `BattleRewardManager` 新增 `DefaultConfig`、`SetDefaultConfig`、`ResolveDefaultConfig()`、`RaiseRewardCalculated/RaiseRewardGranted/RaiseLevelUp/RaiseJobLevelUp` 受保护事件触发器、`Calculate/CalculateAndGrant(..., IBattleRewardRandomSource, ...)` 重载，并将 `DistributeExp`、`DistributeJP`、`ProcessDrops` 开放为 `protected virtual`；子类无需再通过 `FieldInfo` 反射访问私有字段或事件，`_rewardLookup` 也支持延迟初始化以安全适配 EditMode 测试与早于 `Awake` 的注册调用。
 
 ## 4.1.2 · 所有权账本事件发布零分配
 

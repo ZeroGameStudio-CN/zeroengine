@@ -2,6 +2,18 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.3.0 · Environment scene blending & cutaway renderer pipeline
+
+- **URP environment transition blenders (`ZeroEngine.Render.Urp`)**:
+  - `UrpVolumeTransitionBlender`: dual global `Volume` zero-weight-gap cross-fading, strict `VolumeProfile` ordered component/parameter override schema validation, ping-pong runtime `VolumeProfile` consolidation on mid-flight retargets, non-destructive `ColorAdjustments.postExposure` adaptation overlays, `DepthOfField` mode validation, and full `Snapshot` capture/restore + `Dispose` cleanup.
+  - `ProceduralSkyboxValues` & `UrpSkyboxTransitionBlender`: non-destructive `Skybox/Procedural` parameter/keyword interpolation and offscreen 4-slot cubemap `RenderTexture` cross-fading via URP `SingleCameraRequest` on a separate Forward renderer index.
+  - `UrpEnvironmentSceneBlender` (`EnvironmentSceneTargets`, `EnvironmentBlendParameters`, `EnvironmentBlendStyle`, `EnvironmentInheritedChannels`, `UrpEnvironmentSceneBindings`): unified project-agnostic skybox, backdrop, ambient, sun light, fog, and dual-Volume transition controller with full rollback and zero `WindZone` dependency.
+- **URP cutaway renderer pipeline (`ZeroEngine.Render.Urp.Cutaway`)**:
+  - `CutawayMaterialFactory`: clones URP Lit and optional pixel-lit channels/keywords onto runtime `CutawayShaderContract` fade materials.
+  - `CutawayRendererPipeline`: validates visible/shadow-proxy material pairs (resolving `SurfaceWeatherMaterialSources`), caches deduplicated fade materials, animates dual `CutawayTransitionKernel` channels with forced terminal-frame opaque handoff, manages stencil read-mask toggling, and restores exact authored renderer/property-block/rendering-layer state on `Dispose`.
+  - `CutawayRenderRegistry`: tracks active transition / depth-preserving cutaway states and emits `CutawayDepthPreservingDrawCommand` lists without scene scans.
+- Focused verification: `ZeroEngine.Render.Tests.UrpEnvironmentSceneBlenderTests`, `ZeroEngine.Render.Tests.CutawayRendererPipelineTests`.
+
 ## 1.2.1 · Zero-allocation automatic surface weather hot path
 
 - Requires `com.zerogamestudio.zeroengine.render` `1.3.0`.

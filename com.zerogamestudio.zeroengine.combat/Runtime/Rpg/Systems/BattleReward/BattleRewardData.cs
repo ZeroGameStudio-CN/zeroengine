@@ -127,12 +127,54 @@ namespace ZeroEngine.RPG.BattleReward
         }
 
         /// <summary>
+        /// 使用外部随机源获取确定性掉落数量
+        /// </summary>
+        public int GetRandomAmount(IBattleRewardRandomSource randomSource, string contextKey)
+        {
+            if (randomSource == null)
+            {
+                throw new ArgumentNullException(nameof(randomSource));
+            }
+
+            int min = Mathf.Max(1, MinAmount);
+            int max = Mathf.Max(min, MaxAmount);
+            return min == max ? min : randomSource.NextRange(min, max + 1, contextKey);
+        }
+
+        /// <summary>
         /// 检查是否掉落
         /// </summary>
         public bool RollDrop()
         {
             return UnityEngine.Random.value <= DropChance;
         }
+
+        /// <summary>
+        /// 使用外部随机源判定是否掉落
+        /// </summary>
+        public bool RollDrop(IBattleRewardRandomSource randomSource, string contextKey)
+        {
+            if (randomSource == null)
+            {
+                throw new ArgumentNullException(nameof(randomSource));
+            }
+
+            float chance = Mathf.Clamp01(DropChance);
+            float roll = randomSource.Next01(contextKey);
+            return chance >= 1f || (chance > 0f && roll < chance);
+        }
+    }
+
+    /// <summary>
+    /// 可选的确定性战斗奖励随机源接口（用于脱离 UnityEngine.Random 的可复现掉落计算）
+    /// </summary>
+    public interface IBattleRewardRandomSource
+    {
+        /// <summary>返回指定上下文键的 [0, 1) 随机值</summary>
+        float Next01(string contextKey);
+
+        /// <summary>返回指定上下文键的 [minInclusive, maxExclusive) 随机整数</summary>
+        int NextRange(int minInclusive, int maxExclusive, string contextKey);
     }
 
     /// <summary>

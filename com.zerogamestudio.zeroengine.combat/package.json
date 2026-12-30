@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.combat",
-  "version": "4.1.3",
+  "version": "4.2.0",
   "displayName": "ZeroEngine Combat",
   "description": "Consolidated combat suite: Combat and Turn-Based RPG.",
   "unity": "6000.6",

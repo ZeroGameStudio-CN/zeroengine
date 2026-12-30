@@ -46,6 +46,34 @@ namespace ZeroEngine.RPG.BattleReward
         /// <summary>职业升级</summary>
         public event Action<JobLevelUpInfo> OnJobLevelUp;
 
+        /// <summary>当前绑定的默认奖励配置</summary>
+        public BattleRewardConfigSO DefaultConfig
+        {
+            get => _defaultConfig;
+            protected set => _defaultConfig = value;
+        }
+
+        /// <summary>在运行时显式设置默认奖励配置</summary>
+        public void SetDefaultConfig(BattleRewardConfigSO config)
+        {
+            _defaultConfig = config;
+        }
+
+        /// <summary>解析本次结算使用的默认奖励配置（子类可重写以提供兜底或异步预热配置）</summary>
+        protected virtual BattleRewardConfigSO ResolveDefaultConfig() => _defaultConfig;
+
+        /// <summary>通知监听方奖励计算完成（供子类自定义计算流程触发）</summary>
+        protected void RaiseRewardCalculated(BattleRewardResult result) => OnRewardCalculated?.Invoke(result);
+
+        /// <summary>通知监听方奖励发放完成</summary>
+        protected void RaiseRewardGranted(BattleRewardResult result) => OnRewardGranted?.Invoke(result);
+
+        /// <summary>通知监听方角色升级</summary>
+        protected void RaiseLevelUp(LevelUpInfo levelUp) => OnLevelUp?.Invoke(levelUp);
+
+        /// <summary>通知监听方职业升级</summary>
+        protected void RaiseJobLevelUp(JobLevelUpInfo jobLevelUp) => OnJobLevelUp?.Invoke(jobLevelUp);
+
 #if ZEROENGINE_PERSISTENCE
         // ISaveable 实现
         public string SaveKey => "BattleReward";
@@ -66,11 +94,21 @@ namespace ZeroEngine.RPG.BattleReward
             _rewardLookup = new Dictionary<string, EnemyRewardConfig>();
             foreach (var config in _enemyRewardDatabase)
             {
-                if (!string.IsNullOrEmpty(config.EnemyId))
+                if (config != null && !string.IsNullOrEmpty(config.EnemyId))
                 {
                     _rewardLookup[config.EnemyId] = config;
                 }
             }
+        }
+
+        private Dictionary<string, EnemyRewardConfig> EnsureRewardLookup()
+        {
+            if (_rewardLookup == null)
+            {
+                BuildRewardLookup();
+            }
+
+            return _rewardLookup;
         }
 
         // ========================================
@@ -92,7 +130,37 @@ namespace ZeroEngine.RPG.BattleReward
             bool noDamageClear = false,
             bool fullClear = false)
         {
-            var config = _defaultConfig;
+            return CalculateCore(defeatedEnemies, partyMembers, averagePartyLevel, randomSource: null, noDamageClear, fullClear);
+        }
+
+        /// <summary>
+        /// 使用外部确定性随机源进行战斗结算（避免直接依赖 UnityEngine.Random）
+        /// </summary>
+        public BattleRewardResult Calculate(
+            List<DefeatedEnemyInfo> defeatedEnemies,
+            List<string> partyMembers,
+            int averagePartyLevel,
+            IBattleRewardRandomSource randomSource,
+            bool noDamageClear = false,
+            bool fullClear = false)
+        {
+            if (randomSource == null)
+            {
+                throw new ArgumentNullException(nameof(randomSource));
+            }
+
+            return CalculateCore(defeatedEnemies, partyMembers, averagePartyLevel, randomSource, noDamageClear, fullClear);
+        }
+
+        private BattleRewardResult CalculateCore(
+            List<DefeatedEnemyInfo> defeatedEnemies,
+            List<string> partyMembers,
+            int averagePartyLevel,
+            IBattleRewardRandomSource randomSource,
+            bool noDamageClear,
+            bool fullClear)
+        {
+            var config = ResolveDefaultConfig();
             if (config == null)
             {
                 Debug.LogError("[BattleRewardManager] 缺少默认奖励配置");
@@ -110,30 +178,40 @@ namespace ZeroEngine.RPG.BattleReward
             int totalGold = 0;
             int totalJP = 0;
 
-            foreach (var enemy in defeatedEnemies)
+            if (defeatedEnemies != null)
             {
-                var rewardConfig = GetEnemyRewardConfig(enemy.EnemyId);
-                if (rewardConfig == null) continue;
+                foreach (var enemy in defeatedEnemies)
+                {
+                    var rewardConfig = GetEnemyRewardConfig(enemy.EnemyId);
+                    if (rewardConfig == null) continue;
 
-                // 基础值 (根据敌人等级缩放)
-                int baseExp = rewardConfig.CalculateExp(enemy.Level);
-                int baseGold = rewardConfig.CalculateGold(enemy.Level);
-                int baseJP = rewardConfig.CalculateJP(enemy.Level);
+                    // 基础值 (根据敌人等级缩放)
+                    int baseExp = rewardConfig.CalculateExp(enemy.Level);
+                    int baseGold = rewardConfig.CalculateGold(enemy.Level);
+                    int baseJP = rewardConfig.CalculateJP(enemy.Level);
 
-                // 等级修正
-                float levelMod = config.CalculateLevelModifier(averagePartyLevel, enemy.Level);
+                    // 等级修正
+                    float levelMod = config.CalculateLevelModifier(averagePartyLevel, enemy.Level);
 
-                // 敌人类型倍率 (精英/Boss)
-                float expTypeMod = config.GetEnemyTypeMultiplier(enemy.IsElite, enemy.IsBoss, true);
-                float goldTypeMod = config.GetEnemyTypeMultiplier(enemy.IsElite, enemy.IsBoss, false);
+                    // 敌人类型倍率 (精英/Boss)
+                    float expTypeMod = config.GetEnemyTypeMultiplier(enemy.IsElite, enemy.IsBoss, true);
+                    float goldTypeMod = config.GetEnemyTypeMultiplier(enemy.IsElite, enemy.IsBoss, false);
 
-                // 计算最终值
-                totalExp += Mathf.RoundToInt(baseExp * levelMod * expTypeMod);
-                totalGold += Mathf.RoundToInt(baseGold * goldTypeMod * config.GoldMultiplier);
-                totalJP += baseJP;
+                    // 计算最终值
+                    totalExp += Mathf.RoundToInt(baseExp * levelMod * expTypeMod);
+                    totalGold += Mathf.RoundToInt(baseGold * goldTypeMod * config.GoldMultiplier);
+                    totalJP += baseJP;
 
-                // 处理掉落
-                ProcessDrops(enemy, rewardConfig, result);
+                    // 处理掉落
+                    if (randomSource != null)
+                    {
+                        ProcessDrops(enemy, rewardConfig, result, randomSource);
+                    }
+                    else
+                    {
+                        ProcessDrops(enemy, rewardConfig, result);
+                    }
+                }
             }
 
             // 2. 完美通关奖励
@@ -155,7 +233,7 @@ namespace ZeroEngine.RPG.BattleReward
             DistributeJP(result, config, partyMembers);
 
             // 触发事件
-            OnRewardCalculated?.Invoke(result);
+            RaiseRewardCalculated(result);
 
             return result;
         }
@@ -178,7 +256,7 @@ namespace ZeroEngine.RPG.BattleReward
                 if (levelUp.HasValue)
                 {
                     result.LevelUps.Add(levelUp.Value);
-                    OnLevelUp?.Invoke(levelUp.Value);
+                    RaiseLevelUp(levelUp.Value);
                 }
             }
 
@@ -193,7 +271,7 @@ namespace ZeroEngine.RPG.BattleReward
                 if (jobLevelUp.HasValue)
                 {
                     result.JobLevelUps.Add(jobLevelUp.Value);
-                    OnJobLevelUp?.Invoke(jobLevelUp.Value);
+                    RaiseJobLevelUp(jobLevelUp.Value);
                 }
             }
 
@@ -207,7 +285,7 @@ namespace ZeroEngine.RPG.BattleReward
             }
 
             // 触发事件
-            OnRewardGranted?.Invoke(result);
+            RaiseRewardGranted(result);
 
             LogDebugFormat("奖励已发放: Exp={0}, Gold={1}, JP={2}, Items={3}",
                 result.TotalExp, result.TotalGold, result.TotalJP, result.DroppedItems.Count);
@@ -232,11 +310,35 @@ namespace ZeroEngine.RPG.BattleReward
         }
 
         /// <summary>
+        /// 使用外部确定性随机源一键计算并发放奖励
+        /// </summary>
+        public BattleRewardResult CalculateAndGrant(
+            List<DefeatedEnemyInfo> defeatedEnemies,
+            List<string> partyMembers,
+            int averagePartyLevel,
+            IBattleRewardRandomSource randomSource,
+            bool noDamageClear = false,
+            bool fullClear = false)
+        {
+            var result = Calculate(defeatedEnemies, partyMembers, averagePartyLevel, randomSource, noDamageClear, fullClear);
+            if (result != null)
+            {
+                GrantReward(result);
+            }
+            return result;
+        }
+
+        /// <summary>
         /// 获取敌人奖励配置
         /// </summary>
         public EnemyRewardConfig GetEnemyRewardConfig(string enemyId)
         {
-            if (_rewardLookup.TryGetValue(enemyId, out var config))
+            if (string.IsNullOrEmpty(enemyId))
+            {
+                return null;
+            }
+
+            if (EnsureRewardLookup().TryGetValue(enemyId, out var config))
             {
                 return config;
             }
@@ -250,7 +352,7 @@ namespace ZeroEngine.RPG.BattleReward
         {
             if (config == null || string.IsNullOrEmpty(config.EnemyId)) return;
 
-            _rewardLookup[config.EnemyId] = config;
+            EnsureRewardLookup()[config.EnemyId] = config;
             if (!_enemyRewardDatabase.Contains(config))
             {
                 _enemyRewardDatabase.Add(config);
@@ -261,9 +363,9 @@ namespace ZeroEngine.RPG.BattleReward
         // 内部方法 - 分配逻辑
         // ========================================
 
-        private void DistributeExp(BattleRewardResult result, BattleRewardConfigSO config, List<string> members)
+        protected virtual void DistributeExp(BattleRewardResult result, BattleRewardConfigSO config, List<string> members)
         {
-            if (members == null || members.Count == 0) return;
+            if (result == null || config == null || members == null || members.Count == 0) return;
 
             switch (config.ExpMode)
             {
@@ -296,9 +398,9 @@ namespace ZeroEngine.RPG.BattleReward
             }
         }
 
-        private void DistributeJP(BattleRewardResult result, BattleRewardConfigSO config, List<string> members)
+        protected virtual void DistributeJP(BattleRewardResult result, BattleRewardConfigSO config, List<string> members)
         {
-            if (members == null || members.Count == 0) return;
+            if (result == null || config == null || members == null || members.Count == 0) return;
 
             switch (config.JPMode)
             {
@@ -323,11 +425,14 @@ namespace ZeroEngine.RPG.BattleReward
             }
         }
 
-        private void ProcessDrops(DefeatedEnemyInfo enemy, EnemyRewardConfig config, BattleRewardResult result)
+        protected virtual void ProcessDrops(DefeatedEnemyInfo enemy, EnemyRewardConfig config, BattleRewardResult result)
         {
+            if (config?.FixedDrops == null || result == null) return;
+
             // 固定掉落
             foreach (var drop in config.FixedDrops)
             {
+                if (drop == null || string.IsNullOrWhiteSpace(drop.ItemId)) continue;
                 if (drop.RollDrop())
                 {
                     result.DroppedItems.Add(new ItemDropResult
@@ -344,6 +449,35 @@ namespace ZeroEngine.RPG.BattleReward
             {
                 // TODO: 集成 LootTableManager
                 // var lootResults = LootTableManager.Instance?.Roll(config.LootTableId);
+            }
+        }
+
+        protected virtual void ProcessDrops(
+            DefeatedEnemyInfo enemy,
+            EnemyRewardConfig config,
+            BattleRewardResult result,
+            IBattleRewardRandomSource randomSource)
+        {
+            if (randomSource == null)
+            {
+                throw new ArgumentNullException(nameof(randomSource));
+            }
+
+            if (config?.FixedDrops == null || result == null) return;
+
+            foreach (var drop in config.FixedDrops)
+            {
+                if (drop == null || string.IsNullOrWhiteSpace(drop.ItemId)) continue;
+                string chanceKey = $"reward.drop.chance.{enemy.EnemyId}.{drop.ItemId}";
+                if (!drop.RollDrop(randomSource, chanceKey)) continue;
+
+                string amountKey = $"reward.drop.amount.{enemy.EnemyId}.{drop.ItemId}";
+                result.DroppedItems.Add(new ItemDropResult
+                {
+                    ItemId = drop.ItemId,
+                    Amount = drop.GetRandomAmount(randomSource, amountKey),
+                    SourceEnemyId = enemy.EnemyId
+                });
             }
         }
 
