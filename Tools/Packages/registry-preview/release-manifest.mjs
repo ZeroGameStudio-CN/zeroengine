@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-30T04:08:26Z",
+  "updatedAt": "2026-12-30T05:16:39Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -1184,14 +1184,14 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.animation": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-394ae8b6-fab89fff9232/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7cbda251-978eb68afc32/",
       "summary": {
         "displayName": "ZeroEngine Animation",
         "description": "Lean flat-blob zero-GC 3-layer frame-by-frame animation core, import-time baked AnimLibraryBlob, multi-atlas hero poses, Pixel Juice & Paper-Doll layers, GPU Frame-LUT & Palette Swap crowd instancing, interactive Inspector marker editor, and Aseprite auto-sync.",
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "2.0.0"
+        "latest": "2.1.0"
       },
       "versions": {
         "1.0.0": {
@@ -1218,11 +1218,32 @@ export default {
         "2.0.0": {
           "asset": "com.zerogamestudio.zeroengine.animation-2.0.0.tgz",
           "bytes": 62073,
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
+          "dependencies": {},
+          "excludedFileCount": 13,
+          "excludedFilesSha256": "ea2ac210437ab24a684f73c62c4654491089e174e033d15118323682596d4a00",
+          "fullSourceSha256": "cf1378e4028e77ddc347998f602d3be2a1e8ba409219ba7169ad3d44ac3fe5db",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-394ae8b6-fab89fff9232/",
+          "matchedSourceFiles": 65,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
           "sha256": "fb2ecd9ca4e1ce13e033921f10b0bd4dd83aead02868d54a525dd6dafcdba556",
           "sha512": "sha512-8R8Nt8zCF2hpf4WTx01uZeiAyjCKet4VJd1pn3388DXIRykC0H3N/EXHEuSdylwNRjsckzamQVVsZeQLoNouOQ==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
           "sourceCommit": "394ae8b6073756c47602693e84aabb4314cfeb98",
-          "sourceTree": "c570b505aaf92aa3eeb526db16b5223592428715",
-          "matchedSourceFiles": 65,
+          "sourceTree": "c570b505aaf92aa3eeb526db16b5223592428715"
+        },
+        "2.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.animation-2.1.0.tgz",
+          "bytes": 74308,
+          "sha256": "3924458f35fcc380789c25ad2aa8f2758168c53845436900e77a498c2a95859b",
+          "sha512": "sha512-vaencXP/Au8eUryDWfBwrveukzUrZEuB2rGWwNy4gpxDMO/UqxqzYvDivDnKAASqAVy0Hp1uiK7dF2vLfE43cA==",
+          "sourceCommit": "7cbda2515a36cf78b46d27ce8403a46c5ab35273",
+          "sourceTree": "5b59d5e9da9d7de94eda494936c12bbb83e42885",
+          "matchedSourceFiles": 67,
           "sourceBytesUnchanged": true,
           "runtimeBytesUnchanged": true,
           "packageJsonReformatted": false,
@@ -1231,9 +1252,9 @@ export default {
           "dependencies": {},
           "deliveryProfile": "consumer-v1",
           "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "cf1378e4028e77ddc347998f602d3be2a1e8ba409219ba7169ad3d44ac3fe5db",
+          "fullSourceSha256": "10495feb1acc1c89c9237ad8e8f64d553fe4bb36b3061b2a73a7609fd4f95984",
           "excludedFileCount": 13,
-          "excludedFilesSha256": "ea2ac210437ab24a684f73c62c4654491089e174e033d15118323682596d4a00"
+          "excludedFilesSha256": "3094b8000ee10ddc75424ed16c2dbd33540a58c393a5a2824e5c53086de82346"
         }
       },
       "metadataAsset": "com.zerogamestudio.zeroengine.animation-registry.json"
