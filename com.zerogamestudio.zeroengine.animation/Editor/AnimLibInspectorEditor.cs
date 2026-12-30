@@ -91,11 +91,29 @@ namespace ZeroEngine.Animation.Editor
             if (tex == null || !blob.TryGetAtlas(track.AtlasIndex, out AnimAtlasBlob atlas)) return;
 
             ref AnimFrameBlob fr = ref blob.Frames[track.FrameStart + frameOff];
-            float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
-            Rect uv = new Rect(fr.CellCol * invC, (atlas.Rows - 1 - fr.CellRow) * invR, invC, invR);
+            Rect uv;
+            float aspect;
+            string cellInfo;
+            if (fr.HasCustomRect)
+            {
+                float imgW = Mathf.Max(1f, tex.width), imgH = Mathf.Max(1f, tex.height);
+                float u0 = fr.PixelX / imgW;
+                float du = fr.PixelW / imgW;
+                float dv = fr.PixelH / imgH;
+                float v0 = Mathf.Clamp01(1f - (fr.PixelY + fr.PixelH) / imgH);
+                uv = new Rect(u0, v0, du, dv);
+                aspect = fr.PixelH > 0 ? (float)fr.PixelW / fr.PixelH : 1f;
+                cellInfo = $"Rect ({fr.PixelX},{fr.PixelY},{fr.PixelW}x{fr.PixelH})";
+            }
+            else
+            {
+                float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
+                uv = new Rect(fr.CellCol * invC, (atlas.Rows - 1 - fr.CellRow) * invR, invC, invR);
+                aspect = atlas.CanvasHeight > 0 ? (float)atlas.CanvasWidth / atlas.CanvasHeight : 1f;
+                cellInfo = $"Cell ({fr.CellCol},{fr.CellRow})";
+            }
             if (track.MirrorX) uv = new Rect(uv.xMax, uv.y, -uv.width, uv.height);
 
-            float aspect = atlas.CanvasHeight > 0 ? (float)atlas.CanvasWidth / atlas.CanvasHeight : 1f;
             float drawH = box.height - 20f;
             float drawW = Mathf.Min(box.width - 20f, drawH * aspect);
             drawH = drawW / Mathf.Max(0.01f, aspect);
@@ -103,7 +121,7 @@ namespace ZeroEngine.Animation.Editor
             FilterMode prevFilter = tex.filterMode;
             GUI.DrawTextureWithTexCoords(drawRect, tex, uv, true);
             EditorGUI.DropShadowLabel(new Rect(box.x + 6f, box.y + 4f, box.width - 12f, 20f),
-                $"Frame {frameOff}/{track.FrameCount - 1} | Cell ({fr.CellCol},{fr.CellRow}) | {fr.DurationMs} ms");
+                $"Frame {frameOff}/{track.FrameCount - 1} | {cellInfo} | {fr.DurationMs} ms");
             _ = prevFilter;
         }
 

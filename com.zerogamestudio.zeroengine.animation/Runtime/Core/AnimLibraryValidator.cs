@@ -161,6 +161,19 @@ namespace ZeroEngine.Animation.Core
                         if (!sk.SocketId.IsValid || !AnimStableId.IsValidCanonicalId(sk.SocketId.Raw))
                             Err(issues, "INVALID_SOCKET_ID", $"{fp}.sockets[{s - fr.SocketStart}]", $"无效挂点 ID：{sk.SocketId.Raw}");
                     }
+
+                    int bEnd = Math.Min(lib.Boxes.Length, fr.BoxStart + fr.BoxCount);
+                    for (int b = Math.Max(0, fr.BoxStart); b < bEnd; b++)
+                    {
+                        ref AnimBoxBlob bx = ref lib.Boxes[b];
+                        string bp = $"{fp}.boxes[{b - fr.BoxStart}]";
+                        if (!bx.BoxId.IsValid || !AnimStableId.IsValidCanonicalId(bx.BoxId.Raw))
+                            Err(issues, "INVALID_BOX_ID", bp, $"无效判定盒 ID：{bx.BoxId.Raw}");
+                        if (float.IsNaN(bx.X) || float.IsInfinity(bx.X) || float.IsNaN(bx.Y) || float.IsInfinity(bx.Y)
+                            || float.IsNaN(bx.Width) || float.IsInfinity(bx.Width) || float.IsNaN(bx.Height) || float.IsInfinity(bx.Height)
+                            || bx.Width <= 0f || bx.Height <= 0f)
+                            Err(issues, "INVALID_BOX_BOUNDS", bp, $"判定盒坐标非有限值或宽高非正：({bx.X},{bx.Y},{bx.Width},{bx.Height})。");
+                    }
                 }
             }
         }
@@ -185,6 +198,34 @@ namespace ZeroEngine.Animation.Core
                 if (!w.WindowId.IsValid || !AnimStableId.IsValidCanonicalId(w.WindowId.Raw)) Err(issues, "INVALID_WINDOW_ID", wp, $"无效窗口 ID：{w.WindowId.Raw}");
                 if (double.IsNaN(w.StartSeconds) || double.IsNaN(w.EndSeconds) || w.StartSeconds < 0d || w.EndSeconds < w.StartSeconds || (dur > 0d && w.EndSeconds > dur + 1e-6d))
                     Err(issues, "WINDOW_OUT_OF_RANGE", wp, $"窗口 [{w.StartSeconds:F4}, {w.EndSeconds:F4}] 非法或越界。");
+            }
+
+            int cEnd = Math.Min(lib.Curves.Length, clip.CurveStart + clip.CurveCount);
+            for (int i = Math.Max(0, clip.CurveStart); i < cEnd; i++)
+            {
+                ref AnimCurveBlob cv = ref lib.Curves[i];
+                string cvp = $"{cp}.curves[{i - clip.CurveStart}]";
+                if (!cv.CurveId.IsValid || !AnimStableId.IsValidCanonicalId(cv.CurveId.Raw))
+                    Err(issues, "INVALID_CURVE_ID", cvp, $"无效曲线 ID：{cv.CurveId.Raw}");
+                if (cv.KeyCount <= 0)
+                {
+                    Err(issues, "CURVE_KEYS_EMPTY", cvp + ".keys", "曲线关键帧不能为空。");
+                    continue;
+                }
+                int kEnd = Math.Min(lib.CurveKeys.Length, cv.KeyStart + cv.KeyCount);
+                float prevT = float.NegativeInfinity;
+                for (int k = Math.Max(0, cv.KeyStart); k < kEnd; k++)
+                {
+                    ref AnimCurveKeyBlob key = ref lib.CurveKeys[k];
+                    string kp = $"{cvp}.keys[{k - cv.KeyStart}]";
+                    if (float.IsNaN(key.TimeSeconds) || float.IsInfinity(key.TimeSeconds) || key.TimeSeconds < 0f
+                        || float.IsNaN(key.Value) || float.IsInfinity(key.Value))
+                        Err(issues, "INVALID_CURVE_KEY", kp, $"曲线关键帧非有限值或时间为负：t={key.TimeSeconds}, v={key.Value}。");
+                    else if (key.TimeSeconds < prevT)
+                        Err(issues, "CURVE_KEYS_UNSORTED", kp, $"曲线关键帧时间未按升序排列：{key.TimeSeconds} < {prevT}。");
+                    else
+                        prevT = key.TimeSeconds;
+                }
             }
         }
 

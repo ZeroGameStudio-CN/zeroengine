@@ -294,7 +294,7 @@ namespace ZeroEngine.Animation
 
         private void TickJuice(float dt)
         {
-            if (dt <= 0f) return;
+            if (!float.IsFinite(dt) || dt <= 0f) return;
             if (_squashTime > 0f) _squashTime = Mathf.Max(0f, _squashTime - dt);
             if (_shakeTime > 0f) _shakeTime = Mathf.Max(0f, _shakeTime - dt);
             if (_flashTime > 0f) _flashTime = Mathf.Max(0f, _flashTime - dt);

@@ -213,5 +213,25 @@ namespace ZeroEngine.Animation.Tests.Core
             Assert.That(b2.Boxes.Length, Is.EqualTo(1));
             Assert.That(b2.EvaluateClipCurve(0, AnimStableId.From("fx.glow"), 0.1d), Is.EqualTo(0.6f).Within(1e-4f));
         }
+
+        [Test]
+        public void Validator_RejectsMalformedBoxesAndUnsortedCurves()
+        {
+            const string badBoxJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.bad.box"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 64, ""canvasHeight"": 64, ""footRow"": 4, ""columns"": 1, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""idle"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 200, ""boxes"": [ { ""boxId"": ""hb"", ""kind"": ""Hitbox"", ""x"": 0, ""y"": 0, ""w"": -5, ""h"": 1 } ] } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(badBoxJson, out _, out string badBoxErr), Is.False);
+            Assert.That(badBoxErr, Does.Contain("INVALID_BOX_BOUNDS"));
+
+            const string badCurveJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.bad.curve"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 64, ""canvasHeight"": 64, ""footRow"": 4, ""columns"": 1, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""idle"", ""curves"": [ { ""curveId"": ""fx.glow"", ""keys"": [ { ""t"": 0.5, ""v"": 1.0 }, { ""t"": 0.1, ""v"": 0.2 } ] } ], ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 200 } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(badCurveJson, out _, out string badCurveErr), Is.False);
+            Assert.That(badCurveErr, Does.Contain("CURVE_KEYS_UNSORTED"));
+        }
     }
 }

@@ -65,7 +65,7 @@ namespace ZeroEngine.Animation
             _entries[key] = e;
             try
             {
-                e.Handle = _loader.LoadAsync(key, tex =>
+                object handle = _loader.LoadAsync(key, tex =>
                 {
                     if (_disposed || !_entries.TryGetValue(key, out Entry cur) || cur.Gen != gen || cur.RefCount <= 0) return;
                     if (tex != null)
@@ -73,17 +73,25 @@ namespace ZeroEngine.Animation
                         cur.Tex = tex;
                         return;
                     }
-                    // 异步加载失败：立即释放句柄并驱逐缓存，允许后续 Acquire 重新拉取而不永久锁死
+                    // 异步/同步加载失败：立即标记失败并驱逐缓存；若同步回调时尚未返回 handle，由外层返回后统一释放
                     cur.Failed = true;
                     object failedHandle = cur.Handle;
                     cur.Handle = null;
                     _entries.Remove(key);
                     if (failedHandle != null) _loader.Release(failedHandle);
                 });
+                if (_disposed || e.Failed || !_entries.TryGetValue(key, out Entry latest) || !ReferenceEquals(latest, e))
+                {
+                    if (handle != null) _loader.Release(handle);
+                }
+                else
+                {
+                    e.Handle = handle;
+                }
             }
             catch
             {
-                _entries.Remove(key);
+                if (_entries.TryGetValue(key, out Entry cur) && ReferenceEquals(cur, e)) _entries.Remove(key);
                 throw;
             }
             return new AtlasResidencyLease(this, key, gen);

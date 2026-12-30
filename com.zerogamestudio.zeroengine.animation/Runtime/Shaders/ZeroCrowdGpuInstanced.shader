@@ -211,6 +211,9 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                 nointerpolation float paletteRow : TEXCOORD5;
                 nointerpolation uint atlasIdx : TEXCOORD6;
                 float fogFactor : TEXCOORD7;
+                #if defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+                    float4 shadowCoord : TEXCOORD8;
+                #endif
             };
 
             Varyings Vert(Attributes input)
@@ -228,6 +231,9 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                 o.colorFade = inst.ColorAndFade;
                 o.paletteRow = inst.FlipAndMeta.w;
                 o.fogFactor = ComputeFogFactor(o.positionCS.z);
+                #if defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+                    o.shadowCoord = ComputeScreenPos(o.positionCS);
+                #endif
                 return o;
             }
 
@@ -240,7 +246,11 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                 half skinMask = _PreserveSkinTint * saturate((tex.r - tex.b) * 3.0h) * step(0.35h, tex.r);
                 half3 albedo = lerp(tex.rgb * i.colorFade.rgb, tex.rgb, skinMask);
 
-                float4 shadowCoord = TransformWorldToShadowCoord(i.positionWS);
+                #if defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+                    float4 shadowCoord = i.shadowCoord;
+                #else
+                    float4 shadowCoord = TransformWorldToShadowCoord(i.positionWS);
+                #endif
                 Light mainLight = GetMainLight(shadowCoord);
                 half ndl = dot(normalize(i.normalWS), mainLight.direction);
                 half diff = lerp(saturate(ndl), ndl * 0.5h + 0.5h, _SunUseHalfLambert);
