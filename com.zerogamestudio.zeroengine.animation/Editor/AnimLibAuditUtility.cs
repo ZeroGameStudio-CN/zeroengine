@@ -14,12 +14,8 @@ namespace ZeroEngine.Animation.Editor
         public readonly IReadOnlyList<string> Findings;
         public bool PassedBasic => InvalidCount == 0;
         public bool PassedStrictProduction => InvalidCount == 0 && StrictIssueCount == 0;
-
         public AnimLibAuditReport(int total, int valid, int invalid, int strict, int ctrls, int clips, List<string> findings)
-        {
-            TotalCount = total; ValidCount = valid; InvalidCount = invalid; StrictIssueCount = strict;
-            LegacyControllerCount = ctrls; LegacyClipCount = clips; Findings = findings ?? new List<string>();
-        }
+        { TotalCount = total; ValidCount = valid; InvalidCount = invalid; StrictIssueCount = strict; LegacyControllerCount = ctrls; LegacyClipCount = clips; Findings = findings ?? new List<string>(); }
     }
 
     /// <summary>项目级 .animlib 静态审计与严格生产门禁检查工具（覆盖全图集 0..N 次级贴图校验）。</summary>
@@ -27,7 +23,7 @@ namespace ZeroEngine.Animation.Editor
     {
         public static AnimLibAuditReport RunAudit(bool strictProductionGate = false, string[] searchFolders = null)
         {
-            string[] folders = searchFolders != null && searchFolders.Length > 0 ? searchFolders : new[] { "Assets" };
+            string[] folders = searchFolders?.Length > 0 ? searchFolders : new[] { "Assets" };
             string[] guids = AssetDatabase.FindAssets("t:AnimLibraryAsset", folders);
             var findings = new List<string>();
             int valid = 0, invalid = 0, strictIssues = 0;
@@ -37,43 +33,25 @@ namespace ZeroEngine.Animation.Editor
             {
                 string path = AssetDatabase.GUIDToAssetPath(guids[i]);
                 AnimLibraryAsset asset = AssetDatabase.LoadAssetAtPath<AnimLibraryAsset>(path);
-                AnimLibraryBlob blob = asset != null ? asset.GetCompiled() : null;
-                if (asset == null || blob == null)
-                { invalid++; findings.Add($"[ERROR] {path}: 无法加载已烘焙的 AnimLibraryBlob。"); continue; }
+                AnimLibraryBlob blob = asset?.GetCompiled();
+                if (asset == null || blob == null) { invalid++; findings.Add($"[ERROR] {path}: 无法加载已烘焙的 AnimLibraryBlob。"); continue; }
 
                 string full = AnimLibScriptedImporter.ResolvePhysicalPath(path);
-                if (!string.IsNullOrEmpty(full) && File.Exists(full))
-                {
-                    string diskHash = AnimLibraryJsonCodec.ComputeSha256Hex(File.ReadAllText(full));
-                    if (!string.Equals(diskHash, asset.SourceHash, StringComparison.Ordinal))
-                    { invalid++; findings.Add($"[ERROR] {path}: 磁盘 SHA-256 与导入缓存不一致，请重导。"); continue; }
-                }
+                if (!string.IsNullOrEmpty(full) && File.Exists(full) && !string.Equals(AnimLibraryJsonCodec.ComputeSha256Hex(File.ReadAllText(full)), asset.SourceHash, StringComparison.Ordinal))
+                { invalid++; findings.Add($"[ERROR] {path}: 磁盘 SHA-256 与导入缓存不一致，请重导。"); continue; }
 
                 AnimValidationResult basic = AnimLibraryValidator.Validate(blob);
-                if (!basic.IsValid)
-                {
-                    invalid++;
-                    for (int k = 0; k < basic.Issues.Length; k++) findings.Add($"[ERROR] {path}: {basic.Issues[k]}");
-                    continue;
-                }
-
+                if (!basic.IsValid) { invalid++; foreach (var isx in basic.Issues) findings.Add($"[ERROR] {path}: {isx}"); continue; }
                 if (ValidateBindings(path, asset, blob, findings)) { invalid++; continue; }
                 valid++;
 
                 if (strictProductionGate)
                 {
                     AnimValidationResult strict = AnimLibraryValidator.Validate(blob, strictOpt);
-                    if (!strict.IsValid)
-                    {
-                        strictIssues += strict.Issues.Length;
-                        for (int k = 0; k < strict.Issues.Length; k++) findings.Add($"[PROD] {path}: {strict.Issues[k]}");
-                    }
+                    if (!strict.IsValid) { strictIssues += strict.Issues.Length; foreach (var isx in strict.Issues) findings.Add($"[PROD] {path}: {isx}"); }
                 }
             }
-
-            int legacyCtrls = AssetDatabase.FindAssets("t:AnimatorController", folders).Length;
-            int legacyClips = AssetDatabase.FindAssets("t:AnimationClip", folders).Length;
-            return new AnimLibAuditReport(guids.Length, valid, invalid, strictIssues, legacyCtrls, legacyClips, findings);
+            return new AnimLibAuditReport(guids.Length, valid, invalid, strictIssues, AssetDatabase.FindAssets("t:AnimatorController", folders).Length, AssetDatabase.FindAssets("t:AnimationClip", folders).Length, findings);
         }
 
         private static bool ValidateBindings(string path, AnimLibraryAsset asset, AnimLibraryBlob blob, List<string> findings)
@@ -87,10 +65,8 @@ namespace ZeroEngine.Animation.Editor
                 {
                     Texture2D tex = asset.GetDiffuseTexture(a);
                     if (tex == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少图集[{a}] 贴图 ({at.DiffuseAssetPath})。"); }
-                    else if (w > 0 && h > 0 && (tex.width != w || tex.height != h))
-                    { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 尺寸 {tex.width}x{tex.height} 与声明 {w}x{h} 不一致。"); }
+                    else if (w > 0 && h > 0 && (tex.width != w || tex.height != h)) { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 尺寸 {tex.width}x{tex.height} 与声明 {w}x{h} 不一致。"); }
                 }
-
                 if (at.SecondaryMaps == null) continue;
                 for (int i = 0; i < at.SecondaryMaps.Length; i++)
                 {
@@ -100,16 +76,13 @@ namespace ZeroEngine.Animation.Editor
                     int ew = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedWidth : (sp.ExpectedWidth > 0 ? sp.ExpectedWidth : w);
                     int eh = sp.Kind == AnimSecondaryMapKind.Palette ? sp.ExpectedHeight : (sp.ExpectedHeight > 0 ? sp.ExpectedHeight : h);
                     if (st == null) { failed = true; findings.Add($"[ERROR] {path}: 缺少图集[{a}] 附加贴图 {sp.Kind} ({sp.AssetPath})。"); }
-                    else if (ew > 0 && eh > 0 && (st.width != ew || st.height != eh))
-                    { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 附加贴图 {sp.Kind} 尺寸 {st.width}x{st.height} 与声明 {ew}x{eh} 不一致。"); }
+                    else if (ew > 0 && eh > 0 && (st.width != ew || st.height != eh)) { failed = true; findings.Add($"[ERROR] {path}: 图集[{a}] 附加贴图 {sp.Kind} 尺寸 {st.width}x{st.height} 与声明 {ew}x{eh} 不一致。"); }
                 }
             }
-
             if (!string.IsNullOrWhiteSpace(blob.SourceGeometryPath))
             {
                 string full = AnimLibScriptedImporter.ResolvePhysicalPath(blob.SourceGeometryPath);
-                if (string.IsNullOrEmpty(full) || !File.Exists(full))
-                { failed = true; findings.Add($"[ERROR] {path}: 上游几何文件不存在 ({blob.SourceGeometryPath})。"); }
+                if (string.IsNullOrEmpty(full) || !File.Exists(full)) { failed = true; findings.Add($"[ERROR] {path}: 上游几何文件不存在 ({blob.SourceGeometryPath})。"); }
             }
             return failed;
         }

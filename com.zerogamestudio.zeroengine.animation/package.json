@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.animation",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "displayName": "ZeroEngine Animation",
-  "description": "Lean flat-blob zero-GC 3-layer frame-by-frame animation core, import-time baked AnimLibraryBlob, multi-atlas hero poses, Pixel Juice & Paper-Doll layers, GPU Frame-LUT & Palette Swap crowd instancing, interactive Inspector marker editor, and Aseprite auto-sync.",
+  "description": "Lean ~50%-slimmer flat-blob zero-GC 3-layer frame-by-frame animation core, declarative AnimMarkerDirective (auto Juice/Hitstop/Audio/VFX), pluggable DeltaTimeProvider, multi-atlas hero poses, Paper-Doll layers, GPU Frame-LUT & Palette Swap crowd instancing, interactive Inspector marker editor, and Aseprite auto-sync.",
   "unity": "6000.6",
   "dependencies": {},
   "keywords": [

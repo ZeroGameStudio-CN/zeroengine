@@ -233,5 +233,51 @@ namespace ZeroEngine.Animation.Tests.Core
             Assert.That(AnimLibraryJsonCodec.TryParse(badCurveJson, out _, out string badCurveErr), Is.False);
             Assert.That(badCurveErr, Does.Contain("CURVE_KEYS_UNSORTED"));
         }
+
+        [Test]
+        public void MarkerDirective_ParsesAllDeclarativeKinds_ClampsArgs_AndIgnoresUnknown()
+        {
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerJuiceSquash, "1.3,0.75,0.2", out var sq), Is.True);
+            Assert.That(sq.Kind, Is.EqualTo(AnimMarkerDirectiveKind.JuiceSquash));
+            Assert.That(sq.Arg0, Is.EqualTo(1.3f).Within(1e-4f));
+            Assert.That(sq.Arg1, Is.EqualTo(0.75f).Within(1e-4f));
+            Assert.That(sq.Arg2, Is.EqualTo(0.2f).Within(1e-4f));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerJuiceFlash, "", out var fl), Is.True);
+            Assert.That(fl.Kind, Is.EqualTo(AnimMarkerDirectiveKind.JuiceFlash));
+            Assert.That(fl.Arg0, Is.EqualTo(0.08f).Within(1e-4f));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerJuiceShake, "4.5;0.18", out var sh), Is.True);
+            Assert.That(sh.Kind, Is.EqualTo(AnimMarkerDirectiveKind.JuiceShake));
+            Assert.That(sh.Arg0, Is.EqualTo(4.5f).Within(1e-4f));
+            Assert.That(sh.Arg1, Is.EqualTo(0.18f).Within(1e-4f));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerHitstop, "99", out var hs), Is.True);
+            Assert.That(hs.Kind, Is.EqualTo(AnimMarkerDirectiveKind.Hitstop));
+            Assert.That(hs.Arg0, Is.EqualTo(1.0f).Within(1e-4f)); // Clamped
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerFootstep, "stone", out var fs), Is.True);
+            Assert.That(fs.Kind, Is.EqualTo(AnimMarkerDirectiveKind.Footstep));
+            Assert.That(fs.Tag, Is.EqualTo("stone"));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimStableId.From("sfx.sword.slash"), "", out var au), Is.True);
+            Assert.That(au.Kind, Is.EqualTo(AnimMarkerDirectiveKind.Audio));
+            Assert.That(au.Tag, Is.EqualTo("sword.slash"));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimStableId.From("vfx.hit_spark"), "", out var vf), Is.True);
+            Assert.That(vf.Kind, Is.EqualTo(AnimMarkerDirectiveKind.Vfx));
+            Assert.That(vf.Tag, Is.EqualTo("hit_spark"));
+
+            Assert.That(AnimMarkerDirective.TryParse(AnimStableId.From("cue"), "battle.crit", out var cu), Is.True);
+            Assert.That(cu.Kind, Is.EqualTo(AnimMarkerDirectiveKind.Vfx));
+            Assert.That(cu.Tag, Is.EqualTo("battle.crit"));
+
+            // Malformed payload falls back cleanly without throwing
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerHitstop, "NaN", out var hsBad), Is.True);
+            Assert.That(hsBad.Arg0, Is.EqualTo(0.06f).Within(1e-4f));
+
+            // Unknown marker returns false
+            Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerContact, "heavy", out _), Is.False);
+        }
     }
 }
