@@ -27,3 +27,11 @@ package to supply that module. This candidate is not a published release.
 
 The Editor assembly also requires Unity Test Framework 1.3.9 or later for its
 public test-runner tasks; this dependency is required when the tool is installed.
+
+## Build-Time Scene Static Mesh Optimization (1.3.0)
+
+Namespace ZeroEngine.EditorTools.SceneOptimization provides zero-coupling build-time / authoring-time scene mesh optimization utilities usable in both BuildPipeline.BuildPlayer and Addressables SBP IProcessSceneWithReport callbacks without mutating tracked .unity or .fbx files:
+
+- EditorMeshReadbackUtility.CreateReadableClone(Mesh, flipTriangleWinding): safely reads non-readable (isReadable == false) imported meshes via Mesh.AcquireReadOnlyMeshData, preserving normals, tangents, colors, UV0–UV3, multi-submesh topology, and optional mirrored-scale winding flips.
+- SceneMeshSimplifier.Simplify(Mesh, targetTriangleRatio, options): deterministic O(V + T) area-weighted, normal-preserving spatial vertex clustering simplifier for LOD1/LOD2 and ShadowsOnly shadow proxies.
+- SceneStaticMeshCombiner.CombineHierarchy / CombineRenderers: spatial-cell + material bucketing with custom ExcludePredicate, GroupKeyResolver, BucketTagResolver, optional automatic LODGroup generation (LOD0 untouched + LOD1/LOD2 simplified), and optional simplified ShadowsOnly shadow-proxy splitting.

@@ -48,3 +48,10 @@ Existing games can supply their own atomic `TrySave` callback instead of a setti
 
 - `com.zerogamestudio.zeroengine.settings` (`ZeroEngine.PlayerSettings` assembly) is the full-suite ZE settings package integrating `core`, `display`, `persistence`, `audio`, `input`, `ui`, and `localization`.
 - Consumers that only need multi-platform display or desktop wallpaper without the full settings suite should install `com.zerogamestudio.zeroengine.display` (and optionally `com.zerogamestudio.zeroengine.wallpaper`) directly.
+
+## Hardware Auto-Quality Tiering (1.3.0)
+
+ZeroEngine.PlayerSettings.HardwareQualityTierResolver classifies desktop and mobile GPU/RAM profiles into canonical HardwareQualityTier (Low, Medium, High, Ultra) and recommended mobile frame-rate budgets:
+
+- Desktop classification evaluates software renderers (llvmpipe/SwiftShader) and UMA/DXVK integrated GPUs (Intel UHD/Iris, AMD Radeon/Vega iGPUs) before VRAM size so shared system RAM does not misclassify iGPUs as high-end discrete cards.
+- Mobile classification combines compact system-memory detection (<= 4200 MB -> Low / 30 FPS) with Adreno/Mali/PowerVR/Apple GPU tiers (Medium/High -> 60 FPS).
