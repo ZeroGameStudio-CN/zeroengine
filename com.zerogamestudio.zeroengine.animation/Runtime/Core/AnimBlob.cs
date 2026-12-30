@@ -97,35 +97,92 @@ namespace ZeroEngine.Animation.Core
     {
         public readonly AnimMarkerDirectiveKind Kind;
         public readonly float Arg0, Arg1, Arg2;
-        public readonly string Tag;
+        private readonly string _tagSource;
+        private readonly int _tagOffset;
 
-        public AnimMarkerDirective(AnimMarkerDirectiveKind kind, float arg0 = 0f, float arg1 = 0f, float arg2 = 0f, string tag = null)
-        { Kind = kind; Arg0 = arg0; Arg1 = arg1; Arg2 = arg2; Tag = tag ?? string.Empty; }
+        /// <summary>零 GC 切片视图（无任何 Substring 堆分配）。</summary>
+        public ReadOnlySpan<char> TagSpan => string.IsNullOrEmpty(_tagSource) || (uint)_tagOffset >= (uint)_tagSource.Length
+            ? ReadOnlySpan<char>.Empty
+            : _tagSource.AsSpan(_tagOffset);
+
+        /// <summary>延迟按需字符串视图（当 payload 直接给出或 offset==0 时零分配）。</summary>
+        public string Tag => string.IsNullOrEmpty(_tagSource) || (uint)_tagOffset >= (uint)_tagSource.Length
+            ? string.Empty
+            : (_tagOffset == 0 ? _tagSource : _tagSource.Substring(_tagOffset));
+
+        public AnimMarkerDirective(AnimMarkerDirectiveKind kind, float arg0 = 0f, float arg1 = 0f, float arg2 = 0f, string tagSource = null, int tagOffset = 0)
+        {
+            Kind = kind; Arg0 = arg0; Arg1 = arg1; Arg2 = arg2;
+            _tagSource = tagSource ?? string.Empty;
+            _tagOffset = tagOffset < 0 ? 0 : tagOffset;
+        }
 
         public static bool TryParse(AnimStableId markerId, string payload, out AnimMarkerDirective directive)
         {
             directive = default;
             if (!markerId.IsValid) return false;
-            if (markerId == AnimKnownIds.MarkerFootstep) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Footstep, tag: payload); return true; }
-            if (markerId == AnimKnownIds.MarkerHitstop) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Hitstop, ClampRange(ParseCsvFloat(payload, 0, 0.06f), 0.005f, 1f)); return true; }
-            if (markerId == AnimKnownIds.MarkerJuiceFlash) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceFlash, ClampRange(ParseCsvFloat(payload, 0, 0.08f), 0.01f, 2f)); return true; }
-            if (markerId == AnimKnownIds.MarkerJuiceShake) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceShake, ClampRange(ParseCsvFloat(payload, 0, 3f), 0f, 32f), ClampRange(ParseCsvFloat(payload, 1, 0.16f), 0.01f, 2f)); return true; }
-            if (markerId == AnimKnownIds.MarkerJuiceSquash) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceSquash, ClampRange(ParseCsvFloat(payload, 0, 1.18f), 0.4f, 1.8f), ClampRange(ParseCsvFloat(payload, 1, 0.84f), 0.4f, 1.8f), ClampRange(ParseCsvFloat(payload, 2, 0.14f), 0.01f, 2f)); return true; }
+            if (markerId == AnimKnownIds.MarkerFootstep)
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Footstep, tagSource: payload);
+                return true;
+            }
+            if (markerId == AnimKnownIds.MarkerHitstop)
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Hitstop, ClampRange(ParseCsvFloat(payload, 0, 0.06f), 0.005f, 1f));
+                return true;
+            }
+            if (markerId == AnimKnownIds.MarkerJuiceFlash)
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceFlash, ClampRange(ParseCsvFloat(payload, 0, 0.08f), 0.01f, 2f));
+                return true;
+            }
+            if (markerId == AnimKnownIds.MarkerJuiceShake)
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceShake,
+                    ClampRange(ParseCsvFloat(payload, 0, 3f), 0f, 32f),
+                    ClampRange(ParseCsvFloat(payload, 1, 0.16f), 0.01f, 2f));
+                return true;
+            }
+            if (markerId == AnimKnownIds.MarkerJuiceSquash)
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.JuiceSquash,
+                    ClampRange(ParseCsvFloat(payload, 0, 1.18f), 0.4f, 1.8f),
+                    ClampRange(ParseCsvFloat(payload, 1, 0.84f), 0.4f, 1.8f),
+                    ClampRange(ParseCsvFloat(payload, 2, 0.14f), 0.01f, 2f));
+                return true;
+            }
 
             string raw = markerId.Raw;
             if (string.IsNullOrEmpty(raw)) return false;
-            if (TryMatchPrefix(raw, "sfx", payload, out string audioTag)) { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Audio, tag: audioTag); return true; }
-            if (TryMatchPrefix(raw, "vfx", payload, out string vfxTag) || TryMatchPrefix(raw, "cue", payload, out vfxTag))
-            { directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Vfx, tag: vfxTag); return true; }
+            if (TryMatchPrefix(raw, "sfx", payload, out string src, out int off))
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Audio, tagSource: src, tagOffset: off);
+                return true;
+            }
+            if (TryMatchPrefix(raw, "vfx", payload, out src, out off) || TryMatchPrefix(raw, "cue", payload, out src, out off))
+            {
+                directive = new AnimMarkerDirective(AnimMarkerDirectiveKind.Vfx, tagSource: src, tagOffset: off);
+                return true;
+            }
             return false;
         }
 
-        private static bool TryMatchPrefix(string raw, string prefix, string payload, out string tag)
+        private static bool TryMatchPrefix(string raw, string prefix, string payload, out string tagSource, out int tagOffset)
         {
-            if (string.Equals(raw, prefix, StringComparison.Ordinal)) { tag = payload ?? string.Empty; return !string.IsNullOrWhiteSpace(tag); }
+            if (string.Equals(raw, prefix, StringComparison.Ordinal))
+            {
+                tagSource = payload ?? string.Empty;
+                tagOffset = 0;
+                return !string.IsNullOrWhiteSpace(tagSource);
+            }
             if (raw.Length > prefix.Length + 1 && raw.StartsWith(prefix, StringComparison.Ordinal) && raw[prefix.Length] == '.')
-            { tag = !string.IsNullOrWhiteSpace(payload) ? payload : raw.Substring(prefix.Length + 1); return true; }
-            tag = string.Empty;
+            {
+                if (!string.IsNullOrWhiteSpace(payload)) { tagSource = payload; tagOffset = 0; }
+                else { tagSource = raw; tagOffset = prefix.Length + 1; }
+                return true;
+            }
+            tagSource = string.Empty;
+            tagOffset = 0;
             return false;
         }
 
@@ -309,7 +366,9 @@ namespace ZeroEngine.Animation.Core
 
         public float EvaluateClipCurve(int clipIndex, AnimStableId curveId, double timeSeconds, float fallback = 0f)
         {
-            if (!curveId.IsValid || Curves == null || CurveKeys == null || (uint)clipIndex >= (uint)ClipCount) return fallback;
+            if (!curveId.IsValid || double.IsNaN(timeSeconds) || double.IsInfinity(timeSeconds)
+                || Curves == null || CurveKeys == null || (uint)clipIndex >= (uint)ClipCount)
+                return fallback;
             ref AnimClipBlob clip = ref Clips[clipIndex];
             int cEnd = Math.Min(Curves.Length, clip.CurveStart + clip.CurveCount);
             for (int c = Math.Max(0, clip.CurveStart); c < cEnd; c++)
@@ -324,8 +383,11 @@ namespace ZeroEngine.Animation.Core
                 for (int k = ks; k + 1 < ke; k++)
                 {
                     ref AnimCurveKeyBlob a = ref CurveKeys[k], b = ref CurveKeys[k + 1];
-                    if (t < a.TimeSeconds || t > b.TimeSeconds) continue;
-                    return a.Stepped || b.TimeSeconds <= a.TimeSeconds + 1e-6f ? a.Value : a.Value + (b.Value - a.Value) * ((t - a.TimeSeconds) / (b.TimeSeconds - a.TimeSeconds));
+                    if (t >= a.TimeSeconds && t <= b.TimeSeconds)
+                    {
+                        if (a.Stepped || b.TimeSeconds <= a.TimeSeconds + 1e-6f) return a.Value;
+                        return a.Value + (b.Value - a.Value) * ((t - a.TimeSeconds) / (b.TimeSeconds - a.TimeSeconds));
+                    }
                 }
                 return CurveKeys[ke - 1].Value;
             }

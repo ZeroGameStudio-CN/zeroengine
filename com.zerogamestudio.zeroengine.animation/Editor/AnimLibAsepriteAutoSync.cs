@@ -74,8 +74,11 @@ namespace ZeroEngine.Animation.Editor
                     {
                         ref AnimFrameBlob fr = ref blob.Frames[tr.FrameStart + f];
                         int newDur = fr.DurationMs;
-                        if (byCell.Count > 0 && byCell.TryGetValue(((long)fr.CellCol << 32) | (uint)fr.CellRow, out int m)) newDur = m;
-                        else if (fallbackSingle && (uint)fr.FrameIndex < (uint)summary.FrameDurationsMs.Length) newDur = Math.Max(16, summary.FrameDurationsMs[fr.FrameIndex]);
+                        if (!fr.HasCustomRect)
+                        {
+                            if (byCell.Count > 0 && byCell.TryGetValue(((long)fr.CellCol << 32) | (uint)fr.CellRow, out int m)) newDur = m;
+                            else if (fallbackSingle && (uint)fr.FrameIndex < (uint)summary.FrameDurationsMs.Length) newDur = Math.Max(16, summary.FrameDurationsMs[fr.FrameIndex]);
+                        }
                         if (fr.DurationMs != newDur) { fr.DurationMs = newDur; changed = clipChanged = true; }
                         sumMs += Math.Max(1, fr.DurationMs); fr.EndTimeMs = sumMs;
                     }

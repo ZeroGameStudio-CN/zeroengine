@@ -5,16 +5,21 @@ using ZeroEngine.Animation.Core;
 namespace ZeroEngine.Animation
 {
     /// <summary>
-    /// 角色逐帧动画宿主（v2.2）：零 GC 托管 LayeredAnimPlayer，支持可插拔 DeltaTimeProvider（独立时间域）、
-    /// 声明式自动像素打击感/定帧标记（AutoApplyJuiceMarkers）、多图集流式驻留与纸娃娃从层同步。
+    /// 角色逐帧动画宿主（v2.2.1）：零 GC 托管 LayeredAnimPlayer，支持可插拔 DeltaTimeProvider（独立时间域）、
+    /// 声明式自动像素打击感/定帧标记（AutoApplyJuiceMarkers）、O(1) 多图集流式驻留与纸娃娃从层同步。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class PixelAnimationPlayerBehaviour : MonoBehaviour, IActorAnimationDriver, IPixelFramePoseSource
     {
+        private const int MaxAtlasSlots = 64;
+
+        [Header("动作库与默认状态")]
         [SerializeField] private AnimLibraryAsset _libraryAsset;
         [SerializeField] private string _initialBaseClipId = "idle";
         [SerializeField] private bool _autoAdvanceInUpdate = true;
         [SerializeField] private bool _autoApplyJuiceMarkers = true;
+
+        [Header("渲染与调色板")]
         [SerializeField] private SpriteRenderer _mirrorSpriteRenderer;
         [SerializeField] private Color _tint = Color.white;
         [SerializeField] private int _sortingLayerId, _sortingOrder;
@@ -24,6 +29,7 @@ namespace ZeroEngine.Animation
         private readonly AnimMarkerHit[] _markerScratch = new AnimMarkerHit[64];
         private readonly AnimActionEndedNotice[] _endedScratch = new AnimActionEndedNotice[16];
         private int _markerCursor, _endedCursor;
+        private uint _lifecycleGen;
         private LayeredAnimPlayer _player;
         private AtlasResidencyLease[] _diffuseLeases, _normalLeases;
         private bool? _externalFlipXOverride;
@@ -52,7 +58,14 @@ namespace ZeroEngine.Animation
 
         private void Awake() => EnsureInitialized();
         private void OnDisable() => ReleaseLeases();
-        private void OnDestroy() { ReleaseLeases(); if (_player != null) { _player.CancelAction(AnimEndReason.Disposed); _player.ActionEnded -= OnPlayerEnded; } }
+        private void OnDestroy()
+        {
+            unchecked { _lifecycleGen++; }
+            ClearJuiceAndHitstop();
+            ReleaseLeases();
+            if (_player != null) { _player.CancelAction(AnimEndReason.Disposed); _player.ActionEnded -= OnPlayerEnded; }
+        }
+
         private void Update()
         {
             if (!_autoAdvanceInUpdate) return;
@@ -64,6 +77,7 @@ namespace ZeroEngine.Animation
         {
             if (!ReferenceEquals(_libraryAsset, asset)) ReleaseLeases();
             _libraryAsset = asset;
+            if (resetState) { unchecked { _lifecycleGen++; } ClearJuiceAndHitstop(); }
             AnimLibraryBlob blob = asset != null ? asset.GetCompiled() : null;
             EnsurePlayer().SetLibrary(blob, resetState);
             if (resetState && blob != null && !string.IsNullOrWhiteSpace(_initialBaseClipId))
@@ -75,6 +89,7 @@ namespace ZeroEngine.Animation
         {
             if (_libraryAsset != null || !ReferenceEquals(EnsurePlayer().Library, blob)) ReleaseLeases();
             _libraryAsset = null;
+            if (resetState) { unchecked { _lifecycleGen++; } ClearJuiceAndHitstop(); }
             EnsurePlayer().SetLibrary(blob, resetState);
             ApplyMirrorFlip();
         }
@@ -83,27 +98,55 @@ namespace ZeroEngine.Animation
 
         public void BindResidencyLeases(int atlasIndex, AtlasResidencyLease diffuseLease, AtlasResidencyLease normalLease = null)
         {
-            int idx = Math.Max(0, atlasIndex);
-            SetLeaseSlot(ref _diffuseLeases, idx, diffuseLease);
-            SetLeaseSlot(ref _normalLeases, idx, normalLease);
+            if ((uint)atlasIndex >= (uint)MaxAtlasSlots)
+            {
+                diffuseLease?.Dispose();
+                normalLease?.Dispose();
+                return;
+            }
+            SetLeaseSlot(ref _diffuseLeases, atlasIndex, diffuseLease);
+            SetLeaseSlot(ref _normalLeases, atlasIndex, normalLease);
         }
 
         // ─────────────── 像素打击感 Juice 与局部定帧 API（零分配） ───────────────
 
         public void TriggerSquashStretch(float scaleX, float scaleY, float durationSeconds = 0.14f)
-        { _squashTarget = new Vector2(Mathf.Clamp(scaleX, 0.4f, 1.8f), Mathf.Clamp(scaleY, 0.4f, 1.8f)); _squashTime = _squashDur = Mathf.Max(0.01f, durationSeconds); }
+        {
+            if (!float.IsFinite(scaleX) || !float.IsFinite(scaleY) || !float.IsFinite(durationSeconds)) return;
+            _squashTarget = new Vector2(Mathf.Clamp(scaleX, 0.4f, 1.8f), Mathf.Clamp(scaleY, 0.4f, 1.8f));
+            _squashTime = _squashDur = Mathf.Max(0.01f, durationSeconds);
+        }
+
         public void TriggerShake(float amplitudePixels, float durationSeconds = 0.16f)
-        { _shakeAmpPx = Mathf.Max(0f, amplitudePixels); _shakeTime = _shakeDur = Mathf.Max(0.01f, durationSeconds); }
-        public void TriggerFlash(float durationSeconds = 0.08f) => _flashTime = _flashDur = Mathf.Max(0.01f, durationSeconds);
+        {
+            if (!float.IsFinite(amplitudePixels) || !float.IsFinite(durationSeconds)) return;
+            _shakeAmpPx = Mathf.Clamp(amplitudePixels, 0f, 64f);
+            _shakeTime = _shakeDur = Mathf.Max(0.01f, durationSeconds);
+        }
+
+        public void TriggerFlash(float durationSeconds = 0.08f)
+        {
+            if (!float.IsFinite(durationSeconds)) return;
+            _flashTime = _flashDur = Mathf.Max(0.01f, durationSeconds);
+        }
+
         public void TriggerHitstop(float durationSeconds = 0.06f)
-        { if (float.IsFinite(durationSeconds) && durationSeconds > 0f) _hitstopTime = Mathf.Max(_hitstopTime, Mathf.Min(durationSeconds, 2f)); }
+        {
+            if (float.IsFinite(durationSeconds) && durationSeconds > 0f)
+                _hitstopTime = Mathf.Max(_hitstopTime, Mathf.Min(durationSeconds, 2f));
+        }
 
         public PixelJuiceState CurrentJuiceState()
         {
-            Vector2 sc = _squashTime > 0f && _squashDur > 0f ? Vector2.LerpUnclamped(Vector2.one, _squashTarget, (_squashTime / _squashDur) * (_squashTime / _squashDur)) : Vector2.one;
+            Vector2 sc = _squashTime > 0f && _squashDur > 0f
+                ? Vector2.LerpUnclamped(Vector2.one, _squashTarget, (_squashTime / _squashDur) * (_squashTime / _squashDur))
+                : Vector2.one;
             Vector2 shake = Vector2.zero;
             if (_shakeTime > 0f && _shakeDur > 0f && _shakeAmpPx > 0f)
-            { float k = _shakeTime / _shakeDur; shake.x = Mathf.Round(Mathf.Sin((1f - k) * 42f) * _shakeAmpPx * k); }
+            {
+                float k = _shakeTime / _shakeDur;
+                shake.x = Mathf.Round(Mathf.Sin((1f - k) * 42f) * _shakeAmpPx * k);
+            }
             float flash = _flashTime > 0f && _flashDur > 0f ? Mathf.Clamp01(_flashTime / _flashDur) : 0f;
             float chFlash = _player != null ? Mathf.Clamp01(_player.GetChannel(AnimKnownIds.ChannelFlash, 0f)) : 0f;
             return new PixelJuiceState(sc, shake, Mathf.Max(flash, chFlash), _paletteRow);
@@ -129,8 +172,17 @@ namespace ZeroEngine.Animation
 
         public void Advance(double dt)
         {
-            if (!double.IsNaN(dt) && !double.IsInfinity(dt) && dt > 0d) TickJuice((float)dt);
-            if (_hitstopTime > 0f) { dt = ConsumeHitstop(dt); if (!(dt > 0d)) return; }
+            LayeredAnimPlayer p = EnsurePlayer();
+            bool validPos = !double.IsNaN(dt) && !double.IsInfinity(dt) && dt > 0d;
+            double clamped = validPos ? Math.Min(dt, p.MaxStepSeconds) : 0d;
+            if (clamped > 0d) TickJuice((float)clamped);
+            if (_hitstopTime > 0f)
+            {
+                if (!validPos || p.GetEffectiveSpeed() <= 0d) return;
+                double rem = ConsumeHitstop(clamped);
+                if (!(rem > 0d)) return;
+                dt = rem;
+            }
             AdvanceCommon(dt, 0d, false);
         }
 
@@ -138,13 +190,16 @@ namespace ZeroEngine.Animation
 
         public void AdvanceDistance(double meters, double fallbackDeltaSeconds)
         {
-            if (fallbackDeltaSeconds > 0d) TickJuice((float)fallbackDeltaSeconds);
+            LayeredAnimPlayer p = EnsurePlayer();
+            bool validFb = !double.IsNaN(fallbackDeltaSeconds) && !double.IsInfinity(fallbackDeltaSeconds) && fallbackDeltaSeconds > 0d;
+            double clampedFb = validFb ? Math.Min(fallbackDeltaSeconds, p.MaxStepSeconds) : 0d;
+            if (clampedFb > 0d) TickJuice((float)clampedFb);
             if (_hitstopTime > 0f)
             {
-                if (fallbackDeltaSeconds <= 0d) return;
-                double rem = ConsumeHitstop(fallbackDeltaSeconds);
-                if (rem <= 0d) return;
-                meters *= rem / fallbackDeltaSeconds;
+                if (!validFb || p.GetEffectiveSpeed() <= 0d) return;
+                double rem = ConsumeHitstop(clampedFb);
+                if (!(rem > 0d)) return;
+                meters *= rem / clampedFb;
                 fallbackDeltaSeconds = rem;
             }
             AdvanceCommon(fallbackDeltaSeconds, meters, true);
@@ -152,14 +207,20 @@ namespace ZeroEngine.Animation
 
         public void DispatchExternalMarkers(ReadOnlySpan<AnimMarkerHit> markers)
         {
-            for (int i = 0; i < markers.Length; i++) DispatchMarker(in markers[i]);
+            uint gen = _lifecycleGen;
+            for (int i = 0; i < markers.Length; i++)
+            {
+                DispatchMarker(in markers[i], allowHitstop: false);
+                if (_lifecycleGen != gen) return;
+            }
             ApplyMirrorFlip();
         }
 
         public void ResetForPool()
         {
+            unchecked { _lifecycleGen++; }
             _externalFlipXOverride = null;
-            _squashTime = _shakeTime = _flashTime = _hitstopTime = 0f;
+            ClearJuiceAndHitstop();
             ReleaseLeases();
             EnsurePlayer().ResetForPool();
             if (_mirrorSpriteRenderer != null) _mirrorSpriteRenderer.flipX = false;
@@ -186,8 +247,10 @@ namespace ZeroEngine.Animation
             pose = default;
             if (!sample.IsValidFrame || lib == null || !lib.TryGetAtlas(sample.AtlasIndex, out AnimAtlasBlob atlas)) return false;
             if (diffLease != null && !diffLease.IsReady) return false;
-            Texture2D diffuse = diffLease != null ? diffLease.Texture : (asset != null ? asset.GetDiffuseTexture(sample.AtlasIndex) : null);
-            if (diffuse == null && asset != null && (!string.IsNullOrWhiteSpace(atlas.DiffuseAssetPath) || !string.IsNullOrWhiteSpace(asset.GetDiffuseAddress(sample.AtlasIndex)))) return false;
+            bool hasAsset = asset != null;
+            Texture2D diffuse = diffLease != null ? diffLease.Texture : (hasAsset ? asset.GetDiffuseTexture(sample.AtlasIndex) : null);
+            if (diffuse == null && hasAsset && (!string.IsNullOrWhiteSpace(atlas.DiffuseAssetPath) || !string.IsNullOrWhiteSpace(asset.GetDiffuseAddress(sample.AtlasIndex))))
+                return false;
 
             float invC = 1f / Mathf.Max(1, atlas.Columns), invR = 1f / Mathf.Max(1, atlas.Rows);
             Rect uv = new Rect(sample.CellCol * invC, (atlas.Rows - 1 - sample.CellRow) * invR, invC, invR);
@@ -206,10 +269,11 @@ namespace ZeroEngine.Animation
             }
 
             var pivot = new Vector2(0.5f, nativeSize.y > 0f ? atlas.FootRow / nativeSize.y : 0f);
-            Texture2D normal = normLease != null ? normLease.Texture : asset?.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Normal);
-            Texture2D pal = paletteOverride != null ? paletteOverride : asset?.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Palette);
-            pose = new PixelFramePose(true, diffuse, normal, asset?.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Emission),
-                asset?.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Mask), uv, pivot, nativeSize, atlas.PixelsPerUnit,
+            Texture2D normal = normLease != null ? normLease.Texture : (hasAsset ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Normal) : null);
+            Texture2D emission = hasAsset ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Emission) : null;
+            Texture2D mask = hasAsset ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Mask) : null;
+            Texture2D pal = paletteOverride != null ? paletteOverride : (hasAsset ? asset.GetDirectSecondaryTexture(sample.AtlasIndex, AnimSecondaryMapKind.Palette) : null);
+            pose = new PixelFramePose(true, diffuse, normal, emission, mask, uv, pivot, nativeSize, atlas.PixelsPerUnit,
                 flipOverride ?? sample.MirrorX, flipOverride ?? sample.InvertNormalTangentX, tint,
                 mirrorSr != null ? mirrorSr.sortingLayerID : fallbackLayer, mirrorSr != null ? mirrorSr.sortingOrder : fallbackOrder, sample, pal, juice);
             return true;
@@ -217,6 +281,7 @@ namespace ZeroEngine.Animation
 
         private void AdvanceCommon(double dt, double dist, bool byDist)
         {
+            uint gen = _lifecycleGen;
             int mStart = _markerCursor, eStart = _endedCursor;
             Span<AnimMarkerHit> mSlice = mStart < _markerScratch.Length ? _markerScratch.AsSpan(mStart) : Span<AnimMarkerHit>.Empty;
             Span<AnimActionEndedNotice> eSlice = eStart < _endedScratch.Length ? _endedScratch.AsSpan(eStart) : Span<AnimActionEndedNotice>.Empty;
@@ -228,30 +293,43 @@ namespace ZeroEngine.Animation
             try
             {
                 ApplyMirrorFlip();
-                for (int i = 0; i < mCount; i++) DispatchMarker(in _markerScratch[mStart + i]);
-                for (int i = 0; i < eCount; i++) ActionEnded?.Invoke(_endedScratch[eStart + i].Handle, _endedScratch[eStart + i].Reason);
+                for (int i = 0; i < mCount; i++)
+                {
+                    if (_lifecycleGen != gen) return;
+                    DispatchMarker(in _markerScratch[mStart + i], allowHitstop: true);
+                }
+                for (int i = 0; i < eCount; i++)
+                {
+                    if (_lifecycleGen != gen) return;
+                    ActionEnded?.Invoke(_endedScratch[eStart + i].Handle, _endedScratch[eStart + i].Reason);
+                }
             }
             finally { _markerCursor = mStart; _endedCursor = eStart; }
         }
 
-        private void DispatchMarker(in AnimMarkerHit hit)
+        private void DispatchMarker(in AnimMarkerHit hit, bool allowHitstop)
         {
-            if (_autoApplyJuiceMarkers && hit.TryParseDirective(out AnimMarkerDirective dir))
+            if (_autoApplyJuiceMarkers && IsLocalJuiceMarker(hit.MarkerId) && hit.TryParseDirective(out AnimMarkerDirective dir))
             {
                 switch (dir.Kind)
                 {
                     case AnimMarkerDirectiveKind.JuiceSquash: TriggerSquashStretch(dir.Arg0, dir.Arg1, dir.Arg2); break;
                     case AnimMarkerDirectiveKind.JuiceFlash: TriggerFlash(dir.Arg0); break;
                     case AnimMarkerDirectiveKind.JuiceShake: TriggerShake(dir.Arg0, dir.Arg1); break;
-                    case AnimMarkerDirectiveKind.Hitstop: TriggerHitstop(dir.Arg0); break;
+                    case AnimMarkerDirectiveKind.Hitstop: if (allowHitstop && !HasExternalOverride) TriggerHitstop(dir.Arg0); break;
                 }
             }
             MarkerTriggered?.Invoke(hit);
         }
 
+        private static bool IsLocalJuiceMarker(AnimStableId id)
+            => id == AnimKnownIds.MarkerHitstop || id == AnimKnownIds.MarkerJuiceSquash
+            || id == AnimKnownIds.MarkerJuiceFlash || id == AnimKnownIds.MarkerJuiceShake;
+
         private double ConsumeHitstop(double dt)
         {
-            if (_hitstopTime <= 0f || double.IsNaN(dt) || double.IsInfinity(dt) || dt <= 0d) return dt;
+            if (double.IsNaN(dt) || double.IsInfinity(dt) || dt <= 0d) return 0d;
+            if (_hitstopTime <= 0f) return dt;
             if (dt <= _hitstopTime) { _hitstopTime -= (float)dt; return 0d; }
             double rem = dt - _hitstopTime; _hitstopTime = 0f; return rem;
         }
@@ -263,6 +341,8 @@ namespace ZeroEngine.Animation
             if (_shakeTime > 0f) _shakeTime = Mathf.Max(0f, _shakeTime - dt);
             if (_flashTime > 0f) _flashTime = Mathf.Max(0f, _flashTime - dt);
         }
+
+        private void ClearJuiceAndHitstop() => _squashTime = _shakeTime = _flashTime = _hitstopTime = 0f;
 
         private void EnsureInitialized()
         {
@@ -284,16 +364,8 @@ namespace ZeroEngine.Animation
             else if (idx >= arr.Length) { if (next == null) return; Array.Resize(ref arr, idx + 1); }
             if (!ReferenceEquals(arr[idx], next)) { arr[idx]?.Dispose(); arr[idx] = next; }
         }
-        private void ReleaseLeases()
-        {
-            ReleaseLeaseArray(_diffuseLeases);
-            ReleaseLeaseArray(_normalLeases);
-        }
-        private static void ReleaseLeaseArray(AtlasResidencyLease[] arr)
-        {
-            if (arr == null) return;
-            for (int i = 0; i < arr.Length; i++) { arr[i]?.Dispose(); arr[i] = null; }
-        }
+        private void ReleaseLeases() { ReleaseLeaseArray(_diffuseLeases); ReleaseLeaseArray(_normalLeases); }
+        private static void ReleaseLeaseArray(AtlasResidencyLease[] arr) { if (arr == null) return; for (int i = 0; i < arr.Length; i++) { arr[i]?.Dispose(); arr[i] = null; } }
     }
 
     /// <summary>零错位纸娃娃从层（武器/披风/头饰/护甲）：共享宿主时钟、方向、翻转与像素 Juice。</summary>

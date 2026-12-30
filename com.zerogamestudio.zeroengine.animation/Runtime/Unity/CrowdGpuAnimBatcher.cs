@@ -28,7 +28,7 @@ namespace ZeroEngine.Animation
         private readonly MaterialPropertyBlock _mpb = new();
         private readonly Plane[] _frustumPlanes = new Plane[6];
         private Mesh _quadMesh;
-        private GraphicsBuffer _instanceBuffer, _gpuTracksBuffer, _gpuFramesBuffer;
+        private GraphicsBuffer _instanceBuffer, _gpuTracksBuffer, _gpuFramesBuffer, _dummyTracksBuffer, _dummyFramesBuffer;
         private CrowdGpuInstanceData[] _cpuStaging;
         private Texture2DArray _atlasArray;
         private Vector3 _cullOrigin;
@@ -50,6 +50,7 @@ namespace ZeroEngine.Animation
 
         public void BindGpuFrameLut(AnimLibraryBlob library)
         {
+            if (_disposed) return;
             ReleaseLutBuffers();
             if (library == null) return;
             library.BuildGpuFrameLut(out AnimGpuTrackDesc[] tracks, out AnimGpuFrameEntry[] frames);
@@ -112,6 +113,12 @@ namespace ZeroEngine.Animation
             bool lutOn = useGpuFrameLut && _hasGpuLut && _gpuTracksBuffer != null && _gpuFramesBuffer != null;
             _mpb.SetFloat(UseGpuLutId, lutOn ? 1f : 0f);
             if (lutOn) { _mpb.SetBuffer(TracksId, _gpuTracksBuffer); _mpb.SetBuffer(FramesId, _gpuFramesBuffer); }
+            else
+            {
+                EnsureDummyLutBuffers();
+                _mpb.SetBuffer(TracksId, _dummyTracksBuffer);
+                _mpb.SetBuffer(FramesId, _dummyFramesBuffer);
+            }
             if (_atlasArray != null) { _mpb.SetTexture(BaseMapArrayId, _atlasArray); _mpb.SetFloat(UseTexArrayId, 1f); }
             Graphics.DrawMeshInstancedProcedural(_quadMesh, 0, material, worldBounds, _count, _mpb, castShadows, receiveShadows, layer, targetCamera);
         }
@@ -122,10 +129,26 @@ namespace ZeroEngine.Animation
             _disposed = true;
             _instanceBuffer?.Release(); _instanceBuffer = null;
             ReleaseLutBuffers();
+            _dummyTracksBuffer?.Release(); _dummyTracksBuffer = null;
+            _dummyFramesBuffer?.Release(); _dummyFramesBuffer = null;
             if (_quadMesh != null) { if (Application.isPlaying) UnityEngine.Object.Destroy(_quadMesh); else UnityEngine.Object.DestroyImmediate(_quadMesh); _quadMesh = null; }
         }
 
         private void ReleaseLutBuffers() { _gpuTracksBuffer?.Release(); _gpuTracksBuffer = null; _gpuFramesBuffer?.Release(); _gpuFramesBuffer = null; _hasGpuLut = false; }
+
+        private void EnsureDummyLutBuffers()
+        {
+            if (_dummyTracksBuffer == null)
+            {
+                _dummyTracksBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, Marshal.SizeOf<AnimGpuTrackDesc>());
+                _dummyTracksBuffer.SetData(new[] { new AnimGpuTrackDesc { FrameCount = 1u, TotalDurationSeconds = 1f } });
+            }
+            if (_dummyFramesBuffer == null)
+            {
+                _dummyFramesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, Marshal.SizeOf<AnimGpuFrameEntry>());
+                _dummyFramesBuffer.SetData(new[] { new AnimGpuFrameEntry { EndTimeSeconds = 1f } });
+            }
+        }
 
         private void EnsureCapacity(int required)
         {

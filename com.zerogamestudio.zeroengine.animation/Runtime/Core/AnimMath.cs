@@ -89,7 +89,7 @@ namespace ZeroEngine.Animation.Core
             if (lib == null || !windowId.IsValid || duration <= 0d) return false;
             ref AnimClipBlob clip = ref lib.Clips[clipIndex];
             double delta = nextTime - prevTime;
-            if (clip.WindowCount <= 0 || delta < 0d) return false;
+            if (clip.WindowCount <= 0 || double.IsNaN(delta) || double.IsInfinity(delta) || delta < 0d) return false;
 
             if (clip.LoopMode != AnimLoopMode.Loop)
                 return TryOverlapsSegment(lib, in clip, windowId, Math.Clamp(prevTime, 0d, duration), Math.Clamp(nextTime, 0d, duration), includeStart, out triggerTime);
@@ -99,7 +99,7 @@ namespace ZeroEngine.Animation.Core
             if (TryOverlapsSegment(lib, in clip, windowId, startW, firstEnd, includeStart, out double t0))
             { triggerTime = prevTime + (t0 - startW); return true; }
 
-            if (startW + delta > duration + TimeEpsilon)
+            if (delta >= duration - TimeEpsilon || startW + delta > duration + TimeEpsilon)
             {
                 double secondEnd = delta >= duration - TimeEpsilon ? duration : WrapTime(startW + delta, duration);
                 if (TryOverlapsSegment(lib, in clip, windowId, 0d, secondEnd, true, out double t1))

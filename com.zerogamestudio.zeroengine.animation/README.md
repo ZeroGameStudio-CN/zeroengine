@@ -2,11 +2,11 @@
 
 Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework for HD-2D / pixel / stylized games in Unity 6, built with a DOTS-style flat Blob architecture to replace heavy `AnimatorController` state graphs while keeping Unity Timeline, Cinemachine, and custom URP renderers first-class.
 
-## Architecture (v2.0 Lean & Superior)
+## Architecture (v2.2.1 Lean & Production-Hardened)
 
 1. **Pure C# Deterministic Flat-Blob Core (`ZeroEngine.Animation.Core`, `noEngineReferences: true`)**
    - Zero Unity or third-party DLL dependencies (runs in Unity, headless servers, CI, and `.NET` portable tests).
-   - **Flat `[Serializable]` `AnimLibraryBlob`**: Baked once at import time (`AnimLibScriptedImporter` v2) directly into `AnimLibraryAsset` -> **0 ms runtime JSON parsing and 0 GC cold-start**.
+   - **Flat `[Serializable]` `AnimLibraryBlob`**: Baked once at import time (`AnimLibScriptedImporter` v3) directly into `AnimLibraryAsset` -> **0 ms runtime JSON parsing and 0 GC cold-start**. Supports trimmed `rect`, frame Hitbox/Hurtbox `boxes`, clip float `curves`, and zero-GC declarative `AnimMarkerDirective` (`TagSpan`).
    - **Multi-Atlas Support**: Primary atlas plus `additionalAtlases[]` and per-frame `atlasIndex` for multi-sheet characters without runtime repacking.
    - **Unified `ClipSlot` 3-Layer Arbitration (`LayeredAnimPlayer`)**: `Base < Action < ExternalOverrideLease` (with owner-liveness probe, `double` wrapped clocks, non-uniform per-frame durations, `dt` sanitization, strict half-open `(prevTime, currTime]` marker collection with `maxLoops` burst cap, `Enter/Loop/Exit` phase transitions, combo cancel windows, distance-driven `MetersPerCycle` locomotion + `CarryNormalizedPhase`, `MirrorX` socket/rootDelta/normal-tangent flip, `AnimSpeedLease` hitstop, `ResetForPool()`, and `CaptureSnapshot()`/`RestoreSnapshot()`).
    - **Symmetric Zero-Dependency Codec (`AnimLibraryJsonCodec`)**: Canonical `.animlib` JSON reader + serializer + SHA-256 `SourceHash` + Aseprite JSON geometry parser.
@@ -14,7 +14,8 @@ Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework f
 
 2. **Pluggable Unity Runtime (`ZeroEngine.Animation`)**
    - Thin narrow contracts: `IActorAnimationDriver`, `IPixelFramePoseSource`, `PixelFramePose`, `PixelJuiceState`.
-   - `PixelAnimationPlayerBehaviour`: Hero runtime host with `ExternalFlipXOverride`, built-in zero-GC **Pixel Juice** (`TriggerSquashStretch`, `TriggerShake`, `TriggerFlash`, `PaletteRow`), and **Paper-Doll multi-layer sync** (`PixelPaperDollLayer` syncing hair/cloak/weapon layers in lockstep).
+   - `PixelAnimationPlayerBehaviour`: Hero runtime host with pluggable `DeltaTimeProvider`, `AutoApplyJuiceMarkers` + timed local `TriggerHitstop`, `ExternalFlipXOverride`, built-in zero-GC **Pixel Juice** (`TriggerSquashStretch`, `TriggerShake`, `TriggerFlash`, `PaletteRow`), O(1) multi-atlas residency leases, and **Paper-Doll multi-layer sync** (`PixelPaperDollLayer`).
+   - `PixelSpriteQuadRenderer`: Standalone out-of-the-box zero-GC renderer for projects without custom URP RendererFeatures.
    - `AnimLibraryAsset`: Read-only imported asset storing baked `AnimLibraryBlob`, `SourceHash`, and paired primary/additional diffuse & normal textures.
    - `AtlasResidencyService` & `IAtlasTextureLoader`: Reference-counted async texture residency with generation-guarded stale-completion discard.
    - `CrowdGpuAnimBatcher` + `ZeroCrowdGpuInstanced.shader`:
@@ -27,7 +28,7 @@ Deterministic, AI-friendly, zero-GC 3-layer frame-by-frame animation framework f
    - `ZeroEngine.Animation.Addressables` (active when `com.unity.addressables >= 1.0.0`): `AddressablesAtlasTextureLoader`.
 
 4. **Single-Source Editor Workflow (`ZeroEngine.Animation.Editor`)**
-   - `AnimLibScriptedImporter` (`[ScriptedImporter(2, "animlib")]`): Bakes `AnimLibraryBlob`, validates SHA-256, multi-atlas textures, and optional Aseprite JSON geometry.
+   - `AnimLibScriptedImporter` (`[ScriptedImporter(3, "animlib")]`): Bakes `AnimLibraryBlob`, validates SHA-256, multi-atlas primary/secondary textures (Atlas `0..N`), and optional Aseprite JSON geometry.
    - `AnimLibInspectorEditor`: Interactive `.animlib` Inspector with live sprite preview, Play/Pause/Scrub timeline, FPS control, and one-click `contact` marker & `window.cancel` authoring.
    - `AnimLibAsepriteAutoSync`: `AssetPostprocessor` automatically syncing frame durations/rects from updated `.aseprite.json` files while preserving authored `markers`, `windows`, and `sockets`.
    - `AnimLibAuditUtility`: Project-wide `.animlib` schema, hash, and strict production gate audit.

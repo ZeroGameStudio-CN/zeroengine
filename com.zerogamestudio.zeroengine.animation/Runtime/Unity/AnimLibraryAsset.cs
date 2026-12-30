@@ -58,7 +58,7 @@ namespace ZeroEngine.Animation
                 SecondaryTextureBinding b = _secondaryTextures[i];
                 if (b == null || b.Kind != kind) continue;
                 if (b.AtlasIndex == atlasIndex) return b.Texture;
-                if (kind == AnimSecondaryMapKind.Palette && b.AtlasIndex == 0) paletteFallback = b.Texture;
+                if (kind == AnimSecondaryMapKind.Palette && b.AtlasIndex == 0 && paletteFallback == null) paletteFallback = b.Texture;
             }
             return paletteFallback;
         }

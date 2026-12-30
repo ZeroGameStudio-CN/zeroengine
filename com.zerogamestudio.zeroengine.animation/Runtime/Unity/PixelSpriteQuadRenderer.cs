@@ -26,19 +26,24 @@ namespace ZeroEngine.Animation
         public void SetPoseSource(IPixelFramePoseSource source) { _poseSource = source; _poseSourceBehaviour = source as MonoBehaviour; }
 
         private void Awake() { _meshFilter = GetComponent<MeshFilter>(); _meshRenderer = GetComponent<MeshRenderer>(); _mpb = new MaterialPropertyBlock(); EnsureMeshAndMaterial(); }
-        private void OnDestroy() { if (_runtimeDefaultMaterial != null) { if (Application.isPlaying) Destroy(_runtimeDefaultMaterial); else DestroyImmediate(_runtimeDefaultMaterial); _runtimeDefaultMaterial = null; } }
+        private void OnDisable() => ClearAppliedJuiceOffset();
+        private void OnDestroy() { ClearAppliedJuiceOffset(); if (_runtimeDefaultMaterial != null) { if (Application.isPlaying) Destroy(_runtimeDefaultMaterial); else DestroyImmediate(_runtimeDefaultMaterial); _runtimeDefaultMaterial = null; } }
         private void LateUpdate() => SyncVisual(Camera.main);
 
         public bool SyncVisual(Camera billboardCamera = null)
         {
-            _meshFilter ??= GetComponent<MeshFilter>();
-            _meshRenderer ??= GetComponent<MeshRenderer>();
+            if (_meshFilter == null) _meshFilter = GetComponent<MeshFilter>();
+            if (_meshRenderer == null) _meshRenderer = GetComponent<MeshRenderer>();
             _mpb ??= new MaterialPropertyBlock();
             EnsureMeshAndMaterial();
 
             IPixelFramePoseSource src = ResolvePoseSource();
             if (src == null || !src.TryGetPixelFramePose(out PixelFramePose pose) || !pose.IsValid || pose.DiffuseTexture == null)
-            { _meshRenderer.enabled = false; return false; }
+            {
+                ClearAppliedJuiceOffset();
+                _meshRenderer.enabled = false;
+                return false;
+            }
 
             _meshRenderer.enabled = true;
             _meshRenderer.sortingLayerID = pose.SortingLayerId;
@@ -70,6 +75,14 @@ namespace ZeroEngine.Animation
             if (pose.EmissionTexture != null) _mpb.SetTexture(EmissionMapId, pose.EmissionTexture);
             _meshRenderer.SetPropertyBlock(_mpb);
             return true;
+        }
+
+        private void ClearAppliedJuiceOffset()
+        {
+            if (_appliedJuiceOffset.sqrMagnitude <= 1e-8f) return;
+            Vector3 lp = transform.localPosition;
+            transform.localPosition = new Vector3(lp.x - _appliedJuiceOffset.x, lp.y - _appliedJuiceOffset.y, lp.z);
+            _appliedJuiceOffset = Vector2.zero;
         }
 
         private IPixelFramePoseSource ResolvePoseSource()

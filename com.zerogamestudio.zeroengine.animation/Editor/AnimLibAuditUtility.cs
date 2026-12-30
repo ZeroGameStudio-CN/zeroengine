@@ -33,7 +33,7 @@ namespace ZeroEngine.Animation.Editor
             {
                 string path = AssetDatabase.GUIDToAssetPath(guids[i]);
                 AnimLibraryAsset asset = AssetDatabase.LoadAssetAtPath<AnimLibraryAsset>(path);
-                AnimLibraryBlob blob = asset?.GetCompiled();
+                AnimLibraryBlob blob = asset != null ? asset.GetCompiled() : null;
                 if (asset == null || blob == null) { invalid++; findings.Add($"[ERROR] {path}: 无法加载已烘焙的 AnimLibraryBlob。"); continue; }
 
                 string full = AnimLibScriptedImporter.ResolvePhysicalPath(path);

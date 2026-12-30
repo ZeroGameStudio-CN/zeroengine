@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.2.1] - 2026-12-30
+
+### Deep-Review Closure & Zero-GC / Edge-Case Hardening
+- **Zero-GC `AnimMarkerDirective.TagSpan`**: Replaced eager `Substring` allocation in `AnimMarkerDirective.TryParse` with `(source, offset)` + `ReadOnlySpan<char> TagSpan` (lazy `.Tag`), and gated `PixelAnimationPlayerBehaviour.DispatchMarker` to local Juice/Hitstop IDs only.
+- **Core Slimming Regression Fixes**: Restored re-entrant handle preservation in `LayeredAnimPlayer.TryQueueCancelAction`, finite guard in `AnimLibraryBlob.EvaluateClipCurve`, `NaN`/`Infinity` & full-period `startW == 0` wrap-around in `AnimMath.TryGetWindowOverlapTime`, and `PrimaryDurationSeconds` reference duration in `AdvanceDistance` for asymmetric directional tracks.
+- **Unity Lifecycle, Pooling & Shader Hardening**:
+  - Replaced `UnityEngine.Object` `?.`/`??=` with explicit `!= null`/`== null` checks in `PixelAnimationPlayerBehaviour`, `PixelSpriteQuadRenderer`, and `AnimLibAuditUtility`.
+  - Added `_lifecycleGen` re-entrancy guards in `AdvanceCommon`/`DispatchExternalMarkers`, bounded `MaxAtlasSlots = 64` + non-negative index validation in `BindResidencyLeases`, `float.IsFinite` checks on Juice APIs, `MaxStepSeconds` clamping + `NaN`/`+Inf` fail-closed guards on `ConsumeHitstop`, Timeline external-marker hitstop isolation, and `ClearAppliedJuiceOffset()` in `PixelSpriteQuadRenderer`.
+  - Fixed `ZeroCrowdGpuInstanced.shader` `IndexedR8` `paletteRow` parity in `ClipCrowdAlphaOnly`, punctual shadow bias (`_CASTING_PUNCTUAL_LIGHT_SHADOW`), and dummy fallback LUT buffers in `CrowdGpuAnimBatcher` when `useGpuFrameLut == false`.
+  - Added `AnimSocketBlob` finiteness, `HasCustomRect` atlas-bounds, and `GPU_LUT_CUSTOM_RECT_UNSUPPORTED` validation rules.
+
+## [2.2.0] - 2026-12-30
+
+### Declarative Directives, Pluggable Time Domains & ~49% Codebase Slimming
+- Added declarative `AnimMarkerDirective` (`juice.squash`, `juice.flash`, `juice.shake`, `hitstop`, `footstep`, `sfx.*`, `vfx.*`/`cue.*`) and `PixelAnimationPlayerBehaviour.AutoApplyJuiceMarkers` + built-in timed local `TriggerHitstop`.
+- Added zero-dependency `PixelAnimationPlayerBehaviour.DeltaTimeProvider` hook for pluggable `ZeroEngine.Timing` `TimeDomainId` integration.
+- Replaced dual Dictionary residency storage with O(1) array-backed `AtlasResidencyLease[]` and slimmed package source by ~28% vs 2.1.2 (~49% vs 1.0) while adding capabilities.
+
+## [2.1.2] - 2026-12-30
+- Fixed screen-space shadows (`_MAIN_LIGHT_SHADOWS_SCREEN`), synchronous residency failure handle release, Inspector custom-rect preview, frame box/curve validation, and finite Juice deltaTime guards.
+
 ## [2.1.0] - 2026-12-30
 
 ### Ultimate Hardening & Architecture Signoff (Neon Final Review Closure)

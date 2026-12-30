@@ -138,10 +138,11 @@ namespace ZeroEngine.Animation.Core
             if (!requiredWindowId.IsValid || IsWindowActive(requiredWindowId)) return PlayAction(nextClipId, Math.Max(priority, _action.Priority), safeSpeed, true);
 
             AnimActionHandle dropped = ClearQueuedCancel();
+            AnimActionHandle queued = AllocHandle(nextClipId);
             _hasQueuedCancel = true; _qClipId = nextClipId; _qWindowId = requiredWindowId;
-            _qPriority = Math.Max(priority, _action.Priority); _qSpeed = safeSpeed; _qHandle = AllocHandle(nextClipId);
+            _qPriority = Math.Max(priority, _action.Priority); _qSpeed = safeSpeed; _qHandle = queued;
             NotifyEnded(dropped, AnimEndReason.Interrupted);
-            return _qHandle;
+            return queued;
         }
 
         public void CancelAction(AnimEndReason reason = AnimEndReason.Interrupted)
@@ -314,7 +315,9 @@ namespace ZeroEngine.Animation.Core
                 if (_action.Active) { if (fb > 0d) StepSlot(ref _action, true, fb, markerBuf, ref markerCount, endedBuf, ref endedCount, 0); }
                 else if (_base.Active && _lib != null && _lib.TryGetClipIndex(_base.ActiveClipId, out int bIdx) && _lib.Clips[bIdx].MetersPerCycle > 0d && TryGetTrackDuration(bIdx, _dir, out double bDur))
                 {
-                    double step = IsFinite(dist) && dist > 0d ? (dist / _lib.Clips[bIdx].MetersPerCycle) * bDur : fb;
+                    ref AnimClipBlob bClip = ref _lib.Clips[bIdx];
+                    double refDur = bClip.PrimaryDurationSeconds > 0d ? bClip.PrimaryDurationSeconds : bDur;
+                    double step = IsFinite(dist) && dist > 0d ? (dist / bClip.MetersPerCycle) * refDur : fb;
                     if (step > 0d) StepSlot(ref _base, false, step, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);
                 }
                 else if (_base.Active && fb > 0d) StepSlot(ref _base, false, fb, markerBuf, ref markerCount, endedBuf, ref endedCount, 0);

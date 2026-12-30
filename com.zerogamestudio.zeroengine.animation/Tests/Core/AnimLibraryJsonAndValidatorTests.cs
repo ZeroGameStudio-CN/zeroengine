@@ -278,6 +278,44 @@ namespace ZeroEngine.Animation.Tests.Core
 
             // Unknown marker returns false
             Assert.That(AnimMarkerDirective.TryParse(AnimKnownIds.MarkerContact, "heavy", out _), Is.False);
+
+            // F1: TagSpan matches without Substring allocation
+            Assert.That(au.TagSpan.SequenceEqual("sword.slash".AsSpan()), Is.True);
+
+            // F4: EvaluateClipCurve rejects NaN / Infinity and returns fallback
+            Assert.That(AnimLibraryJsonCodec.TryParse(ValidAnimLibJson, out AnimLibraryBlob vlib, out _), Is.True);
+            Assert.That(vlib.EvaluateClipCurve(0, AnimStableId.From("any"), double.NaN, 0.77f), Is.EqualTo(0.77f));
+
+            // F5: TryGetWindowOverlapTime handles full-period wrap at startW==0 and rejects NaN/+Inf
+            const string winJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.win.wrap"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 1, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""walk"", ""loopMode"": ""Loop"", ""windows"": [ { ""windowId"": ""window.cancel"", ""startSeconds"": 0.0, ""endSeconds"": 0.0 } ], ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 1000 } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(winJson, out AnimLibraryBlob wlib, out _), Is.True);
+            Assert.That(AnimMath.TryGetWindowOverlapTime(wlib, 0, AnimKnownIds.WindowCancel, 0d, 1d, 1d, false, out double trig), Is.True);
+            Assert.That(trig, Is.EqualTo(1d).Within(1e-6d));
+            Assert.That(AnimMath.TryGetWindowOverlapTime(wlib, 0, AnimKnownIds.WindowCancel, 0d, double.PositiveInfinity, 1d, false, out _), Is.False);
+            Assert.That(AnimMath.TryGetWindowOverlapTime(wlib, 0, AnimKnownIds.WindowCancel, 0d, double.NaN, 1d, false, out _), Is.False);
+
+            // F13: Custom rect atlas-bounds and RequireGpuLutCompatible checks
+            const string rectJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.rect.bounds"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""idle"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100, ""rect"": { ""x"": 40, ""y"": 0, ""w"": 32, ""h"": 32 } } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(rectJson, out _, out string rErr), Is.False);
+            Assert.That(rErr, Does.Contain("CUSTOM_RECT_OUT_OF_BOUNDS"));
+
+            const string validRectJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.rect.ok"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""idle"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100, ""rect"": { ""x"": 0, ""y"": 0, ""w"": 32, ""h"": 32 } } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(validRectJson, out AnimLibraryBlob vrLib, out _), Is.True);
+            AnimValidationResult gpuCheck = AnimLibraryValidator.Validate(vrLib, new AnimValidationOptions { RequireGpuLutCompatible = true });
+            Assert.That(gpuCheck.IsValid, Is.False);
+            Assert.That(gpuCheck.Issues, Has.Some.Matches<AnimValidationIssue>(i => i.Code == "GPU_LUT_CUSTOM_RECT_UNSUPPORTED"));
         }
     }
 }

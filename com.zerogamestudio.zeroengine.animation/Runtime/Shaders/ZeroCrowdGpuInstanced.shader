@@ -31,13 +31,14 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
         struct AnimGpuTrackDesc { uint FrameStart, FrameCount; float TotalDurationSeconds; uint Flags; };
         struct AnimGpuFrameEntry { float EndTimeSeconds; uint CellCol, CellRow, AtlasIndex; };
         struct CrowdAttr { float3 positionOS : POSITION; float2 uv : TEXCOORD0; uint instanceID : SV_InstanceID; };
-        struct CrowdDepthVar { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 normalWS : TEXCOORD1; half fade : TEXCOORD2; nointerpolation uint atlasIdx : TEXCOORD3; };
+        struct CrowdDepthVar { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 normalWS : TEXCOORD1; half fade : TEXCOORD2; nointerpolation uint atlasIdx : TEXCOORD3; nointerpolation float paletteRow : TEXCOORD4; };
 
         StructuredBuffer<CrowdGpuInstanceData> _ZeroCrowdInstances;
         StructuredBuffer<AnimGpuTrackDesc> _ZeroAnimTracks;
         StructuredBuffer<AnimGpuFrameEntry> _ZeroAnimFrames;
         float _ZeroUseGpuFrameLut;
         float3 _LightDirection;
+        float3 _LightPosition;
 
         TEXTURE2D(_BaseMap); SAMPLER(sampler_BaseMap);
         TEXTURE2D_ARRAY(_BaseMapArray); SAMPLER(sampler_BaseMapArray);
@@ -102,10 +103,10 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             return tex;
         }
 
-        void ClipCrowdAlphaOnly(float2 uv, uint atlasIdx, half fade, float2 posSS)
+        void ClipCrowdAlphaOnly(float2 uv, uint atlasIdx, float paletteRow, half fade, float2 posSS)
         {
             half4 tex = SampleRawAtlas(uv, atlasIdx);
-            if (_PaletteSwapMode > 0.5 && _PaletteSwapMode < 1.5) clip(round(tex.r * 255.0) - 0.5);
+            if (_PaletteSwapMode > 0.5 && _PaletteSwapMode < 1.5 && paletteRow >= 0.0) clip(round(tex.r * 255.0) - 0.5);
             else clip(tex.a - _Cutoff);
             if (fade < 0.999h) clip(fade - BayerDither4x4(posSS) - 0.001h);
         }
@@ -115,10 +116,15 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             CrowdDepthVar o; CrowdGpuInstanceData inst = _ZeroCrowdInstances[input.instanceID];
             float3 nWS; float3 pWS = ComputeCrowdWorldPos(inst, input.positionOS, nWS);
             ResolveInstanceUv(inst, input.uv, o.uv, o.atlasIdx);
-            o.normalWS = nWS; o.fade = inst.ColorAndFade.a;
+            o.normalWS = nWS; o.fade = inst.ColorAndFade.a; o.paletteRow = inst.FlipAndMeta.w;
             if (applyShadowBias)
             {
-                o.positionCS = TransformWorldToHClip(ApplyShadowBias(pWS, nWS, _LightDirection));
+                #if defined(_CASTING_PUNCTUAL_LIGHT_SHADOW)
+                    float3 lightDirWS = normalize(_LightPosition - pWS);
+                #else
+                    float3 lightDirWS = _LightDirection;
+                #endif
+                o.positionCS = TransformWorldToHClip(ApplyShadowBias(pWS, nWS, lightDirWS));
                 #if UNITY_REVERSED_Z
                     o.positionCS.z = min(o.positionCS.z, UNITY_NEAR_CLIP_VALUE * o.positionCS.w);
                 #else
@@ -207,8 +213,9 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment Frag
+            #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             CrowdDepthVar Vert(CrowdAttr i) { return VertDepthCommon(i, true); }
-            half4 Frag(CrowdDepthVar i) : SV_Target { ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy); return 0; }
+            half4 Frag(CrowdDepthVar i) : SV_Target { ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.paletteRow, i.fade, i.positionCS.xy); return 0; }
             ENDHLSL
         }
 
@@ -222,7 +229,7 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             #pragma vertex Vert
             #pragma fragment Frag
             CrowdDepthVar Vert(CrowdAttr i) { return VertDepthCommon(i, false); }
-            half4 Frag(CrowdDepthVar i) : SV_Target { ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy); return 0; }
+            half4 Frag(CrowdDepthVar i) : SV_Target { ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.paletteRow, i.fade, i.positionCS.xy); return 0; }
             ENDHLSL
         }
 
@@ -239,7 +246,7 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             CrowdDepthVar Vert(CrowdAttr i) { return VertDepthCommon(i, false); }
             half4 Frag(CrowdDepthVar i) : SV_Target
             {
-                ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.fade, i.positionCS.xy);
+                ClipCrowdAlphaOnly(i.uv, i.atlasIdx, i.paletteRow, i.fade, i.positionCS.xy);
                 half3 normal = normalize(i.normalWS);
                 #if defined(_GBUFFER_NORMALS_OCT)
                     return half4(PackFloat2To888(saturate(PackNormalOctQuadEncode(normal) * 0.5 + 0.5)), 0.0h);

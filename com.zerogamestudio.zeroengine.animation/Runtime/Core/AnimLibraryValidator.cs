@@ -132,7 +132,16 @@ namespace ZeroEngine.Animation.Core
                     ref AnimFrameBlob fr = ref lib.Frames[f];
                     string fp = $"{tp}.frames[{f - tr.FrameStart}]";
                     if (fr.DurationMs <= 0) Err(issues, "NON_POSITIVE_DURATION", fp + ".durationMs", "帧时长必须 > 0 ms。");
-                    if (fr.HasCustomRect) { if (fr.PixelX < 0 || fr.PixelY < 0 || fr.PixelW <= 0 || fr.PixelH <= 0) Err(issues, "INVALID_CUSTOM_RECT", fp + ".rect", "紧密裁剪像素区域非法。"); }
+                    if (fr.HasCustomRect)
+                    {
+                        if (fr.PixelX < 0 || fr.PixelY < 0 || fr.PixelW <= 0 || fr.PixelH <= 0)
+                            Err(issues, "INVALID_CUSTOM_RECT", fp + ".rect", "紧密裁剪像素区域非法。");
+                        else if (hasAtlas && atlas.CanvasWidth > 0 && atlas.CanvasHeight > 0 && atlas.Columns > 0 && atlas.Rows > 0
+                            && (fr.PixelX + fr.PixelW > atlas.CanvasWidth * atlas.Columns || fr.PixelY + fr.PixelH > atlas.CanvasHeight * atlas.Rows))
+                            Err(issues, "CUSTOM_RECT_OUT_OF_BOUNDS", fp + ".rect", "紧密裁剪像素区域超出图集尺寸。");
+                        if (opt?.RequireGpuLutCompatible == true)
+                            Err(issues, "GPU_LUT_CUSTOM_RECT_UNSUPPORTED", fp + ".rect", "GPU Frame-LUT 模式不支持自定义裁剪 rect。");
+                    }
                     else if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
                     else if (hasAtlas && atlas.Columns > 0 && atlas.Rows > 0 && (fr.CellCol >= atlas.Columns || fr.CellRow >= atlas.Rows))
                         Err(issues, "CELL_OUT_OF_BOUNDS", fp, $"坐标 ({fr.CellCol},{fr.CellRow}) 超出网格 {atlas.Columns}x{atlas.Rows}。");
@@ -140,7 +149,12 @@ namespace ZeroEngine.Animation.Core
 
                     int sEnd = Math.Min(lib.Sockets.Length, fr.SocketStart + fr.SocketCount);
                     for (int s = Math.Max(0, fr.SocketStart); s < sEnd; s++)
-                        if (!ValidId(lib.Sockets[s].SocketId)) Err(issues, "INVALID_SOCKET_ID", $"{fp}.sockets[{s - fr.SocketStart}]", $"无效挂点 ID：{lib.Sockets[s].SocketId.Raw}");
+                    {
+                        ref AnimSocketBlob sk = ref lib.Sockets[s];
+                        string sp = $"{fp}.sockets[{s - fr.SocketStart}]";
+                        if (!ValidId(sk.SocketId)) Err(issues, "INVALID_SOCKET_ID", sp, $"无效挂点 ID：{sk.SocketId.Raw}");
+                        if (!Finite(sk.X) || !Finite(sk.Y) || !Finite(sk.RotationDeg)) Err(issues, "INVALID_SOCKET", sp, "挂点坐标与角度必须为有限值。");
+                    }
 
                     int bEnd = Math.Min(lib.Boxes.Length, fr.BoxStart + fr.BoxCount);
                     for (int b = Math.Max(0, fr.BoxStart); b < bEnd; b++)

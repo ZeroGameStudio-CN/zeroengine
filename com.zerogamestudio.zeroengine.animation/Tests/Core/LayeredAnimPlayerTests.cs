@@ -282,6 +282,35 @@ namespace ZeroEngine.Animation.Tests.Core
             Assert.That(cmc, Is.EqualTo(1));
             Assert.That(buf[0].MarkerId, Is.EqualTo(AnimKnownIds.MarkerContact)); // late.sfx at 0.25s suppressed!
             Assert.That(cp.CurrentSample.ClipId, Is.EqualTo(AnimStableId.From("attack.b")));
+
+            // 4) F2: Re-entrant ActionEnded during TryQueueCancelAction must NOT corrupt returned handle
+            var rp = new LayeredAnimPlayer(BuildSample());
+            rp.PlayAction(AnimKnownIds.ClipBasicAttack, 10);
+            AnimActionHandle q1 = rp.TryQueueCancelAction(AnimStableId.From("attack.combo2"), AnimKnownIds.WindowCancel, 10);
+            rp.ActionEnded += (h, _) => { if (h == q1) rp.CancelAction(); };
+            AnimActionHandle q2 = rp.TryQueueCancelAction(AnimKnownIds.ClipBreak, AnimKnownIds.WindowCancel, 10);
+            Assert.That(q2.IsValid, Is.True);
+            Assert.That(q2.ClipId, Is.EqualTo(AnimKnownIds.ClipBreak));
+
+            // 5) P5-I4: Asymmetric multi-direction tracks advance at 1:1 authored speed via PrimaryDurationSeconds
+            const string asymJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.asym.dir"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [ {
+    ""clipId"": ""run"", ""loopMode"": ""Loop"", ""directionMode"": ""Four"", ""metersPerCycle"": 4.0,
+    ""tracks"": [
+      { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 500 } ] },
+      { ""direction"": ""East"",  ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 1000 } ] }
+    ]
+  } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(asymJson, out AnimLibraryBlob asymLib, out _), Is.True);
+            var ap = new LayeredAnimPlayer(asymLib);
+            ap.SetBaseClip(AnimKnownIds.ClipRun);
+            ap.SetDirection(AnimDirection8.East);
+            // Speed = 8 m/s (4.0m / 0.5s primary). In 0.5s (4.0m), East track (1.0s duration) must advance exactly 0.5s (NOT 1.0s!)
+            ap.AdvanceDistance(4.0d, 0.5d, buf, out _);
+            Assert.That(ap.CurrentSample.ClipTimeSeconds, Is.EqualTo(0.5d).Within(1e-5d));
         }
     }
 }
