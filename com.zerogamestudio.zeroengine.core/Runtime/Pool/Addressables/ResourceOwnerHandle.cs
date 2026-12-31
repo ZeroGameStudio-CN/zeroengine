@@ -27,9 +27,7 @@ namespace ZeroEngine.Pool.Addressables
         {
             int id = Interlocked.Increment(ref _nextOwnerId);
             if (id == 0) id = Interlocked.Increment(ref _nextOwnerId);
-            OwnerId = id;
-            Handle = handle;
-            OwnerKey = ownerKey;
+            OwnerId = id; Handle = handle; OwnerKey = ownerKey;
             _rootSourceAsset = rootSource ? new WeakReference<Object>(rootSource) : null;
         }
 
@@ -38,11 +36,7 @@ namespace ZeroEngine.Pool.Addressables
         public string OwnerKey { get; }
         public bool IsRetired { get; private set; }
         public bool IsLive => !IsRetired && Handle.IsValid();
-
-        public bool MatchesRootAsset(Object sourcePrefab) =>
-            sourcePrefab && _rootSourceAsset != null
-            && _rootSourceAsset.TryGetTarget(out var root) && ReferenceEquals(root, sourcePrefab);
-
+        public bool MatchesRootAsset(Object sourcePrefab) => sourcePrefab && _rootSourceAsset != null && _rootSourceAsset.TryGetTarget(out var root) && ReferenceEquals(root, sourcePrefab);
         public void Retire() => IsRetired = true;
     }
 }

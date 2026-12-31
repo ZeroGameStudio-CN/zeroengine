@@ -3,11 +3,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Pool
 {
-    /// <summary>
-    /// Version-portable Unity object identity (<see cref="UnityEngine.EntityId"/> on Unity 6000.2+,
-    /// <see cref="int"/> instance id on older Unity versions). Safe as a zero-boxing dictionary key
-    /// and works on destroyed Unity object wrappers to retire accounting.
-    /// </summary>
+    /// <summary>Version-portable zero-boxing Unity object identity (<see cref="UnityEngine.EntityId"/> on 6000.2+, <see cref="int"/> fallback).</summary>
     public readonly struct PoolObjectId : IEquatable<PoolObjectId>
     {
 #if UNITY_6000_2_OR_NEWER
@@ -25,17 +21,13 @@ namespace ZeroEngine.Pool
         public override int GetHashCode() => _value;
         public override string ToString() => _value.ToString();
 #endif
-
         public static PoolObjectId None => default;
-
         public override bool Equals(object obj) => obj is PoolObjectId other && Equals(other);
         public static bool operator ==(PoolObjectId left, PoolObjectId right) => left.Equals(right);
         public static bool operator !=(PoolObjectId left, PoolObjectId right) => !left.Equals(right);
     }
 
-    /// <summary>
-    /// Encapsulates cross-version Unity object identity and prefab normalization.
-    /// </summary>
+    /// <summary>Cross-version Unity object identity and canonical source prefab normalization.</summary>
     public static class PoolObjectIdentity
     {
         public static PoolObjectId GetId(UnityEngine.Object obj)
@@ -48,14 +40,7 @@ namespace ZeroEngine.Pool
 #endif
         }
 
-        /// <summary>
-        /// Normalizes a spawn source prefab so a <see cref="Component"/> prefab and its owning
-        /// <see cref="GameObject"/> share one canonical pool identity. Non-GameObject assets stay as-is.
-        /// </summary>
-        public static UnityEngine.Object NormalizeSourcePrefab(UnityEngine.Object source)
-        {
-            if (!source) return null;
-            return source is Component component ? component.gameObject : source;
-        }
+        public static UnityEngine.Object NormalizeSourcePrefab(UnityEngine.Object source) =>
+            !source ? null : (source is Component component ? component.gameObject : source);
     }
 }

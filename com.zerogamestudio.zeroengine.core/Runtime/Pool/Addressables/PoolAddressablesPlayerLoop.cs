@@ -7,11 +7,7 @@ using UnityEngine.PlayerLoop;
 
 namespace ZeroEngine.Pool.Addressables
 {
-    /// <summary>
-    /// Idempotent Unity <see cref="PlayerLoop"/> driver providing <see cref="Update"/> flush ticks (before
-    /// <see cref="PostLateUpdate"/>) and <see cref="PostLateUpdate"/> delivery-pin / reload-barrier callbacks
-    /// with zero external async-framework dependency.
-    /// </summary>
+    /// <summary>Idempotent Unity <see cref="PlayerLoop"/> driver for <c>Update</c> flush ticks and <c>PostLateUpdate</c> reload barriers.</summary>
     internal static class PoolAddressablesPlayerLoop
     {
         private struct PoolUpdateLoop { }
@@ -34,11 +30,9 @@ namespace ZeroEngine.Pool.Addressables
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void OnSubsystemRegistration()
         {
-            _installed = false;
-            UpdateTicks.Clear();
+            _installed = false; UpdateTicks.Clear();
             for (int i = 0; i < PostLateItems.Count; i++) PostLateItems[i].Waiter?.TrySetResult(false);
-            PostLateItems.Clear();
-            PostLateReadyScratch.Clear();
+            PostLateItems.Clear(); PostLateReadyScratch.Clear();
         }
 
         public static void EnsureInstalled()
@@ -75,13 +69,9 @@ namespace ZeroEngine.Pool.Addressables
         {
             if (PostLateItems.Count == 0) return;
             int frame = Time.frameCount, write = 0;
-            var ready = PostLateReadyScratch;
-            ready.Clear();
+            var ready = PostLateReadyScratch; ready.Clear();
             for (int i = 0; i < PostLateItems.Count; i++)
-            {
-                var item = PostLateItems[i];
-                if (frame >= item.MinFrame) ready.Add(item); else PostLateItems[write++] = item;
-            }
+                if (frame >= PostLateItems[i].MinFrame) ready.Add(PostLateItems[i]); else PostLateItems[write++] = PostLateItems[i];
             if (write < PostLateItems.Count) PostLateItems.RemoveRange(write, PostLateItems.Count - write);
             try
             {
@@ -94,8 +84,7 @@ namespace ZeroEngine.Pool.Addressables
             finally { ready.Clear(); }
         }
 
-        private static void InjectIntoPhase(ref PlayerLoopSystem root, Type phaseType, Type markerType,
-            PlayerLoopSystem.UpdateFunction callback, bool appendAtEnd)
+        private static void InjectIntoPhase(ref PlayerLoopSystem root, Type phaseType, Type markerType, PlayerLoopSystem.UpdateFunction callback, bool appendAtEnd)
         {
             var systems = root.subSystemList;
             for (int i = 0; i < systems.Length; i++)

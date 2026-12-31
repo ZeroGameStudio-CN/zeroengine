@@ -15,13 +15,10 @@ namespace ZeroEngine.Pool
         public readonly int EvictableNonEmptyBucketCount, EvictableIdleEmptyBucketCount, NonEvictableBucketCount;
         public readonly long EvictionCount, EvictedInstanceCount, EvictionPassCount, EvictionBackoffSkipCount;
 
-        public PoolDiagnosticsSnapshot(
-            int liveBuckets, int retiredBuckets, int totalIdle, int totalActive, int allocatedSlots,
-            int evictableNonEmpty, int evictableIdleEmpty, int nonEvictable,
-            long evictionCount, long evictedInstances, long evictionPasses, long backoffSkips)
+        public PoolDiagnosticsSnapshot(int liveBuckets, int retiredBuckets, int totalIdle, int totalActive, int allocatedSlots,
+            int evictableNonEmpty, int evictableIdleEmpty, int nonEvictable, long evictionCount, long evictedInstances, long evictionPasses, long backoffSkips)
         {
-            LiveBucketCount = liveBuckets; RetiredBucketCount = retiredBuckets;
-            TotalIdleCount = totalIdle; TotalActiveCount = totalActive; AllocatedSlotCount = allocatedSlots;
+            LiveBucketCount = liveBuckets; RetiredBucketCount = retiredBuckets; TotalIdleCount = totalIdle; TotalActiveCount = totalActive; AllocatedSlotCount = allocatedSlots;
             EvictableNonEmptyBucketCount = evictableNonEmpty; EvictableIdleEmptyBucketCount = evictableIdleEmpty; NonEvictableBucketCount = nonEvictable;
             EvictionCount = evictionCount; EvictedInstanceCount = evictedInstances; EvictionPassCount = evictionPasses; EvictionBackoffSkipCount = backoffSkips;
         }
@@ -30,6 +27,8 @@ namespace ZeroEngine.Pool
     /// <summary>Instantiable Unity object pool kernel built on <see cref="ZeroEngine.Pool.Core"/> (0 Odin, 0 DOTween).</summary>
     public sealed class ManagedObjectPool : IPoolLeaseOwner, IPoolEvictionExecutor, IDisposable
     {
+        private const PoolSlotFlags ActiveOrBusyFlags = PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning;
+
         private readonly PoolBucketTable _buckets;
         private readonly PoolSlotTable<GameObject> _slots;
         private readonly PoolEvictionPlanner _planner;
@@ -45,6 +44,8 @@ namespace ZeroEngine.Pool
         private readonly Action<int, GameObject> _removeSlotMappingCallback;
         private readonly Action<Exception> _handleCallbackException;
 
+        private PoolObjectId[] _slotIds;
+        private List<int> _idleScratch = new(32);
         private IPoolLifecycle[] _lifecycleSnapshot = Array.Empty<IPoolLifecycle>();
         private Action<GameObject>[] _broadcastSnapshot = Array.Empty<Action<GameObject>>();
         private Transform[] _categoryContainers = new Transform[16];
@@ -59,6 +60,7 @@ namespace ZeroEngine.Pool
         public ManagedObjectPool(Transform rootTransform = null, bool lifo = false, int initialCapacity = 32)
         {
             _rootTransform = rootTransform; _buckets = new PoolBucketTable(initialCapacity, lifo); _slots = new PoolSlotTable<GameObject>(initialCapacity);
+            _slotIds = new PoolObjectId[Math.Max(4, initialCapacity)];
             _planner = new PoolEvictionPlanner(_buckets); _removeSlotMappingCallback = RemovePrunedSlotMapping; _handleCallbackException = InvokeExceptionHandler;
         }
 
@@ -149,23 +151,16 @@ namespace ZeroEngine.Pool
 
         // ---- Spawn ---------------------------------------------------------------------------------------
 
-        public T Spawn<T>(T original, Vector3 position, Quaternion rotation, Transform parent = null,
-            int category = 0, int ownerId = 0, string explicitKey = null, bool activateOnSpawn = true,
-            bool knownTweenFree = false) where T : Object =>
+        public T Spawn<T>(T original, Vector3 position, Quaternion rotation, Transform parent = null, int category = 0, int ownerId = 0, string explicitKey = null, bool activateOnSpawn = true, bool knownTweenFree = false) where T : Object =>
             Spawn<T, byte>(original, position, rotation, parent, category, ownerId, explicitKey, activateOnSpawn, 0, null, knownTweenFree, out _);
 
-        public T Spawn<T, TState>(T original, Vector3 position, Quaternion rotation, Transform parent,
-            int category, int ownerId, string explicitKey, bool activateOnSpawn,
-            TState state, Action<T, TState> initialize, bool knownTweenFree = false) where T : Object =>
+        public T Spawn<T, TState>(T original, Vector3 position, Quaternion rotation, Transform parent, int category, int ownerId, string explicitKey, bool activateOnSpawn, TState state, Action<T, TState> initialize, bool knownTweenFree = false) where T : Object =>
             Spawn(original, position, rotation, parent, category, ownerId, explicitKey, activateOnSpawn, state, initialize, knownTweenFree, out _);
 
-        public PoolSpawnLease SpawnLease(GameObject prefab, Vector3 position, Quaternion rotation, Transform parent = null,
-            int category = 0, int ownerId = 0, string explicitKey = null, bool activateOnSpawn = true, bool knownTweenFree = false)
+        public PoolSpawnLease SpawnLease(GameObject prefab, Vector3 position, Quaternion rotation, Transform parent = null, int category = 0, int ownerId = 0, string explicitKey = null, bool activateOnSpawn = true, bool knownTweenFree = false)
         { Spawn<GameObject, byte>(prefab, position, rotation, parent, category, ownerId, explicitKey, activateOnSpawn, 0, null, knownTweenFree, out var lease); return lease; }
 
-        public PoolSpawnLease SpawnLease<TState>(GameObject prefab, Vector3 position, Quaternion rotation, Transform parent,
-            int category, int ownerId, string explicitKey, bool activateOnSpawn,
-            TState state, Action<GameObject, TState> initialize, bool knownTweenFree = false)
+        public PoolSpawnLease SpawnLease<TState>(GameObject prefab, Vector3 position, Quaternion rotation, Transform parent, int category, int ownerId, string explicitKey, bool activateOnSpawn, TState state, Action<GameObject, TState> initialize, bool knownTweenFree = false)
         { Spawn(prefab, position, rotation, parent, category, ownerId, explicitKey, activateOnSpawn, state, initialize, knownTweenFree, out var lease); return lease; }
 
         public T Spawn<T, TState>(T original, Vector3 position, Quaternion rotation, Transform parent,
@@ -242,15 +237,10 @@ namespace ZeroEngine.Pool
                 int bucketId = ids[b];
                 if (!_buckets.IsLive(bucketId)) continue;
                 int remaining = _buckets.GetIdleCount(bucketId);
-                while (remaining-- > 0 && _buckets.TryDequeueIdle(bucketId, out int slotIndex))
+                while (TryDequeueInactiveIdle(bucketId, ref remaining, out int slotIndex, out var go))
                 {
-                    if (!_slots.IsAllocated(slotIndex)) continue;
-                    ref var slot = ref _slots[slotIndex]; slot.Flags &= ~PoolSlotFlags.Idle;
-                    var go = slot.Instance;
-                    if (!go) { ReleaseSlotMapping(slotIndex, go); continue; }
-                    if (go.activeSelf || (slot.Flags & (PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0) continue;
-                    if (isRetiredOrStale(go)) { (retired ??= new()).Add(slotIndex); continue; }
-                    slot.Flags |= PoolSlotFlags.Idle; _buckets.EnqueueIdle(bucketId, slotIndex, 0f, touch: false);
+                    if (isRetiredOrStale(go)) (retired ??= new()).Add(slotIndex);
+                    else RequeueIdle(bucketId, slotIndex);
                 }
             }
             return retired != null ? DestroyDetachedList(retired, null, null) : 0;
@@ -260,18 +250,15 @@ namespace ZeroEngine.Pool
             bool activateOnSpawn = false, Action<GameObject, Object> onBeforeDeactivate = null) where T : Object
         {
             if (!original) return null;
-            if (activateOnSpawn)
+            bool hasGo = original is GameObject || original is Component;
+            if (activateOnSpawn || !hasGo)
             {
                 var immediate = Object.Instantiate(original, position, rotation, parent);
-                var go = immediate as GameObject ?? (immediate as Component)?.gameObject;
-                if (go) onBeforeDeactivate?.Invoke(go, original);
+                if (activateOnSpawn && ResolveGameObject(immediate) is { } go) onBeforeDeactivate?.Invoke(go, original);
                 return immediate;
             }
-            var originalGo = original as GameObject ?? (original as Component)?.gameObject;
-            if (!originalGo) return Object.Instantiate(original, position, rotation, parent);
             var created = Object.Instantiate(original, position, rotation, GetOrCreateStaging().transform);
-            var createdGo = created as GameObject ?? (created as Component)?.gameObject;
-            if (createdGo)
+            if (ResolveGameObject(created) is { } createdGo)
             {
                 onBeforeDeactivate?.Invoke(createdGo, original);
                 createdGo.SetActive(false);
@@ -286,30 +273,43 @@ namespace ZeroEngine.Pool
         {
             match = null; retired = null;
             int remaining = _buckets.GetIdleCount(bucketId), selected = -1;
-            while (remaining-- > 0 && _buckets.TryDequeueIdle(bucketId, out int slotIndex))
+            while (TryDequeueInactiveIdle(bucketId, ref remaining, out int slotIndex, out var go))
             {
-                if (!_slots.IsAllocated(slotIndex)) continue;
-                ref var slot = ref _slots[slotIndex]; slot.Flags &= ~PoolSlotFlags.Idle;
-                var go = slot.Instance;
-                if (!go) { ReleaseSlotMapping(slotIndex, go); continue; }
-                if (go.activeSelf || (slot.Flags & (PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0) continue;
                 if (isRetiredOrStale != null && isRetiredOrStale(go)) { (retired ??= new()).Add(slotIndex); continue; }
-                var typedObj = slot.TypedReturnObject as Object ?? go;
+                var typedObj = _slots[slotIndex].TypedReturnObject as Object ?? go;
                 bool ok = typedObj is T && (isCompatible == null || isCompatible(typedObj, filterState));
                 if (ok && dequeue) { selected = slotIndex; break; }
                 if (ok && match == null) match = (T)typedObj;
-                slot.Flags |= PoolSlotFlags.Idle; _buckets.EnqueueIdle(bucketId, slotIndex, 0f, touch: false);
+                RequeueIdle(bucketId, slotIndex);
             }
             return selected;
         }
+
+        private bool TryDequeueInactiveIdle(int bucketId, ref int remaining, out int slotIndex, out GameObject go)
+        {
+            while (remaining-- > 0 && _buckets.TryDequeueIdle(bucketId, out slotIndex))
+            {
+                if (!_slots.IsAllocated(slotIndex)) continue;
+                ref var slot = ref _slots[slotIndex]; slot.Flags &= ~PoolSlotFlags.Idle;
+                go = slot.Instance;
+                if (!go) { ReleaseSlotMapping(slotIndex, go); continue; }
+                if (go.activeSelf || (slot.Flags & ActiveOrBusyFlags) != 0) continue;
+                return true;
+            }
+            slotIndex = -1; go = null; return false;
+        }
+
+        private void RequeueIdle(int bucketId, int slotIndex)
+        { _slots[slotIndex].Flags |= PoolSlotFlags.Idle; _buckets.EnqueueIdle(bucketId, slotIndex, 0f, touch: false); }
+
+        private static GameObject ResolveGameObject(Object obj) => obj as GameObject ?? (obj as Component)?.gameObject;
 
         private int CreateColdSlot<T>(T original, int prefabKey, int bucketId, int ownerId,
             Vector3 position, Quaternion rotation, Transform initialParent, bool knownTweenFree) where T : Object
         {
             Object created = Object.Instantiate(original, position, rotation, GetOrCreateStaging().transform);
-            if (!(created is T)) { if (created) DestroyObjectSafe(created as GameObject ?? (created as Component)?.gameObject ?? created); return -1; }
-            GameObject go = created as GameObject ?? (created as Component)?.gameObject;
-            if (!go) { if (created) DestroyObjectSafe(created); return -1; }
+            GameObject go = created is T ? ResolveGameObject(created) : null;
+            if (!go) { if (created) DestroyObjectSafe(ResolveGameObject(created) ?? created); return -1; }
             try
             {
                 OnColdCreate?.Invoke(go, original);
@@ -319,10 +319,9 @@ namespace ZeroEngine.Pool
                 go.transform.SetPositionAndRotation(position, rotation);
             }
             catch { if (go) DestroyObjectSafe(go); throw; }
-
             int slotIndex = _slots.Allocate(go, prefabKey, bucketId, ownerId, typedReturnObject: created);
             if (knownTweenFree) _slots[slotIndex].Flags |= PoolSlotFlags.KnownTweenFree;
-            _instanceToSlot[PoolObjectIdentity.GetId(go)] = slotIndex;
+            MapSlot(slotIndex, go);
             return slotIndex;
         }
 
@@ -414,16 +413,16 @@ namespace ZeroEngine.Pool
                 if (!ReferenceEquals(go, null) && !go && _slots.IsCheckoutCurrent(slotIndex, version)) { EndActiveCheckout(slotIndex); ReleaseSlotMapping(slotIndex, go); }
                 return;
             }
-            if (DestroyOnFailedCheckout)
-            {
-                bool knownTweenFree = (_slots[slotIndex].Flags & PoolSlotFlags.KnownTweenFree) != 0;
-                EndActiveCheckout(slotIndex);
-                try { if (go) InvokeBeforeDestroyHook(go, knownTweenFree); }
-                finally { if (_slots.IsAllocated(slotIndex) && (_slots[slotIndex].Flags & (PoolSlotFlags.Active | PoolSlotFlags.Idle | PoolSlotFlags.CheckoutReserved)) == 0) { ReleaseSlotMapping(slotIndex, go); if (go) DestroyObjectSafe(go); } }
-                return;
-            }
+            if (DestroyOnFailedCheckout) { AbortCheckoutAndDestroy(slotIndex, go, (_slots[slotIndex].Flags & PoolSlotFlags.KnownTweenFree) != 0); return; }
             try { ReturnTrackedSlot(slotIndex, go, version, setParentToPool: true, runReturnCleanup: false); }
             catch (Exception cleanupEx) { InvokeExceptionHandler(cleanupEx); }
+        }
+
+        private void AbortCheckoutAndDestroy(int slotIndex, GameObject go, bool knownTweenFree)
+        {
+            EndActiveCheckout(slotIndex);
+            try { if (go) InvokeBeforeDestroyHook(go, knownTweenFree); }
+            finally { if (_slots.IsAllocated(slotIndex) && (_slots[slotIndex].Flags & (PoolSlotFlags.Active | PoolSlotFlags.Idle | PoolSlotFlags.CheckoutReserved)) == 0) { ReleaseSlotMapping(slotIndex, go); if (go) DestroyObjectSafe(go); } }
         }
 
         // ---- Return & Deactivate -------------------------------------------------------------------------
@@ -471,16 +470,7 @@ namespace ZeroEngine.Pool
         private void DeactivateTrackedOrAbort(int slotIndex, GameObject go, long expectedVersion, bool runReturnCleanup, bool knownTweenFree)
         {
             try { DeactivateCore(go, runReturnCleanup, knownTweenFree); }
-            catch
-            {
-                if (_slots.IsCheckoutCurrent(slotIndex, expectedVersion))
-                {
-                    EndActiveCheckout(slotIndex);
-                    try { if (go) InvokeBeforeDestroyHook(go, knownTweenFree); }
-                    finally { if (_slots.IsAllocated(slotIndex) && (_slots[slotIndex].Flags & (PoolSlotFlags.Active | PoolSlotFlags.Idle | PoolSlotFlags.CheckoutReserved)) == 0) { ReleaseSlotMapping(slotIndex, go); if (go) DestroyObjectSafe(go); } }
-                }
-                throw;
-            }
+            catch { if (_slots.IsCheckoutCurrent(slotIndex, expectedVersion)) AbortCheckoutAndDestroy(slotIndex, go, knownTweenFree); throw; }
         }
 
         private bool FinishTrackedReturn(int slotIndex, GameObject go, long expectedVersion, bool setParentToPool, bool knownTweenFree, out int returnedBucketId)
@@ -546,7 +536,7 @@ namespace ZeroEngine.Pool
 
         public bool IsActive(GameObject go) => TryGetSlotIndex(go, out int s) && (_slots[s].Flags & PoolSlotFlags.Active) != 0;
         public bool IsCheckoutCurrent(GameObject go, long version) => !_disposed && go != null && TryGetSlotIndex(go, out int s) && _slots.IsCheckoutCurrent(s, version);
-        public bool IsActiveOrReserved(GameObject go) => TryGetSlotIndex(go, out int s) && (_slots[s].Flags & (PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0;
+        public bool IsActiveOrReserved(GameObject go) => TryGetSlotIndex(go, out int s) && (_slots[s].Flags & ActiveOrBusyFlags) != 0;
         public bool BeginCheckoutReservation(GameObject go) { if (!TryGetSlotIndex(go, out int s)) return false; _slots[s].Flags |= PoolSlotFlags.CheckoutReserved; return true; }
         public void EndCheckoutReservation(GameObject go) { if (TryGetSlotIndex(go, out int s)) _slots[s].Flags &= ~PoolSlotFlags.CheckoutReserved; }
         public bool TryGetSlotIndex(GameObject go, out int slotIndex) { if (ReferenceEquals(go, null)) { slotIndex = -1; return false; } return _instanceToSlot.TryGetValue(PoolObjectIdentity.GetId(go), out slotIndex) && _slots.IsAllocated(slotIndex); }
@@ -583,12 +573,8 @@ namespace ZeroEngine.Pool
 
         // ---- Eviction, Memory Pressure & Retirement ------------------------------------------------------
 
-        public bool CanEvictInactiveObject(GameObject go, Transform ownerRoot, Transform container)
-        {
-            if (!go || go.activeSelf || IsActiveOrReserved(go)) return false;
-            if (ownerRoot) return container ? container.IsChildOf(ownerRoot) && go.transform.IsChildOf(container) : go.transform.IsChildOf(ownerRoot);
-            return !container || go.transform.IsChildOf(container);
-        }
+        public bool CanEvictInactiveObject(GameObject go, Transform ownerRoot, Transform container) =>
+            go && !go.activeSelf && !IsActiveOrReserved(go) && IsTransformOwned(go, ownerRoot, container, containerVerified: false);
 
         public int TryEvictOldest(int excludeBucketId = -1, Transform ownerRoot = null, string excludeBucketName = null) =>
             TryEvictOldest(EvictionPolicy, excludeBucketId, ownerRoot, excludeBucketName);
@@ -619,8 +605,8 @@ namespace ZeroEngine.Pool
             if (_disposed || !ownerRoot || canEvictCategory == null) return 0;
             _scratchBucketIds.Clear();
             for (int id = 0; id < _buckets.HighWater; id++) if (TryGetEvictableContainer(id, ownerRoot, canEvictCategory, out _)) _scratchBucketIds.Add(id);
-            if (_scratchBucketIds.Count == 0) return 0;
-            var candidates = _scratchBucketIds.ToArray(); _scratchBucketIds.Clear();
+            var candidates = DrainScratchBuckets();
+            if (candidates == null) return 0;
             var filter = new OwnershipFilter { Pool = this, OwnerRoot = ownerRoot };
             int destroyed = 0;
             for (int i = 0; i < candidates.Length; i++)
@@ -643,8 +629,8 @@ namespace ZeroEngine.Pool
             _scratchBucketIds.Clear();
             for (int id = 0; id < _buckets.HighWater; id++)
                 if (CanRetireMatchingBucket(id, category, ownerRoot, container, shouldRetireBucketKey, shouldKeepIdleInstance)) _scratchBucketIds.Add(id);
-            if (_scratchBucketIds.Count == 0) return 0;
-            var candidates = _scratchBucketIds.ToArray(); _scratchBucketIds.Clear();
+            var candidates = DrainScratchBuckets();
+            if (candidates == null) return 0;
             int destroyed = 0;
             for (int i = 0; i < candidates.Length; i++)
             {
@@ -663,29 +649,71 @@ namespace ZeroEngine.Pool
             var owned = _buckets.GetOwnerBuckets(ownerId);
             if (owned.Count == 0) return 0;
             Transform root = requireParentOwnership ? (ownerRoot ?? _rootTransform) : null;
-            var detachedEntries = new List<(int slotIndex, Transform container)>();
-            var bucketIdle = new List<int>();
+            int uniformCat = requireParentOwnership ? GetUniformLiveCategory(owned) : -1;
+            var detachedIdle = TakeIdleScratch();
+            try
+            {
+                if (!requireParentOwnership || uniformCat >= 0)
+                {
+                    Transform container = requireParentOwnership ? GetCategoryContainer(uniformCat) : null;
+                    if (_buckets.DetachOwnerBuckets(ownerId, detachedIdle) == 0) return 0;
+                    if (destroyIdleClones) return DestroyDetachedList(detachedIdle, root, container, destroyedOut);
+                    ReleaseDetachedWithoutDestroy(detachedIdle);
+                    return 0;
+                }
+                return RetireOwnerMixedCategories(ownerId, destroyIdleClones, root, detachedIdle, destroyedOut);
+            }
+            finally { ReturnIdleScratch(detachedIdle); }
+        }
+
+        private int GetUniformLiveCategory(IReadOnlyList<int> bucketIds)
+        {
+            int firstCat = -1;
+            for (int i = 0; i < bucketIds.Count; i++)
+            {
+                int id = bucketIds[i];
+                if (!_buckets.IsLive(id)) return -1;
+                int cat = _buckets.GetCategory(id);
+                if (firstCat < 0) firstCat = cat; else if (cat != firstCat) return -1;
+            }
+            return firstCat;
+        }
+
+        private int RetireOwnerMixedCategories(int ownerId, bool destroyIdleClones, Transform root, List<int> bucketIdle, List<GameObject> destroyedOut)
+        {
+            var entries = new List<(int slotIndex, Transform container, bool valid)>(32);
+            var owned = _buckets.GetOwnerBuckets(ownerId);
             while (owned.Count > 0)
             {
                 int bucketId = owned[owned.Count - 1];
-                Transform container = requireParentOwnership && _buckets.IsLive(bucketId) ? GetCategoryContainer(_buckets.GetCategory(bucketId)) : root;
+                Transform container = _buckets.IsLive(bucketId) ? GetCategoryContainer(_buckets.GetCategory(bucketId)) : root;
+                bool valid = !root || !container || container.IsChildOf(root);
                 bucketIdle.Clear();
                 if (!_buckets.RemoveBucket(bucketId, bucketIdle)) break;
-                for (int i = 0; i < bucketIdle.Count; i++) detachedEntries.Add((bucketIdle[i], container));
+                for (int i = 0; i < bucketIdle.Count; i++) entries.Add((bucketIdle[i], container, valid));
                 owned = _buckets.GetOwnerBuckets(ownerId);
             }
-            int destroyed = 0;
-            for (int i = 0; i < detachedEntries.Count; i++)
+            int destroyed = 0; bool isPlaying = Application.isPlaying; var beforeDestroy = OnBeforeDestroyInstance;
+            for (int i = 0; i < entries.Count; i++)
             {
-                var (slotIndex, container) = detachedEntries[i];
-                if (destroyIdleClones)
-                {
-                    var go = _slots.IsAllocated(slotIndex) ? _slots[slotIndex].Instance : null;
-                    if (DestroyDetachedSlot(slotIndex, root, container)) { destroyed++; if (destroyedOut != null && !ReferenceEquals(go, null)) destroyedOut.Add(go); }
-                }
-                else if (_slots.IsAllocated(slotIndex)) { _slots[slotIndex].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(slotIndex, _slots[slotIndex].Instance); }
+                var (s, container, valid) = entries[i];
+                if (!_slots.IsAllocated(s)) continue;
+                var go = _slots[s].Instance;
+                if (!destroyIdleClones) { _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(s, go); }
+                else if (!valid) { _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseIfDetachedAndUnowned(s, go); }
+                else if (DestroyDetachedSlot(s, root, container, containerVerified: beforeDestroy == null, isPlaying, beforeDestroy))
+                { destroyed++; if (destroyedOut != null && !ReferenceEquals(go, null)) destroyedOut.Add(go); }
             }
             return destroyed;
+        }
+
+        private void ReleaseDetachedWithoutDestroy(List<int> detached)
+        {
+            for (int i = 0; i < detached.Count; i++)
+            {
+                int s = detached[i];
+                if (_slots.IsAllocated(s)) { _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(s, _slots[s].Instance); }
+            }
         }
 
         public int GetIdleCountByName(string name)
@@ -728,7 +756,7 @@ namespace ZeroEngine.Pool
             }
             var key = bucketId >= 0 && _buckets.IsLive(bucketId) ? _buckets.GetKey(bucketId) : default;
             slotIndex = _slots.Allocate(go, key.PrefabKey, bucketId, key.OwnerId, typedReturnObject ?? go);
-            _instanceToSlot[PoolObjectIdentity.GetId(go)] = slotIndex;
+            MapSlot(slotIndex, go);
             return slotIndex;
         }
 
@@ -745,19 +773,23 @@ namespace ZeroEngine.Pool
             if (_disposed || string.IsNullOrEmpty(name)) return 0;
             var ids = SnapshotBucketIds(_buckets.GetBucketsByName(name));
             if (ids == null) return 0;
-            var detached = new List<int>(); int removed = 0;
-            for (int i = 0; i < ids.Length; i++)
+            var detached = TakeIdleScratch(); int removed = 0;
+            try
             {
-                if (!_buckets.IsLive(ids[i])) continue;
-                detached.Clear(); _buckets.RemoveBucket(ids[i], detached); removed++;
-                for (int j = 0; j < detached.Count; j++)
+                for (int i = 0; i < ids.Length; i++)
                 {
-                    int s = detached[j]; if (!_slots.IsAllocated(s)) continue;
-                    var go = _slots[s].Instance; _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(s, go);
-                    if (destroyQueuedObjects && go) { if (destroyImmediate) Object.DestroyImmediate(go); else DestroyObjectSafe(go); }
+                    if (!_buckets.IsLive(ids[i])) continue;
+                    detached.Clear(); _buckets.RemoveBucket(ids[i], detached); removed++;
+                    for (int j = 0; j < detached.Count; j++)
+                    {
+                        int s = detached[j]; if (!_slots.IsAllocated(s)) continue;
+                        var go = _slots[s].Instance; _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(s, go);
+                        if (destroyQueuedObjects && go) { if (destroyImmediate) Object.DestroyImmediate(go); else DestroyObjectSafe(go); }
+                    }
                 }
+                return removed;
             }
-            return removed;
+            finally { ReturnIdleScratch(detached); }
         }
 
         public int RetireBucket(int bucketId, Transform ownerRoot = null)
@@ -790,15 +822,10 @@ namespace ZeroEngine.Pool
             Transform container = requireParentOwnership ? GetCategoryContainer(_buckets.GetCategory(bucketId)) : null;
             int remaining = _buckets.GetIdleCount(bucketId);
             List<int> detached = null;
-            while (remaining-- > 0 && _buckets.TryDequeueIdle(bucketId, out int s))
+            while (TryDequeueInactiveIdle(bucketId, ref remaining, out int s, out var go))
             {
-                if (!_slots.IsAllocated(s)) continue;
-                ref var slot = ref _slots[s]; slot.Flags &= ~PoolSlotFlags.Idle;
-                var go = slot.Instance;
-                if (!go) { ReleaseSlotMapping(s, go); continue; }
-                if (go.activeSelf || (slot.Flags & (PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0) continue;
-                if (shouldPreserve != null && shouldPreserve(go)) { slot.Flags |= PoolSlotFlags.Idle; _buckets.EnqueueIdle(bucketId, s, 0f, touch: false); continue; }
-                (detached ??= new()).Add(s);
+                if (shouldPreserve != null && shouldPreserve(go)) RequeueIdle(bucketId, s);
+                else (detached ??= new()).Add(s);
             }
             if (removeBucketIfEmpty && _buckets.IsLive(bucketId) && _buckets.GetIdleCount(bucketId) == 0 && !_buckets.IsProtected(bucketId))
                 _buckets.RemoveBucket(bucketId, null);
@@ -876,6 +903,9 @@ namespace ZeroEngine.Pool
         private static int[] SnapshotBucketIds(IReadOnlyList<int> list)
         { if (list.Count == 0) return null; var ids = new int[list.Count]; for (int i = 0; i < list.Count; i++) ids[i] = list[i]; return ids; }
 
+        private int[] DrainScratchBuckets()
+        { if (_scratchBucketIds.Count == 0) return null; var ids = _scratchBucketIds.ToArray(); _scratchBucketIds.Clear(); return ids; }
+
         private bool TryGetEvictableContainer(int bucketId, Transform ownerRoot, Predicate<int> canEvictCategory, out Transform container)
         {
             container = null;
@@ -906,38 +936,97 @@ namespace ZeroEngine.Pool
         private int EndActiveCheckout(int slotIndex) { int b = _slots[slotIndex].BucketId; _slots.EndCheckout(slotIndex); if (b >= 0) _buckets.DecrementActive(b); return b; }
 
         private int DetachIdleFrontAndDestroy(int bucketId, int maxCount, ref OwnershipFilter filter, Transform ownerRoot, Transform container)
-        { if (maxCount <= 0) return 0; var d = new List<int>(maxCount); _buckets.DetachIdleFront(bucketId, maxCount, ref filter, d); return DestroyDetachedList(d, ownerRoot, container); }
+        {
+            if (maxCount <= 0) return 0;
+            var d = TakeIdleScratch();
+            try { _buckets.DetachIdleFront(bucketId, maxCount, ref filter, d); return DestroyDetachedList(d, ownerRoot, container); }
+            finally { ReturnIdleScratch(d); }
+        }
 
         private int DetachAndDestroyBucket(int bucketId, Transform ownerRoot, Transform container)
-        { var d = new List<int>(_buckets.GetIdleCount(bucketId)); _buckets.RemoveBucket(bucketId, d); return DestroyDetachedList(d, ownerRoot, container); }
+        {
+            var d = TakeIdleScratch();
+            try { _buckets.RemoveBucket(bucketId, d); return DestroyDetachedList(d, ownerRoot, container); }
+            finally { ReturnIdleScratch(d); }
+        }
 
-        private int DestroyDetachedList(List<int> detached, Transform ownerRoot, Transform container)
-        { int destroyed = 0; for (int i = 0; i < detached.Count; i++) if (DestroyDetachedSlot(detached[i], ownerRoot, container)) destroyed++; return destroyed; }
+        private int DestroyDetachedList(List<int> detached, Transform ownerRoot, Transform container, List<GameObject> destroyedOut = null)
+        {
+            int count = detached.Count;
+            if (count == 0) return 0;
+            if (ownerRoot && container && !container.IsChildOf(ownerRoot))
+            {
+                for (int i = 0; i < count; i++) if (_slots.IsAllocated(detached[i])) { _slots[detached[i]].Flags &= ~PoolSlotFlags.Idle; ReleaseIfDetachedAndUnowned(detached[i], _slots[detached[i]].Instance); }
+                return 0;
+            }
+            int destroyed = 0; bool isPlaying = Application.isPlaying; var beforeDestroy = OnBeforeDestroyInstance;
+            bool verified = beforeDestroy == null;
+            for (int i = 0; i < count; i++)
+            {
+                int s = detached[i];
+                var go = destroyedOut != null && _slots.IsAllocated(s) ? _slots[s].Instance : null;
+                if (DestroyDetachedSlot(s, ownerRoot, container, verified, isPlaying, beforeDestroy))
+                { destroyed++; if (destroyedOut != null && !ReferenceEquals(go, null)) destroyedOut.Add(go); }
+            }
+            return destroyed;
+        }
 
-        private bool DestroyDetachedSlot(int slotIndex, Transform ownerRoot, Transform container)
+        private bool DestroyDetachedSlot(int slotIndex, Transform ownerRoot, Transform container) =>
+            DestroyDetachedSlot(slotIndex, ownerRoot, container, containerVerified: false, Application.isPlaying, OnBeforeDestroyInstance);
+
+        private bool DestroyDetachedSlot(int slotIndex, Transform ownerRoot, Transform container, bool containerVerified, bool isPlaying, Action<GameObject, bool> beforeDestroy)
         {
             if (!_slots.IsAllocated(slotIndex)) return false;
             ref var slot = ref _slots[slotIndex];
             var go = slot.Instance; bool knownTweenFree = (slot.Flags & PoolSlotFlags.KnownTweenFree) != 0;
             slot.Flags &= ~PoolSlotFlags.Idle;
             if (!go) { ReleaseSlotMapping(slotIndex, go); return false; }
-            if (!CanEvictInactiveObject(go, ownerRoot, container)) return ReleaseIfDetachedAndUnowned(slotIndex, go);
-            InvokeBeforeDestroyHook(go, knownTweenFree);
-            if (!CanEvictInactiveObject(go, ownerRoot, container)) return ReleaseIfDetachedAndUnowned(slotIndex, go);
+            if (go.activeSelf || (slot.Flags & ActiveOrBusyFlags) != 0 || !IsTransformOwned(go, ownerRoot, container, containerVerified))
+                return ReleaseIfDetachedAndUnowned(slotIndex, go);
+            if (beforeDestroy != null)
+            {
+                try { beforeDestroy(go, knownTweenFree); } catch (Exception ex) { InvokeExceptionHandler(ex); }
+                if (!CanEvictDetachedSlot(slotIndex, go, ownerRoot, container)) return ReleaseIfDetachedAndUnowned(slotIndex, go);
+            }
             ReleaseSlotMapping(slotIndex, go);
-            DestroyObjectSafe(go);
+            if (isPlaying) Object.Destroy(go); else Object.DestroyImmediate(go);
             return true;
         }
 
-        private bool ReleaseIfDetachedAndUnowned(int slotIndex, GameObject go)
+        private bool CanEvictDetachedSlot(int slotIndex, GameObject go, Transform ownerRoot, Transform container)
         {
-            if (_slots.IsAllocated(slotIndex) && (_slots[slotIndex].Flags & (PoolSlotFlags.Active | PoolSlotFlags.Idle | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) == 0)
-                ReleaseSlotMapping(slotIndex, go);
-            return false;
+            if (!go || go.activeSelf) return false;
+            if (_slots.IsAllocated(slotIndex) && ReferenceEquals(_slots[slotIndex].Instance, go))
+            { if ((_slots[slotIndex].Flags & ActiveOrBusyFlags) != 0) return false; }
+            else if (IsActiveOrReserved(go)) return false;
+            return IsTransformOwned(go, ownerRoot, container, containerVerified: false);
         }
 
+        private static bool IsTransformOwned(GameObject go, Transform ownerRoot, Transform container, bool containerVerified) =>
+            container ? (containerVerified || !ownerRoot || container.IsChildOf(ownerRoot)) && go.transform.IsChildOf(container)
+            : !ownerRoot || go.transform.IsChildOf(ownerRoot);
+
+        private void MapSlot(int slotIndex, GameObject go)
+        {
+            var id = PoolObjectIdentity.GetId(go);
+            if (slotIndex >= _slotIds.Length) { int s = _slotIds.Length; while (s <= slotIndex) s *= 2; Array.Resize(ref _slotIds, s); }
+            _slotIds[slotIndex] = id;
+            _instanceToSlot[id] = slotIndex;
+        }
+
+        private List<int> TakeIdleScratch() { var s = _idleScratch ?? new List<int>(32); _idleScratch = null; return s; }
+        private void ReturnIdleScratch(List<int> s) { s.Clear(); if (_idleScratch == null) _idleScratch = s; }
+
+        private bool ReleaseIfDetachedAndUnowned(int slotIndex, GameObject go)
+        { if (_slots.IsAllocated(slotIndex) && (_slots[slotIndex].Flags & (ActiveOrBusyFlags | PoolSlotFlags.Idle)) == 0) ReleaseSlotMapping(slotIndex, go); return false; }
+
         private void ReleaseSlotMapping(int slotIndex, GameObject go) { RemovePrunedSlotMapping(slotIndex, go); _slots.Release(slotIndex); }
-        private void RemovePrunedSlotMapping(int slotIndex, GameObject go) { if (!ReferenceEquals(go, null)) { var id = PoolObjectIdentity.GetId(go); if (_instanceToSlot.TryGetValue(id, out int m) && m == slotIndex) _instanceToSlot.Remove(id); } }
+        private void RemovePrunedSlotMapping(int slotIndex, GameObject go)
+        {
+            if (ReferenceEquals(go, null)) return;
+            var id = (uint)slotIndex < (uint)_slotIds.Length ? _slotIds[slotIndex] : PoolObjectIdentity.GetId(go);
+            if (_instanceToSlot.TryGetValue(id, out int m) && m == slotIndex) _instanceToSlot.Remove(id);
+        }
         private bool IsCheckoutStillOwned(int slotIndex, GameObject go, long version) => !_disposed && go != null && _slots.IsCheckoutCurrent(slotIndex, version);
         private float GetTime() => TimeProvider != null ? TimeProvider() : (Application.isPlaying ? Time.time : 0f);
         private void InvokeBeforeDestroyHook(GameObject go, bool knownTweenFree) { if (OnBeforeDestroyInstance == null || !go) return; try { OnBeforeDestroyInstance(go, knownTweenFree); } catch (Exception ex) { InvokeExceptionHandler(ex); } }

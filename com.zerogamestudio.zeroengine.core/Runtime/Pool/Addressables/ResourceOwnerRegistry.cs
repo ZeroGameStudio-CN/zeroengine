@@ -21,6 +21,7 @@ namespace ZeroEngine.Pool.Addressables
         private ConditionalWeakTable<Object, PrefabDependencyOwners> _prefabOwners = new();
         private readonly Dictionary<ResourceOwnerHandle, HashSet<GameObject>> _ownedClones = new();
         private ConditionalWeakTable<GameObject, PooledCloneMetadata> _cloneMetadata = new();
+        private List<GameObject> _destroyedByPoolScratch = new(32), _residualScratch = new(16);
         private ManagedObjectPool _pool;
         private int _registryVersion;
         private bool _hasAnyRegistrations;
@@ -272,21 +273,45 @@ namespace ZeroEngine.Pool.Addressables
             if (!destroyIdleClones) return 0;
 
             bool hasTracked = _ownedClones.TryGetValue(owner, out var tracked) && tracked.Count > 0;
-            var destroyedByPool = hasTracked && _pool != null ? new List<GameObject>() : null;
-            int destroyed = _pool != null ? _pool.RetireOwner(owner.OwnerId, true, ownerRoot, destroyedByPool, requireParentOwnership) : 0;
-            if (!_ownedClones.TryGetValue(owner, out tracked) || tracked.Count == 0) return destroyed;
-            if (destroyedByPool != null) for (int i = 0; i < destroyedByPool.Count; i++) tracked.Remove(destroyedByPool[i]);
-
-            List<GameObject> residual = null;
-            foreach (var go in tracked) if (go && !go.activeSelf && (_pool == null || !_pool.IsActiveOrReserved(go))) (residual ??= new()).Add(go);
-            if (residual != null)
+            List<GameObject> destroyedByPool = hasTracked && _pool != null ? TakeScratch(ref _destroyedByPoolScratch, tracked.Count) : null;
+            try
             {
-                for (int i = 0; i < residual.Count; i++) tracked.Remove(residual[i]);
-                destroyed += _pool != null ? _pool.DestroyRetiredClones(residual, ownerRoot, null, requireParentOwnership) : DestroyUnpooledClones(residual, requireParentOwnership ? ownerRoot : null);
+                int destroyed = _pool != null ? _pool.RetireOwner(owner.OwnerId, true, ownerRoot, destroyedByPool, requireParentOwnership) : 0;
+                if (!_ownedClones.TryGetValue(owner, out tracked) || tracked.Count == 0) return destroyed;
+                if (RemoveDestroyedFromTracked(tracked, destroyedByPool)) { _ownedClones.Remove(owner); return destroyed; }
+                destroyed += DestroyResidualTrackedClones(tracked, ownerRoot, requireParentOwnership);
+                tracked.RemoveWhere(static go => !go);
+                if (tracked.Count == 0) _ownedClones.Remove(owner);
+                return destroyed;
             }
-            tracked.RemoveWhere(static go => !go); if (tracked.Count == 0) _ownedClones.Remove(owner);
-            return destroyed;
+            finally { ReturnScratch(ref _destroyedByPoolScratch, destroyedByPool); }
         }
+
+        private static bool RemoveDestroyedFromTracked(HashSet<GameObject> tracked, List<GameObject> destroyedByPool)
+        {
+            if (destroyedByPool == null) return false;
+            for (int i = 0; i < destroyedByPool.Count; i++) tracked.Remove(destroyedByPool[i]);
+            return tracked.Count == 0;
+        }
+
+        private int DestroyResidualTrackedClones(HashSet<GameObject> tracked, Transform ownerRoot, bool requireParentOwnership)
+        {
+            var residual = TakeScratch(ref _residualScratch, 16);
+            try
+            {
+                foreach (var go in tracked) if (go && !go.activeSelf && (_pool == null || !_pool.IsActiveOrReserved(go))) residual.Add(go);
+                if (residual.Count == 0) return 0;
+                for (int i = 0; i < residual.Count; i++) tracked.Remove(residual[i]);
+                return _pool != null ? _pool.DestroyRetiredClones(residual, ownerRoot, null, requireParentOwnership) : DestroyUnpooledClones(residual, requireParentOwnership ? ownerRoot : null);
+            }
+            finally { ReturnScratch(ref _residualScratch, residual); }
+        }
+
+        private static List<GameObject> TakeScratch(ref List<GameObject> slot, int initialCapacity)
+        { var list = slot ?? new List<GameObject>(initialCapacity); slot = null; return list; }
+
+        private static void ReturnScratch(ref List<GameObject> slot, List<GameObject> list)
+        { if (list == null) return; list.Clear(); if (slot == null) slot = list; }
 
         private PrefabDependencyOwners BeginRegistration(Object asset, bool markExplicitOwner, out List<ResourceOwnerHandle> stale)
         {

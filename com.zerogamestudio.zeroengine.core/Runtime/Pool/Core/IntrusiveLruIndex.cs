@@ -2,38 +2,22 @@ using System;
 
 namespace ZeroEngine.Pool.Core
 {
-    public enum LruPartition : byte
-    {
-        Detached = 0,
-        EvictableNonEmpty = 1,
-        EvictableIdleEmpty = 2,
-        NonEvictable = 3,
-    }
+    public enum LruPartition : byte { Detached = 0, EvictableNonEmpty = 1, EvictableIdleEmpty = 2, NonEvictable = 3 }
 
-    /// <summary>
-    /// Zero-allocation, array-indexed intrusive doubly-linked LRU with three physical partitions
-    /// kept strictly monotonic by <c>lastTouchTime</c> (head = newest, tail = oldest).
-    /// </summary>
+    /// <summary>Zero-allocation array-indexed intrusive doubly-linked LRU with three monotonic partitions (head=newest, tail=oldest).</summary>
     public sealed class IntrusiveLruIndex
     {
-        private const int PartitionCount = 4;
-        private const int None = -1;
-
-        private int[] _prev;
-        private int[] _next;
+        private const int PartitionCount = 4, None = -1;
+        private int[] _prev, _next;
         private float[] _lastTouchTime;
         private LruPartition[] _partition;
-        private readonly int[] _head = { None, None, None, None };
-        private readonly int[] _tail = { None, None, None, None };
-        private readonly int[] _count = new int[PartitionCount];
+        private readonly int[] _head = { None, None, None, None }, _tail = { None, None, None, None }, _count = new int[PartitionCount];
 
         public IntrusiveLruIndex(int initialCapacity = 16)
         {
             int capacity = Math.Max(4, initialCapacity);
-            _prev = new int[capacity];
-            _next = new int[capacity];
-            _lastTouchTime = new float[capacity];
-            _partition = new LruPartition[capacity];
+            _prev = new int[capacity]; _next = new int[capacity];
+            _lastTouchTime = new float[capacity]; _partition = new LruPartition[capacity];
         }
 
         public float NextEvictScanTime { get; set; } = float.NegativeInfinity;
@@ -57,12 +41,9 @@ namespace ZeroEngine.Pool.Core
         public void EnsureCapacity(int capacity)
         {
             if (capacity <= _prev.Length) return;
-            int size = _prev.Length;
-            while (size < capacity) size *= 2;
-            Array.Resize(ref _prev, size);
-            Array.Resize(ref _next, size);
-            Array.Resize(ref _lastTouchTime, size);
-            Array.Resize(ref _partition, size);
+            int size = _prev.Length; while (size < capacity) size *= 2;
+            Array.Resize(ref _prev, size); Array.Resize(ref _next, size);
+            Array.Resize(ref _lastTouchTime, size); Array.Resize(ref _partition, size);
         }
 
         public void Add(int id, float touchTime, bool categoryEvictable, int idleCount, int activeCount, int returningRefCount)
@@ -73,19 +54,14 @@ namespace ZeroEngine.Pool.Core
             Link(id, Classify(categoryEvictable, idleCount, activeCount, returningRefCount));
         }
 
-        public void Remove(int id)
-        {
-            if (id >= 0 && id < _partition.Length && _partition[id] != LruPartition.Detached)
-                Unlink(id);
-        }
+        public void Remove(int id) { if (id >= 0 && id < _partition.Length && _partition[id] != LruPartition.Detached) Unlink(id); }
 
         public LruPartition UpdateBucketPartition(int id, bool categoryEvictable, int idleCount, int activeCount, int returningRefCount)
         {
             if (id < 0 || id >= _partition.Length || _partition[id] == LruPartition.Detached) return LruPartition.Detached;
             var target = Classify(categoryEvictable, idleCount, activeCount, returningRefCount);
             if (_partition[id] == target) return target;
-            Unlink(id);
-            Link(id, target);
+            Unlink(id); Link(id, target);
             return target;
         }
 
@@ -96,36 +72,26 @@ namespace ZeroEngine.Pool.Core
             float oldTs = _lastTouchTime[id];
             _lastTouchTime[id] = touchTime;
             if (partition == LruPartition.Detached) return;
-            if (touchTime < oldTs && (partition == LruPartition.EvictableNonEmpty || partition == LruPartition.EvictableIdleEmpty))
-                InvalidateBackoff();
+            if (touchTime < oldTs && (partition == LruPartition.EvictableNonEmpty || partition == LruPartition.EvictableIdleEmpty)) InvalidateBackoff();
             int p = (int)partition;
             if (_head[p] == id && (_next[id] == None || _lastTouchTime[_next[id]] <= touchTime)) return;
-            UnlinkFrom(id, p);
-            InsertOrdered(id, p);
+            UnlinkFrom(id, p); InsertOrdered(id, p);
         }
 
         private void Link(int id, LruPartition partition)
         {
-            _partition[id] = partition;
-            InsertOrdered(id, (int)partition);
-            if (partition == LruPartition.EvictableNonEmpty || partition == LruPartition.EvictableIdleEmpty)
-                InvalidateBackoff();
+            _partition[id] = partition; InsertOrdered(id, (int)partition);
+            if (partition == LruPartition.EvictableNonEmpty || partition == LruPartition.EvictableIdleEmpty) InvalidateBackoff();
         }
 
-        private void Unlink(int id)
-        {
-            UnlinkFrom(id, (int)_partition[id]);
-            _partition[id] = LruPartition.Detached;
-        }
+        private void Unlink(int id) { UnlinkFrom(id, (int)_partition[id]); _partition[id] = LruPartition.Detached; }
 
         private void UnlinkFrom(int id, int p)
         {
             int prev = _prev[id], next = _next[id];
             if (prev != None) _next[prev] = next; else _head[p] = next;
             if (next != None) _prev[next] = prev; else _tail[p] = prev;
-            _prev[id] = None;
-            _next[id] = None;
-            _count[p]--;
+            _prev[id] = None; _next[id] = None; _count[p]--;
         }
 
         private void InsertOrdered(int id, int p)
@@ -135,31 +101,17 @@ namespace ZeroEngine.Pool.Core
             _count[p]++;
             if (head == None) { _prev[id] = None; _next[id] = None; _head[p] = id; _tail[p] = id; return; }
             if (ts >= _lastTouchTime[head]) { InsertBefore(id, head, p); return; }
-            if (ts < _lastTouchTime[tail])
-            {
-                _prev[id] = tail; _next[id] = None; _next[tail] = id; _tail[p] = id;
-                return;
-            }
+            if (ts < _lastTouchTime[tail]) { _prev[id] = tail; _next[id] = None; _next[tail] = id; _tail[p] = id; return; }
             if (_lastTouchTime[head] - ts <= ts - _lastTouchTime[tail])
-            {
-                int cursor = _next[head];
-                while (cursor != None && _lastTouchTime[cursor] > ts) cursor = _next[cursor];
-                InsertBefore(id, cursor, p);
-            }
+            { int c = _next[head]; while (c != None && _lastTouchTime[c] > ts) c = _next[c]; InsertBefore(id, c, p); }
             else
-            {
-                int cursor = tail;
-                while (_prev[cursor] != None && _lastTouchTime[_prev[cursor]] <= ts) cursor = _prev[cursor];
-                InsertBefore(id, cursor, p);
-            }
+            { int c = tail; while (_prev[c] != None && _lastTouchTime[_prev[c]] <= ts) c = _prev[c]; InsertBefore(id, c, p); }
         }
 
         private void InsertBefore(int id, int anchor, int p)
         {
             int prev = _prev[anchor];
-            _prev[id] = prev;
-            _next[id] = anchor;
-            _prev[anchor] = id;
+            _prev[id] = prev; _next[id] = anchor; _prev[anchor] = id;
             if (prev != None) _next[prev] = id; else _head[p] = id;
         }
 

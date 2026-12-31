@@ -3,10 +3,7 @@ using System.Collections.Generic;
 
 namespace ZeroEngine.Pool
 {
-    /// <summary>
-    /// Generation-fenced resource demand lease token.
-    /// Idempotent across duplicate releases and immune to cross-generation over-decrement.
-    /// </summary>
+    /// <summary>Generation-fenced resource demand lease token; idempotent across duplicate releases.</summary>
     public struct ResourceDemandLease<TKey> : IDisposable
     {
         private GenerationalResourceLeaseTable<TKey> owner;
@@ -15,9 +12,7 @@ namespace ZeroEngine.Pool
         private int generation;
 
         internal ResourceDemandLease(GenerationalResourceLeaseTable<TKey> owner, TKey key, ulong tokenId, int generation)
-        {
-            this.owner = owner; this.key = key; this.tokenId = tokenId; this.generation = generation;
-        }
+        { this.owner = owner; this.key = key; this.tokenId = tokenId; this.generation = generation; }
 
         public bool IsValid => owner != null && tokenId != 0 && owner.IsLeaseActive(key, tokenId, generation);
         public TKey Key => key;
@@ -46,6 +41,14 @@ namespace ZeroEngine.Pool
             activeByKey = new Dictionary<TKey, HashSet<ulong>>(comparer ?? EqualityComparer<TKey>.Default);
 
         public int CurrentGeneration { get { lock (gate) return currentGeneration; } }
+        public int GetActiveCount(TKey key) { lock (gate) return activeByKey.TryGetValue(key, out var tokens) ? tokens.Count : 0; }
+        public bool HasAnyActive(TKey key) => GetActiveCount(key) > 0;
+        public int AdvanceGeneration() { lock (gate) { activeByKey.Clear(); return ++currentGeneration; } }
+
+        public int TotalActiveLeases
+        {
+            get { lock (gate) { int total = 0; foreach (var kvp in activeByKey) total += kvp.Value.Count; return total; } }
+        }
 
         public ResourceDemandLease<TKey> Acquire(TKey key)
         {
@@ -58,28 +61,8 @@ namespace ZeroEngine.Pool
             }
         }
 
-        public int GetActiveCount(TKey key) { lock (gate) return activeByKey.TryGetValue(key, out var tokens) ? tokens.Count : 0; }
-        public bool HasAnyActive(TKey key) => GetActiveCount(key) > 0;
-
-        public int TotalActiveLeases
-        {
-            get
-            {
-                lock (gate)
-                {
-                    int total = 0;
-                    foreach (var kvp in activeByKey) total += kvp.Value.Count;
-                    return total;
-                }
-            }
-        }
-
-        public int AdvanceGeneration() { lock (gate) { activeByKey.Clear(); return ++currentGeneration; } }
-
         internal bool IsLeaseActive(TKey key, ulong tokenId, int generation)
-        {
-            lock (gate) return generation == currentGeneration && activeByKey.TryGetValue(key, out var tokens) && tokens.Contains(tokenId);
-        }
+        { lock (gate) return generation == currentGeneration && activeByKey.TryGetValue(key, out var tokens) && tokens.Contains(tokenId); }
 
         internal void ReleaseInternal(TKey key, ulong tokenId, int generation)
         {
@@ -92,10 +75,7 @@ namespace ZeroEngine.Pool
         }
     }
 
-    /// <summary>
-    /// Generation-fenced deferred release queue with O(N) order-preserving two-pointer compaction,
-    /// re-entrancy-safe 0-GC steady-state scratch swapping, abort gating, and per-item exception isolation.
-    /// </summary>
+    /// <summary>Generation-fenced deferred release queue with O(N) compaction, 0-GC scratch swapping, and per-item exception isolation.</summary>
     public sealed class DeferredResourceReleaseQueue<TResource>
     {
         private readonly object gate = new();
@@ -109,17 +89,14 @@ namespace ZeroEngine.Pool
 
         public int PendingCount { get { lock (gate) return pending.Count; } }
         public long CurrentGeneration { get { lock (gate) return _currentGeneration; } }
-
         public void Enqueue(TResource resource, int currentFrame) { lock (gate) pending.Add((resource, currentFrame)); }
-
         public long ClearAndAdvanceGeneration() => ClearAndAdvanceGeneration(drained: null);
 
         public long ClearAndAdvanceGeneration(List<TResource> drained)
         {
             lock (gate)
             {
-                if (drained != null)
-                    for (int i = 0; i < pending.Count; i++) drained.Add(pending[i].Resource);
+                if (drained != null) for (int i = 0; i < pending.Count; i++) drained.Add(pending[i].Resource);
                 pending.Clear();
                 unchecked { _currentGeneration++; }
                 if (_currentGeneration <= 0L) _currentGeneration = 1L;
@@ -140,23 +117,17 @@ namespace ZeroEngine.Pool
             if (shouldAbort != null && shouldAbort()) return 0;
             var batch = TakeReadyBatch(currentFrame, expectedGeneration, ignoreGeneration, flushAll);
             if (batch == null) return 0;
-
             int released = 0;
             try
             {
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    if ((!ignoreGeneration && CurrentGeneration != expectedGeneration) || (shouldAbort != null && shouldAbort()))
-                        break;
+                    if ((!ignoreGeneration && CurrentGeneration != expectedGeneration) || (shouldAbort != null && shouldAbort())) break;
                     ReleaseSingleItem(batch[i], onReleased, onError);
                     released++;
                 }
             }
-            finally
-            {
-                batch.Clear();
-                lock (gate) { if (_readyScratch == null) _readyScratch = batch; }
-            }
+            finally { batch.Clear(); lock (gate) { if (_readyScratch == null) _readyScratch = batch; } }
             return released;
         }
 
@@ -170,12 +141,7 @@ namespace ZeroEngine.Pool
                 for (int read = 0; read < pending.Count; read++)
                 {
                     var entry = pending[read];
-                    if (!flushAll && entry.EnqueuedFrame >= currentFrame)
-                    {
-                        if (write != read) pending[write] = entry;
-                        write++;
-                        continue;
-                    }
+                    if (!flushAll && entry.EnqueuedFrame >= currentFrame) { if (write != read) pending[write] = entry; write++; continue; }
                     if (batch == null) { batch = _readyScratch; _readyScratch = null; batch ??= new List<TResource>(pending.Count - read); }
                     batch.Add(entry.Resource);
                 }

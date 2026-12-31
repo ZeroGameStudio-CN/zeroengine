@@ -266,10 +266,7 @@ namespace ZeroEngine.Pool.Addressables
         { if (_reentrantLoadWaiters != null && _reentrantLoadWaiters.Remove(key, out var w)) w.TrySetException(ex); }
 
         private void ForwardReentrantWaiter(string key, Task<T> source)
-        {
-            if (_reentrantLoadWaiters == null || !_reentrantLoadWaiters.Remove(key, out var waiter)) return;
-            _ = ForwardWaiterAsync(source, waiter);
-        }
+        { if (_reentrantLoadWaiters != null && _reentrantLoadWaiters.Remove(key, out var w)) _ = ForwardWaiterAsync(source, w); }
 
         private static async Task ForwardWaiterAsync(Task<T> source, TaskCompletionSource<T> waiter)
         { try { waiter.TrySetResult(await source); } catch (Exception ex) { waiter.TrySetException(ex); } }
@@ -299,8 +296,7 @@ namespace ZeroEngine.Pool.Addressables
         private Task<T> InternalLoadAsync(AssetReferenceT<T> reference, long generation) => ExecuteLoadAsync(reference.AssetGUID, generation, reference, async () =>
         {
             var borrowed = reference.OperationHandle;
-            if (borrowed.IsValid() && (!borrowed.IsDone || borrowed.Status == AsyncOperationStatus.Succeeded))
-                return (TrackAssetLoad(AcquireAddressableHandle(borrowed.Convert<T>())), (T)null);
+            if (borrowed.IsValid() && (!borrowed.IsDone || borrowed.Status == AsyncOperationStatus.Succeeded)) return (TrackAssetLoad(AcquireAddressableHandle(borrowed.Convert<T>())), (T)null);
 #if UNITY_EDITOR
             var editorFb = await TryLoadEditorFallbackWhenNoAddressableLocationAsync(reference);
             if (!IsCurrentLoad(generation)) return (default, (T)null);
@@ -314,11 +310,7 @@ namespace ZeroEngine.Pool.Addressables
 #if UNITY_EDITOR
             if (TryLoadEditorFallbackBeforeAddressables(key, out var editorFb)) return Task.FromResult(IsCurrentLoad(generation) ? editorFb : null);
 #endif
-            return ExecuteLoadAsync(key, generation, null, () =>
-            {
-                object addressableKey = ResolveAddressableKey(key);
-                return Task.FromResult((BeginAssetLoad(() => UnityAddressables.LoadAssetAsync<Object>(addressableKey)), (T)null));
-            });
+            return ExecuteLoadAsync(key, generation, null, () => { object k = ResolveAddressableKey(key); return Task.FromResult((BeginAssetLoad(() => UnityAddressables.LoadAssetAsync<Object>(k)), (T)null)); });
         }
 
         private async Task<T> ExecuteLoadAsync<TResult>(string key, long generation, AssetReferenceT<T> fallbackRef,
@@ -414,8 +406,7 @@ namespace ZeroEngine.Pool.Addressables
             UnregisterDeferredTick(); _destroyedReleases.Clear();
             foreach (var token in _ownerTokens.Values) token?.Retire();
             foreach (var list in _preservedOwnerTokens.Values) for (int i = 0; i < list.Count; i++) list[i]?.Retire();
-            _ownerTokens.Clear(); _preservedOwnerTokens.Clear(); _cache.Clear(); ClearUsage(); ClearDeliveryPins(); _deliveryPinFlushScheduled = false; _pressureBlocked = false;
-
+            _ownerTokens.Clear(); _preservedOwnerTokens.Clear(); _cache.Clear(); ClearUsage(); ClearDeliveryPins(); _deliveryPinFlushScheduled = _pressureBlocked = false;
             var released = new HashSet<AsyncOperationHandle>();
             for (int i = 0; i < retired.Count; i++) if (released.Add(retired[i].Value.handle)) ReleaseHandleWithTrace("cache.session-release", retired[i].Key, retired[i].Value.handle);
             for (int i = 0; i < pendingDeferred.Count; i++) if (released.Add(pendingDeferred[i].Handle)) ReleaseHandleWithTrace("cache.session-release", pendingDeferred[i].Key, pendingDeferred[i].Handle);
@@ -432,7 +423,7 @@ namespace ZeroEngine.Pool.Addressables
             if ((!destroyPool && !_destroyPoolOnUnload) || _preservedOwnerTokens.Count == 0) return null;
             List<ResourceOwnerHandle> orphaned = null;
             foreach (var key in new List<string>(_preservedOwnerTokens.Keys))
-            { if (skipCached && _cache.ContainsKey(key)) continue; var d = DetachPreservedOwners(key); if (d != null) (orphaned ??= new()).AddRange(d); }
+                if (!skipCached || !_cache.ContainsKey(key)) if (DetachPreservedOwners(key) is { } d) (orphaned ??= new()).AddRange(d);
             MarkTokensRetired(orphaned); return orphaned;
         }
 
@@ -473,8 +464,7 @@ namespace ZeroEngine.Pool.Addressables
         private void ReleaseEntry(string key, (AsyncOperationHandle handle, T obj) data, ResourceOwnerHandle ownerToken,
             bool shouldDestroy, string poolKey, bool preservedHandled = false, List<ResourceOwnerHandle> detachedPreserved = null)
         {
-            if (!preservedHandled)
-            { if (shouldDestroy) { detachedPreserved = DetachPreservedOwners(key); MarkTokensRetired(detachedPreserved); ownerToken?.Retire(); } else TrackPreservedOwner(key, ownerToken); }
+            if (!preservedHandled) { if (shouldDestroy) { detachedPreserved = DetachPreservedOwners(key); MarkTokensRetired(detachedPreserved); ownerToken?.Retire(); } else TrackPreservedOwner(key, ownerToken); }
             try
             {
                 OnBeforeUnload(key, data.obj);
@@ -504,21 +494,16 @@ namespace ZeroEngine.Pool.Addressables
 
         private void ScheduleDeferredRelease(string key, AsyncOperationHandle handle)
         { _deferredReleases.Enqueue(new PendingDeferredRelease(key, handle), Time.frameCount); if (!_deferredTickRegistered && Application.isPlaying) { _deferredTickRegistered = true; PoolAddressablesPlayerLoop.RegisterUpdateTick(_deferredUpdateTick); } }
-
         private void UnregisterDeferredTick() { if (!_deferredTickRegistered) return; _deferredTickRegistered = false; PoolAddressablesPlayerLoop.UnregisterUpdateTick(_deferredUpdateTick); }
-
         private void TickDeferredReleases()
         {
             if (IsQuitting || _deferredReleases.PendingCount == 0) { if (IsQuitting) _deferredReleases.ClearAndAdvanceGeneration(); UnregisterDeferredTick(); return; }
             _deferredReleases.FlushReady(Time.frameCount, _deferredReleases.CurrentGeneration, _abortDeferredFlushGate, _onDeferredEntryReleased, _onDeferredReleaseError);
             if (_deferredReleases.PendingCount == 0 || IsQuitting) UnregisterDeferredTick();
         }
-
         private void ExecuteDeferredRelease(PendingDeferredRelease item) => ReleaseHandleWithTrace("cache.release", item.Key, item.Handle);
         private void OnDeferredReleased(PendingDeferredRelease item) { if (_destroyedReleases.TryGetValue(item.Key, out var p) && p.Equals(item.Handle)) _destroyedReleases.Remove(item.Key); }
-
-        private void ReleaseHandleWithTrace(string stagePrefix, string key, AsyncOperationHandle handle)
-        { if (!handle.IsValid()) return; OnTraceEvent(stagePrefix + ".before", key, handle); ReleaseAddressableHandle(handle); OnTraceEvent(stagePrefix + ".after", key, handle); }
+        private void ReleaseHandleWithTrace(string stagePrefix, string key, AsyncOperationHandle handle) { if (!handle.IsValid()) return; OnTraceEvent(stagePrefix + ".before", key, handle); ReleaseAddressableHandle(handle); OnTraceEvent(stagePrefix + ".after", key, handle); }
 
         private void ManageCacheSize()
         {
@@ -537,8 +522,7 @@ namespace ZeroEngine.Pool.Addressables
             for (var n = _usageOrder.First; n != null; n = n.Next)
             {
                 string k = n.Value;
-                if (k == _protectedKey || _loadingTasks.ContainsKey(k) || _startingLoadKeys.Contains(k) || _recentDeliveryVersions.ContainsKey(k) || (_cache.TryGetValue(k, out var d) && d.obj && ShouldKeepLoadedUnderCachePressure(d.obj)))
-                { protectedCount++; continue; }
+                if (k == _protectedKey || _loadingTasks.ContainsKey(k) || _startingLoadKeys.Contains(k) || _recentDeliveryVersions.ContainsKey(k) || (_cache.TryGetValue(k, out var d) && d.obj && ShouldKeepLoadedUnderCachePressure(d.obj))) { protectedCount++; continue; }
                 return k;
             }
             return null;
@@ -547,11 +531,8 @@ namespace ZeroEngine.Pool.Addressables
         private bool IsEligibleForMemoryPressureEviction(string key) =>
             !string.IsNullOrEmpty(key) && key != _protectedKey && !_loadingTasks.ContainsKey(key) && !_startingLoadKeys.Contains(key) && !_recentDeliveryVersions.ContainsKey(key)
             && _cache.TryGetValue(key, out var d) && (!d.obj || !ShouldKeepLoadedUnderCachePressure(d.obj)) && !HasActiveRuntimeConsumerForMemoryPressure(key, d.obj);
-
         private void TrackDestroyedRelease(string key, (AsyncOperationHandle handle, T obj) data) { if (!data.obj && data.handle.IsValid() && Application.isPlaying) _destroyedReleases[key] = data.handle; }
-
-        private void StoreOwnerToken(string key, ResourceOwnerHandle ownerToken)
-        { if (_ownerTokens.TryGetValue(key, out var prev) && prev != null && !ReferenceEquals(prev, ownerToken)) TrackPreservedOwner(key, prev); if (ownerToken != null) _ownerTokens[key] = ownerToken; else _ownerTokens.Remove(key); }
+        private void StoreOwnerToken(string key, ResourceOwnerHandle ownerToken) { if (_ownerTokens.TryGetValue(key, out var prev) && prev != null && !ReferenceEquals(prev, ownerToken)) TrackPreservedOwner(key, prev); if (ownerToken != null) _ownerTokens[key] = ownerToken; else _ownerTokens.Remove(key); }
 
         private void TrackPreservedOwner(string key, ResourceOwnerHandle ownerToken)
         {
@@ -563,7 +544,6 @@ namespace ZeroEngine.Pool.Addressables
 
         private List<ResourceOwnerHandle> DetachPreservedOwners(string key) => !string.IsNullOrEmpty(key) && _preservedOwnerTokens.Remove(key, out var l) ? l : null;
         private static void MarkTokensRetired(List<ResourceOwnerHandle> tokens) { if (tokens != null) for (int i = 0; i < tokens.Count; i++) tokens[i]?.Retire(); }
-
         private void RetireOwnerList(List<ResourceOwnerHandle> tokens, bool destroyIdleClones)
         {
             if (tokens == null) return;
@@ -582,26 +562,19 @@ namespace ZeroEngine.Pool.Addressables
         private void RemoveUsage(string key) { if (_usageNodes.Remove(key, out var n) && n.List == _usageOrder) _usageOrder.Remove(n); else _usageOrder.Remove(key); }
         private void ClearUsage() { _usageOrder.Clear(); _usageNodes.Clear(); }
         private void ClearDeliveryPins() { _recentDeliveryVersions.Clear(); _pendingDeliveryPins.Clear(); }
-
         private void MarkDelivered(string key)
         {
             if (!Application.isPlaying || string.IsNullOrEmpty(key) || !_cache.ContainsKey(key)) return;
-            int version = ++_deliveryVersion; _recentDeliveryVersions[key] = version;
-            _pendingDeliveryPins.Add((key, version));
+            int version = ++_deliveryVersion; _recentDeliveryVersions[key] = version; _pendingDeliveryPins.Add((key, version));
             if (!_deliveryPinFlushScheduled) { _deliveryPinFlushScheduled = true; PoolAddressablesPlayerLoop.SchedulePostLateUpdate(Time.frameCount, _flushDeliveryPinsAction); }
         }
-
         private void FlushDeliveryPins()
         {
-            _deliveryPinFlushScheduled = false;
-            if (_pendingDeliveryPins.Count == 0) return;
+            _deliveryPinFlushScheduled = false; if (_pendingDeliveryPins.Count == 0) return;
             bool removedAny = false;
-            for (int i = 0; i < _pendingDeliveryPins.Count; i++)
-            { var (k, v) = _pendingDeliveryPins[i]; if (_recentDeliveryVersions.TryGetValue(k, out var cur) && cur == v) { _recentDeliveryVersions.Remove(k); removedAny = true; } }
-            _pendingDeliveryPins.Clear();
-            if (removedAny) ManageCacheSize();
+            for (int i = 0; i < _pendingDeliveryPins.Count; i++) { var (k, v) = _pendingDeliveryPins[i]; if (_recentDeliveryVersions.TryGetValue(k, out var cur) && cur == v) { _recentDeliveryVersions.Remove(k); removedAny = true; } }
+            _pendingDeliveryPins.Clear(); if (removedAny) ManageCacheSize();
         }
-
         private bool MustDestroyPool(T obj, bool force) => force || _destroyPoolOnUnload || !obj || ShouldDestroyPool(obj);
 
         protected void SeedEntryForTests(string key, T asset, AsyncOperationHandle handle, ResourceOwnerHandle owner, bool touchUsage) { _cache[key] = (handle, asset); if (owner != null) _ownerTokens[key] = owner; if (touchUsage) TrackUsage(key); }

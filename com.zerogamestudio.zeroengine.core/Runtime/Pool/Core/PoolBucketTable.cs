@@ -5,19 +5,9 @@ namespace ZeroEngine.Pool.Core
 {
     public readonly struct PoolBucketKey : IEquatable<PoolBucketKey>
     {
-        public readonly int PrefabKey;
-        public readonly int ExplicitKeyId;
-        public readonly int OwnerId;
-
-        public PoolBucketKey(int prefabKey, int explicitKeyId, int ownerId)
-        {
-            PrefabKey = prefabKey;
-            ExplicitKeyId = explicitKeyId;
-            OwnerId = ownerId;
-        }
-
-        public bool Equals(PoolBucketKey other) =>
-            PrefabKey == other.PrefabKey && ExplicitKeyId == other.ExplicitKeyId && OwnerId == other.OwnerId;
+        public readonly int PrefabKey, ExplicitKeyId, OwnerId;
+        public PoolBucketKey(int prefabKey, int explicitKeyId, int ownerId) { PrefabKey = prefabKey; ExplicitKeyId = explicitKeyId; OwnerId = ownerId; }
+        public bool Equals(PoolBucketKey other) => PrefabKey == other.PrefabKey && ExplicitKeyId == other.ExplicitKeyId && OwnerId == other.OwnerId;
         public override bool Equals(object obj) => obj is PoolBucketKey other && Equals(other);
         public override int GetHashCode() { unchecked { return ((PrefabKey * 397) ^ ExplicitKeyId) * 397 ^ OwnerId; } }
         public override string ToString() => $"({PrefabKey},{ExplicitKeyId},{OwnerId})";
@@ -25,30 +15,16 @@ namespace ZeroEngine.Pool.Core
 
     public enum PoolBucketState : byte { Free = 0, Live = 1, Retired = 2 }
 
-    public interface IEvictionOwnershipFilter
-    {
-        bool CanEvictBucket(int bucketId);
-        bool CanEvictSlot(int bucketId, int slotIndex);
-    }
+    public interface IEvictionOwnershipFilter { bool CanEvictBucket(int bucketId); bool CanEvictSlot(int bucketId, int slotIndex); }
 
-    /// <summary>
-    /// Bucket table keyed by <see cref="PoolBucketKey"/> with O(1) zero-alloc FIFO/LIFO idle rings,
-    /// O(1) incremental counters, secondary indices, atomic slot migration, and three-partition LRU sync.
-    /// </summary>
+    /// <summary>Bucket table with O(1) FIFO/LIFO rings, incremental counters, secondary indices, atomic slot migration, and LRU sync.</summary>
     public sealed class PoolBucketTable
     {
         private struct Bucket
         {
             public PoolBucketKey Key;
-            public int Category;
+            public int Category, RingHead, IdleCount, ActiveCount, ReturningRefCount, MaxCapacity, MinIdle, Version;
             public int[] Ring;
-            public int RingHead;
-            public int IdleCount;
-            public int ActiveCount;
-            public int ReturningRefCount;
-            public int MaxCapacity;
-            public int MinIdle;
-            public int Version;
             public string Name;
             public PoolBucketState State;
         }
@@ -56,8 +32,7 @@ namespace ZeroEngine.Pool.Core
         private static readonly List<int> EmptyList = new List<int>(0);
         private Bucket[] _buckets;
         private int[] _freeIds;
-        private int _freeCount;
-        private int _highWater;
+        private int _freeCount, _highWater;
         private bool[] _categoryEvictable = new bool[8];
         private int[] _idleByCategory = new int[8];
 
@@ -70,10 +45,8 @@ namespace ZeroEngine.Pool.Core
         public PoolBucketTable(int initialCapacity = 32, bool lifo = false)
         {
             int capacity = Math.Max(4, initialCapacity);
-            _buckets = new Bucket[capacity];
-            _freeIds = new int[capacity];
-            Lru = new IntrusiveLruIndex(capacity);
-            Lifo = lifo;
+            _buckets = new Bucket[capacity]; _freeIds = new int[capacity];
+            Lru = new IntrusiveLruIndex(capacity); Lifo = lifo;
         }
 
         public IntrusiveLruIndex Lru { get; }
@@ -170,10 +143,10 @@ namespace ZeroEngine.Pool.Core
         private void RemoveIndex<TKey>(Dictionary<TKey, List<int>> index, TKey key, int id)
         {
             if (!index.TryGetValue(key, out var list)) return;
-            list.Remove(id);
-            if (list.Count > 0) return;
-            index.Remove(key);
-            _listPool.Push(list);
+            int last = list.Count - 1;
+            if (last >= 0 && list[last] == id) list.RemoveAt(last);
+            else { int idx = list.IndexOf(id); if (idx >= 0) { list[idx] = list[last]; list.RemoveAt(last); } }
+            if (list.Count == 0) { index.Remove(key); _listPool.Push(list); }
         }
 
         public bool IsLive(int id) => (uint)id < (uint)_highWater && _buckets[id].State == PoolBucketState.Live;
@@ -300,29 +273,35 @@ namespace ZeroEngine.Pool.Core
             return removed;
         }
 
-        public int DetachAllIdle(int id, List<int> detached)
+        public int DetachAllIdle(int id, List<int> detached) => DetachAllIdleCore(id, detached, updateLru: true);
+
+        private int DetachAllIdleCore(int id, List<int> detached, bool updateLru)
         {
-            int removed = 0;
-            while (_buckets[id].IdleCount > 0)
+            ref var b = ref _buckets[id];
+            int count = b.IdleCount;
+            if (count == 0) return 0;
+            if (detached != null)
             {
-                ref var b = ref _buckets[id];
-                int slot = b.Ring[b.RingHead];
-                b.RingHead = (b.RingHead + 1) % b.Ring.Length;
-                DecrementIdle(id);
-                detached?.Add(slot);
-                removed++;
+                int head = b.RingHead, len = b.Ring.Length;
+                var ring = b.Ring;
+                for (int i = 0; i < count; i++) detached.Add(ring[(head + i) % len]);
             }
-            return removed;
+            b.IdleCount = 0; b.RingHead = 0;
+            TotalIdleCount -= count; _idleByCategory[b.Category] -= count;
+            if (updateLru) Refresh(id);
+            return count;
         }
 
-        public bool RemoveBucket(int id, List<int> detachedIdle)
+        public bool RemoveBucket(int id, List<int> detachedIdle) => RemoveBucketCore(id, detachedIdle, removeFromOwnerIndex: true);
+
+        private bool RemoveBucketCore(int id, List<int> detachedIdle, bool removeFromOwnerIndex)
         {
             if (!IsLive(id)) return false;
-            DetachAllIdle(id, detachedIdle);
+            DetachAllIdleCore(id, detachedIdle, updateLru: false);
             ref var b = ref _buckets[id];
             _byKey.Remove(b.Key);
             RemoveIndex(_byPrefabExplicit, PrefabExplicitKey(b.Key.PrefabKey, b.Key.ExplicitKeyId), id);
-            RemoveIndex(_byOwner, b.Key.OwnerId, id);
+            if (removeFromOwnerIndex) RemoveIndex(_byOwner, b.Key.OwnerId, id);
             if (b.Name != null) RemoveIndex(_byName, b.Name, id);
             Lru.Remove(id);
             LiveBucketCount--;
@@ -333,27 +312,24 @@ namespace ZeroEngine.Pool.Core
 
         public int DetachOwnerBuckets(int ownerId, List<int> detachedIdle, List<int> detachedBuckets = null)
         {
-            if (!_byOwner.TryGetValue(ownerId, out var owned)) return 0;
+            if (!_byOwner.TryGetValue(ownerId, out var owned) || owned.Count == 0) return 0;
+            _byOwner.Remove(ownerId);
             int count = 0;
-            while (_byOwner.TryGetValue(ownerId, out owned) && owned.Count > 0)
+            for (int i = owned.Count - 1; i >= 0; i--)
             {
-                int id = owned[owned.Count - 1];
+                int id = owned[i];
                 detachedBuckets?.Add(id);
-                if (!RemoveBucket(id, detachedIdle)) owned.RemoveAt(owned.Count - 1);
+                RemoveBucketCore(id, detachedIdle, removeFromOwnerIndex: false);
                 count++;
             }
+            owned.Clear(); _listPool.Push(owned);
             return count;
         }
 
         private void FreeId(int id)
         {
             ref var b = ref _buckets[id];
-            b.State = PoolBucketState.Free;
-            b.Category = 0;
-            b.Name = null;
-            b.Version++;
-            b.IdleCount = 0;
-            b.RingHead = 0;
+            b.State = PoolBucketState.Free; b.Category = 0; b.Name = null; b.Version++; b.IdleCount = 0; b.RingHead = 0;
             _freeIds[_freeCount++] = id;
         }
 
@@ -422,19 +398,11 @@ namespace ZeroEngine.Pool.Core
                     var expected = IntrusiveLruIndex.Classify(_categoryEvictable[b.Category], b.IdleCount, b.ActiveCount, b.ReturningRefCount);
                     if (Lru.PartitionOf(id) != expected) { error = $"bucket {id} in {Lru.PartitionOf(id)} expected {expected}"; return false; }
                 }
-                else
-                {
-                    retired++;
-                    if (Lru.PartitionOf(id) != LruPartition.Detached) { error = $"retired bucket {id} still in LRU"; return false; }
-                }
-                idle += b.IdleCount;
-                active += b.ActiveCount;
+                else { retired++; if (Lru.PartitionOf(id) != LruPartition.Detached) { error = $"retired bucket {id} still in LRU"; return false; } }
+                idle += b.IdleCount; active += b.ActiveCount;
             }
             if (idle != TotalIdleCount || active != TotalActiveCount || live != LiveBucketCount || retired != RetiredBucketCount)
-            {
-                error = $"counter drift idle={TotalIdleCount}/{idle} active={TotalActiveCount}/{active}";
-                return false;
-            }
+            { error = $"counter drift idle={TotalIdleCount}/{idle} active={TotalActiveCount}/{active}"; return false; }
             return Lru.ValidateInvariants(out error);
         }
     }

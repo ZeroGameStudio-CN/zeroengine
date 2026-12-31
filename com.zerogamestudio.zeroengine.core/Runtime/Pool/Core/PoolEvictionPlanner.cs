@@ -7,49 +7,32 @@ namespace ZeroEngine.Pool.Core
 
     public struct PoolEvictionPolicy : IEquatable<PoolEvictionPolicy>
     {
-        public int MaxTotalIdle;
-        public float MinAgeBeforeEviction;
-        public float MaxAgeBeforeEviction;
-        public int BatchSize;
-        public float NoCandidateRetrySeconds;
+        public int MaxTotalIdle, BatchSize;
+        public float MinAgeBeforeEviction, MaxAgeBeforeEviction, NoCandidateRetrySeconds;
 
         public static PoolEvictionPolicy Disabled => new PoolEvictionPolicy
-        {
-            MaxTotalIdle = int.MaxValue, MinAgeBeforeEviction = 0f, MaxAgeBeforeEviction = float.MaxValue,
-            BatchSize = 1, NoCandidateRetrySeconds = 1f,
-        };
+        { MaxTotalIdle = int.MaxValue, MinAgeBeforeEviction = 0f, MaxAgeBeforeEviction = float.MaxValue, BatchSize = 1, NoCandidateRetrySeconds = 1f };
 
         public bool IsDisabled => MaxTotalIdle == int.MaxValue && MaxAgeBeforeEviction >= float.MaxValue;
-
         public bool Equals(PoolEvictionPolicy other) =>
             MaxTotalIdle == other.MaxTotalIdle && MinAgeBeforeEviction.Equals(other.MinAgeBeforeEviction)
-            && MaxAgeBeforeEviction.Equals(other.MaxAgeBeforeEviction) && BatchSize == other.BatchSize
-            && NoCandidateRetrySeconds.Equals(other.NoCandidateRetrySeconds);
+            && MaxAgeBeforeEviction.Equals(other.MaxAgeBeforeEviction) && BatchSize == other.BatchSize && NoCandidateRetrySeconds.Equals(other.NoCandidateRetrySeconds);
         public override bool Equals(object obj) => obj is PoolEvictionPolicy other && Equals(other);
         public override int GetHashCode() => MaxTotalIdle ^ BatchSize ^ MinAgeBeforeEviction.GetHashCode() ^ MaxAgeBeforeEviction.GetHashCode();
     }
 
-    public interface IPoolEvictionExecutor
-    {
-        int DestroyDetachedSlots(List<int> slotIndices, int bucketId, int category, PoolEvictionReason reason);
-    }
+    public interface IPoolEvictionExecutor { int DestroyDetachedSlots(List<int> slotIndices, int bucketId, int category, PoolEvictionReason reason); }
 
-    /// <summary>
-    /// Zero-allocation LRU eviction pass over the three-partition <see cref="IntrusiveLruIndex"/>.
-    /// Captures bucket category before detach, re-verifies each candidate, and respects <c>BatchSize &lt;= 0</c>.
-    /// </summary>
+    /// <summary>Zero-allocation LRU eviction pass over <see cref="IntrusiveLruIndex"/> with detach-before-destroy and candidate re-verification.</summary>
     public sealed class PoolEvictionPlanner
     {
         private readonly PoolBucketTable _buckets;
-        private int[] _candidateIds = new int[16];
-        private int[] _candidateVersions = new int[16];
+        private int[] _candidateIds = new int[16], _candidateVersions = new int[16];
         private float[] _candidateTimes = new float[16];
         private List<int> _detachScratch = new List<int>(16);
-
-        private bool _cachedOverLimit;
+        private bool _cachedOverLimit, _running;
         private int _cachedBucketCount = -1;
         private PoolEvictionPolicy _cachedPolicy;
-        private bool _running;
 
         public PoolEvictionPlanner(PoolBucketTable buckets) => _buckets = buckets ?? throw new ArgumentNullException(nameof(buckets));
 
@@ -198,35 +181,29 @@ namespace ZeroEngine.Pool.Core
             return true;
         }
 
-        private int Trim<TFilter>(int id, int maxCount, PoolEvictionReason reason, ref TFilter filter,
-            IPoolEvictionExecutor executor, ref int destroyed) where TFilter : struct, IEvictionOwnershipFilter
+        private int CaptureEvictionMetadata(int id)
         {
             int category = _buckets.GetCategory(id);
             LastEvictedBucketName = _buckets.GetName(id);
             LastEvictedBucketTouchTime = _buckets.GetLastTouchTime(id);
+            return category;
+        }
+
+        private int Trim<TFilter>(int id, int maxCount, PoolEvictionReason reason, ref TFilter filter,
+            IPoolEvictionExecutor executor, ref int destroyed) where TFilter : struct, IEvictionOwnershipFilter
+        {
+            int category = CaptureEvictionMetadata(id);
             var batch = TakeScratch();
-            try
-            {
-                int removed = _buckets.DetachIdleFront(id, maxCount, ref filter, batch);
-                if (removed > 0) destroyed += executor.DestroyDetachedSlots(batch, id, category, reason);
-                return removed;
-            }
+            try { int removed = _buckets.DetachIdleFront(id, maxCount, ref filter, batch); if (removed > 0) destroyed += executor.DestroyDetachedSlots(batch, id, category, reason); return removed; }
             finally { ReturnScratch(batch); }
         }
 
         private int EvictWholeBucket(int id, IPoolEvictionExecutor executor, ref int destroyed)
         {
             // Capture category/name/touch before RemoveBucket frees the bucket id.
-            int category = _buckets.GetCategory(id);
-            LastEvictedBucketName = _buckets.GetName(id);
-            LastEvictedBucketTouchTime = _buckets.GetLastTouchTime(id);
+            int category = CaptureEvictionMetadata(id);
             var batch = TakeScratch();
-            try
-            {
-                _buckets.RemoveBucket(id, batch);
-                destroyed += executor.DestroyDetachedSlots(batch, id, category, PoolEvictionReason.Expired);
-                return batch.Count;
-            }
+            try { _buckets.RemoveBucket(id, batch); destroyed += executor.DestroyDetachedSlots(batch, id, category, PoolEvictionReason.Expired); return batch.Count; }
             finally { ReturnScratch(batch); }
         }
 

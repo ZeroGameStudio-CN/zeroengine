@@ -7,49 +7,34 @@ namespace ZeroEngine.Pool.Core
     [Flags]
     public enum PoolSlotFlags : byte
     {
-        None = 0,
-        Allocated = 1 << 0,
-        Active = 1 << 1,
-        CheckoutReserved = 1 << 2,
-        Returning = 1 << 3,
-        Invalidated = 1 << 4,
-        HasCustomReset = 1 << 5,
-        KnownTweenFree = 1 << 6,
-        Idle = 1 << 7,
+        None = 0, Allocated = 1 << 0, Active = 1 << 1, CheckoutReserved = 1 << 2,
+        Returning = 1 << 3, Invalidated = 1 << 4, HasCustomReset = 1 << 5, KnownTweenFree = 1 << 6, Idle = 1 << 7,
     }
 
     public struct PoolSlot<TInstance>
     {
         public TInstance Instance;
-        public int BucketId;
+        public int BucketId, OwnerId, PrefabKey;
         public long CheckoutVersion;
-        public int OwnerId;
-        public int PrefabKey;
         public object TypedReturnObject;
         public PoolSlotFlags Flags;
         internal Action<TInstance> ReturnListener;
         internal List<Action<TInstance>> OverflowListeners;
-
         public bool Has(PoolSlotFlags flag) => (Flags & flag) == flag;
     }
 
-    /// <summary>
-    /// Dense slot table with free-index reuse, monotonic checkout versions, and zero-alloc inline return listener.
-    /// </summary>
+    /// <summary>Dense slot table with free-index reuse, monotonic checkout versions, and zero-alloc inline return listener.</summary>
     public sealed class PoolSlotTable<TInstance>
     {
         private PoolSlot<TInstance>[] _slots;
         private int[] _free;
-        private int _freeCount;
-        private int _highWater;
-        private int _allocated;
+        private int _freeCount, _highWater, _allocated;
         private long _versionCounter;
 
         public PoolSlotTable(int initialCapacity = 32)
         {
             int capacity = Math.Max(4, initialCapacity);
-            _slots = new PoolSlot<TInstance>[capacity];
-            _free = new int[capacity];
+            _slots = new PoolSlot<TInstance>[capacity]; _free = new int[capacity];
         }
 
         public int Count => _allocated;
@@ -61,26 +46,20 @@ namespace ZeroEngine.Pool.Core
         public void EnsureCapacity(int capacity)
         {
             if (capacity <= _slots.Length) return;
-            int size = _slots.Length;
-            while (size < capacity) size *= 2;
-            Array.Resize(ref _slots, size);
-            Array.Resize(ref _free, size);
+            int size = _slots.Length; while (size < capacity) size *= 2;
+            Array.Resize(ref _slots, size); Array.Resize(ref _free, size);
         }
 
         public int Allocate(TInstance instance, int prefabKey, int bucketId, int ownerId, object typedReturnObject = null)
         {
             int index = _freeCount > 0 ? _free[--_freeCount] : GrowAndNext();
             ref var slot = ref _slots[index];
-            var reusable = slot.OverflowListeners;
-            reusable?.Clear();
-            slot = default;
-            slot.OverflowListeners = reusable;
-            slot.Instance = instance;
-            slot.PrefabKey = prefabKey;
-            slot.BucketId = bucketId;
-            slot.OwnerId = ownerId;
-            slot.TypedReturnObject = typedReturnObject;
-            slot.Flags = PoolSlotFlags.Allocated;
+            var reusable = slot.OverflowListeners; reusable?.Clear();
+            slot = new PoolSlot<TInstance>
+            {
+                Instance = instance, PrefabKey = prefabKey, BucketId = bucketId, OwnerId = ownerId,
+                TypedReturnObject = typedReturnObject, Flags = PoolSlotFlags.Allocated, OverflowListeners = reusable,
+            };
             _allocated++;
             return index;
         }
@@ -91,45 +70,29 @@ namespace ZeroEngine.Pool.Core
         {
             ref var slot = ref _slots[index];
             slot.Flags = (slot.Flags | PoolSlotFlags.Active) & ~(PoolSlotFlags.Idle | PoolSlotFlags.Returning);
-            slot.CheckoutVersion = ++_versionCounter;
-            return slot.CheckoutVersion;
+            return slot.CheckoutVersion = ++_versionCounter;
         }
 
         public bool IsCheckoutCurrent(int index, long version) =>
             IsAllocated(index) && (_slots[index].Flags & PoolSlotFlags.Active) != 0 && _slots[index].CheckoutVersion == version;
 
-        public void EndCheckout(int index) =>
-            _slots[index].Flags &= ~(PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved);
+        public void EndCheckout(int index) => _slots[index].Flags &= ~(PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved);
 
         public void RevokeAllVersions()
-        {
-            for (int i = 0; i < _highWater; i++)
-                if ((_slots[i].Flags & PoolSlotFlags.Allocated) != 0)
-                    _slots[i].CheckoutVersion = ++_versionCounter;
-        }
+        { for (int i = 0; i < _highWater; i++) if ((_slots[i].Flags & PoolSlotFlags.Allocated) != 0) _slots[i].CheckoutVersion = ++_versionCounter; }
 
         public void Release(int index)
         {
             if (!IsAllocated(index)) return;
             ref var slot = ref _slots[index];
-            var reusable = slot.OverflowListeners;
-            reusable?.Clear();
-            slot = default;
-            slot.OverflowListeners = reusable;
-            slot.BucketId = -1;
-            _free[_freeCount++] = index;
-            _allocated--;
+            var reusable = slot.OverflowListeners; reusable?.Clear();
+            slot = new PoolSlot<TInstance> { BucketId = -1, OverflowListeners = reusable };
+            _free[_freeCount++] = index; _allocated--;
         }
 
         public void Clear()
         {
-            for (int i = 0; i < _highWater; i++)
-            {
-                var reusable = _slots[i].OverflowListeners;
-                reusable?.Clear();
-                _slots[i] = default;
-                _slots[i].OverflowListeners = reusable;
-            }
+            for (int i = 0; i < _highWater; i++) { var r = _slots[i].OverflowListeners; r?.Clear(); _slots[i] = new PoolSlot<TInstance> { OverflowListeners = r }; }
             _highWater = _freeCount = _allocated = 0;
         }
 
