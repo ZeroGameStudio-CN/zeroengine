@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/dlc/voucher.v1.schema.json",
+  "title": "ZeroEngine Signed Entitlement Voucher & Content Pack Rules (v1)",
+  "description": "Engine-neutral offline signed entitlement voucher contract matching Unity ZeroEngine.Dlc SignedEntitlementVoucher and Godot addons/zero_dlc ZeroSignedVoucherProvider.",
+  "x-zgs-contract-domain": "dlc",
+  "x-zgs-contract-version": "1.0.0",
+  "x-zgs-limits": {
+    "max_field_length": 128,
+    "max_signature_length": 512,
+    "max_entitlements": 64,
+    "max_voucher_bytes": 16384,
+    "max_vouchers_in_directory": 64,
+    "default_clock_skew_tolerance_seconds": 300
+  },
+  "x-zgs-canonical-signing": {
+    "line_delimiter": "\n",
+    "entitlements_delimiter": ",",
+    "entitlements_normalization": "trim_dedupe_ordinal_sort",
+    "fields": [
+      "schema",
+      "voucher_id",
+      "issuer",
+      "subject_hash",
+      "source",
+      "key_id",
+      "issued_at",
+      "refresh_after",
+      "expires_at",
+      "entitlements_csv"
+    ],
+    "timestamp_invariants": [
+      "issued_at > 0",
+      "refresh_after == 0 || refresh_after >= issued_at",
+      "expires_at == 0 || expires_at > issued_at"
+    ]
+  },
+  "x-zgs-load-statuses": [
+    "ACCEPTED",
+    "INVALID_SCHEMA",
+    "INVALID_FIELD",
+    "INVALID_TIMESTAMP",
+    "NOT_YET_VALID",
+    "EXPIRED",
+    "MISSING_VERIFIER",
+    "INVALID_SIGNATURE",
+    "REVOKED",
+    "SUBJECT_MISMATCH"
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "voucher_id",
+    "issuer",
+    "subject_hash",
+    "source",
+    "key_id",
+    "issued_at",
+    "entitlements",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "zeroengine.entitlement.voucher.v1"
+    },
+    "voucher_id": { "$ref": "#/$defs/printableAsciiField" },
+    "issuer": { "$ref": "#/$defs/printableAsciiField" },
+    "subject_hash": { "$ref": "#/$defs/printableAsciiField" },
+    "source": { "$ref": "#/$defs/printableAsciiField" },
+    "key_id": { "$ref": "#/$defs/printableAsciiField" },
+    "issued_at": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "refresh_after": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "entitlements": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[!-\\x2b\\x2d-~]+$"
+      }
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[!-~]+$"
+    }
+  },
+  "$defs": {
+    "printableAsciiField": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[!-~]+$"
+    },
+    "contentPackRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content_pack_id", "included_in_base_game", "match_mode", "entitlement_ids"],
+      "properties": {
+        "content_pack_id": { "$ref": "#/$defs/printableAsciiField" },
+        "display_name": { "type": "string", "maxLength": 128 },
+        "included_in_base_game": { "type": "boolean" },
+        "match_mode": {
+          "type": "string",
+          "enum": ["ANY_OF", "ALL_OF"]
+        },
+        "entitlement_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/printableAsciiField" }
+        }
+      }
+    }
+  }
+}

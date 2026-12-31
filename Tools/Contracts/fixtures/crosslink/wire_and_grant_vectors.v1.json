@@ -1,0 +1,248 @@
+{
+  "schema": "zgs.contracts.crosslink_vectors.v1",
+  "spec": "specs/crosslink/zerolink-protocol.v1.schema.json",
+  "taxonomy": {
+    "core_standard_events": [
+      "session.started",
+      "session.victory",
+      "session.defeat",
+      "boss.entered",
+      "boss.defeated",
+      "achievement.unlocked",
+      "character.changed",
+      "milestone.reached",
+      "grant.issued"
+    ],
+    "additive_optional_events": [
+      "game.launched",
+      "game.closing",
+      "item.acquired"
+    ],
+    "custom_examples": [
+      "custom.p5.tea_break",
+      "custom.pob.boss_rush_clear"
+    ]
+  },
+  "valid_snapshots": [
+    {
+      "name": "unity_pob_snapshot_v1",
+      "origin": "unity",
+      "document": {
+        "schema": "zerolink.snapshot.v1",
+        "game_id": "pob_unity",
+        "game_build": "1.2.0-rc1",
+        "updated_at_unix": 1700000100,
+        "revision": 7,
+        "data": {
+          "clears": 12,
+          "hero": "lin",
+          "bosses": {
+            "ying": true
+          }
+        }
+      }
+    },
+    {
+      "name": "godot_p5_snapshot_v1",
+      "origin": "godot",
+      "document": {
+        "schema": "zerolink.snapshot.v1",
+        "game_id": "p5_godot",
+        "game_build": "0.9.0",
+        "updated_at_unix": 1700000200,
+        "active_slot": 1,
+        "payload": {
+          "chapter": 3,
+          "hero": "yue",
+          "tea_score": 88
+        }
+      }
+    }
+  ],
+  "valid_frames": {
+    "endpoint": {
+      "schema": "zerolink.endpoint.v1",
+      "game_id": "pob_unity",
+      "host": "127.0.0.1",
+      "port": 54321,
+      "token": "0123456789abcdef0123456789abcdef",
+      "pid": 4242,
+      "started_at_unix": 1700000000,
+      "protocol": "ndjson_tcp_v1"
+    },
+    "hello": {
+      "schema": "zerolink.hello.v1",
+      "client_game": "pob_desktop_pet",
+      "token": "0123456789abcdef0123456789abcdef",
+      "subscribe_events": ["boss.*", "grant.issued", "game.*"]
+    },
+    "hello_ack": {
+      "schema": "zerolink.hello_ack.v1",
+      "accepted": true,
+      "host_game": "pob_unity"
+    },
+    "ping": {
+      "schema": "zerolink.ping.v1",
+      "ts_unix_ms": 1700000100500
+    },
+    "pong": {
+      "schema": "zerolink.pong.v1",
+      "ts_unix_ms": 1700000100502
+    },
+    "events": [
+      {
+        "schema": "zerolink.event.v1",
+        "source_game": "pob_unity",
+        "seq": 1,
+        "ts_unix_ms": 1700000101000,
+        "event_type": "boss.defeated",
+        "semantic_tags": ["combat.highlight", "boss.clear"],
+        "payload": {
+          "boss": {
+            "id": "ying",
+            "kills": 140
+          },
+          "duration_sec": 42
+        }
+      },
+      {
+        "schema": "zerolink.event.v1",
+        "source_game": "pob_unity",
+        "seq": 2,
+        "ts_unix_ms": 1700000102000,
+        "event_type": "grant.issued",
+        "semantic_tags": ["reward.cross_game"],
+        "payload": {
+          "grant_id": "g_pob_001",
+          "target_game": "pob_desktop_pet",
+          "reward_id": "cosmetic.ying_fan"
+        }
+      },
+      {
+        "schema": "zerolink.event.v1",
+        "source_game": "p5_godot",
+        "seq": 1,
+        "ts_unix_ms": 1700000103000,
+        "event_type": "game.launched",
+        "semantic_tags": ["lifecycle"],
+        "payload": {
+          "engine": "godot",
+          "build": "0.9.0"
+        }
+      }
+    ]
+  },
+  "signed_grants": [
+    {
+      "name": "valid_signed_grant",
+      "grant": {
+        "schema": "zerolink.grant.v1",
+        "grant_id": "companion_30m",
+        "source_game": "pob_desktop_pet",
+        "target_game": "pob_unity",
+        "reward_id": "cosmetic.charm_gold",
+        "issued_at_unix": 1700000300,
+        "metadata": {
+          "z_tier": "gold",
+          "a_season": "s1"
+        },
+        "key_id": "zgs_grant_k1",
+        "signature": "sig_grant_valid_v1"
+      },
+      "expected_canonical_signing_payload": "zerolink.grant.v1\ncompanion_30m\npob_desktop_pet\npob_unity\ncosmetic.charm_gold\n1700000300\nzgs_grant_k1\n{\"a_season\":\"s1\",\"z_tier\":\"gold\"}",
+      "expected_receipt_key": "pob_desktop_pet:companion_30m"
+    }
+  ],
+  "claim_ledger": {
+    "schema": "zerolink.claims.v1",
+    "target_game": "pob_unity",
+    "updated_at_unix": 1700000400,
+    "claimed": [
+      "pob_desktop_pet:companion_30m"
+    ]
+  },
+  "invalid_cases": [
+    {
+      "name": "unsafe_id_traversal",
+      "kind": "safe_id",
+      "value": "../escape",
+      "reason": "Path traversal must be rejected by is_safe_id"
+    },
+    {
+      "name": "unsafe_id_dot",
+      "kind": "safe_id",
+      "value": ".",
+      "reason": "Single dot ID must be rejected"
+    },
+    {
+      "name": "unsafe_id_whitespace",
+      "kind": "safe_id",
+      "value": "bad game",
+      "reason": "Spaces must be rejected"
+    },
+    {
+      "name": "unsafe_id_over_64",
+      "kind": "safe_id",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "IDs longer than 64 characters must be rejected"
+    },
+    {
+      "name": "non_loopback_endpoint",
+      "kind": "endpoint",
+      "document": {
+        "schema": "zerolink.endpoint.v1",
+        "game_id": "pob_unity",
+        "host": "0.0.0.0",
+        "port": 54321,
+        "token": "0123456789abcdef",
+        "pid": 100,
+        "protocol": "ndjson_tcp_v1"
+      },
+      "reason": "CrossLink TCP host must bind strictly to 127.0.0.1"
+    },
+    {
+      "name": "wrong_event_schema",
+      "kind": "event",
+      "document": {
+        "schema": "zerolink.event.v99",
+        "source_game": "pob_unity",
+        "seq": 1,
+        "ts_unix_ms": 1700000100000,
+        "event_type": "boss.defeated",
+        "semantic_tags": [],
+        "payload": {}
+      },
+      "reason": "Unknown schema version must be rejected"
+    },
+    {
+      "name": "tampered_grant_signature",
+      "kind": "grant",
+      "document": {
+        "schema": "zerolink.grant.v1",
+        "grant_id": "companion_tampered",
+        "source_game": "pob_desktop_pet",
+        "target_game": "pob_unity",
+        "reward_id": "cosmetic.fake",
+        "issued_at_unix": 1700000305,
+        "metadata": {},
+        "key_id": "zgs_grant_k1",
+        "signature": "sig_tampered_invalid"
+      },
+      "reason": "Signed grant with invalid signature must be rejected"
+    },
+    {
+      "name": "grant_non_positive_timestamp",
+      "kind": "grant",
+      "document": {
+        "schema": "zerolink.grant.v1",
+        "grant_id": "bad_ts",
+        "source_game": "pob_desktop_pet",
+        "target_game": "pob_unity",
+        "reward_id": "cosmetic.charm",
+        "issued_at_unix": 0,
+        "metadata": {}
+      },
+      "reason": "Grant issued_at_unix must be > 0"
+    }
+  ]
+}

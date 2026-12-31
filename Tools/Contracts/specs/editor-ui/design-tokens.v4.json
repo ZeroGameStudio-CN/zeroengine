@@ -1,0 +1,204 @@
+{
+  "schema": "zgs.editor_ui.design_tokens.v4",
+  "version": "4.0.0",
+  "theme_name": "Precision Studio · Morandi v4",
+  "unity_source": {
+    "package": "com.zerogamestudio.zeroengine.editor-ui",
+    "version": "2.0.0-preview.9",
+    "files": [
+      "Editor/Toolkit/Styles/ZeTokens.uss",
+      "Editor/Toolkit/ZeTheme.cs",
+      "Editor/Toolkit/ZeWindowShell.cs",
+      "Editor/Toolkit/ZeNoticeBanner.cs",
+      "Editor/EditorUiTokens.cs"
+    ]
+  },
+  "wcag": {
+    "level": "AA",
+    "min_text_contrast": 4.5,
+    "min_border_contrast": 3.0,
+    "verified_text_pairs": [
+      ["text_primary", "bg_base"],
+      ["text_primary", "bg_chrome"],
+      ["text_primary", "bg_surface"],
+      ["text_primary", "bg_inset"],
+      ["text_secondary", "bg_surface"],
+      ["text_secondary", "bg_chrome"],
+      ["text_muted", "bg_surface"],
+      ["text_muted", "bg_inset"],
+      ["text_on_accent", "accent"],
+      ["text_on_accent", "accent_hover"],
+      ["text_on_accent", "accent_pressed"],
+      ["accent_text", "bg_surface"],
+      ["accent_text", "accent_soft"],
+      ["info", "info_soft"],
+      ["success", "success_soft"],
+      ["warning", "warning_soft"],
+      ["danger", "danger_soft"]
+    ],
+    "verified_border_pairs": [
+      ["border_strong", "bg_surface"],
+      ["border_strong", "bg_inset"],
+      ["focus_ring", "bg_surface"],
+      ["track_bg", "bg_surface"]
+    ]
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "radius": {
+    "sm": 4,
+    "md": 4,
+    "lg": 6,
+    "pill": 999
+  },
+  "font_sizes": {
+    "xs": 10,
+    "sm": 11,
+    "md": 12,
+    "lg": 13,
+    "title": 15
+  },
+  "sizes": {
+    "row_height": 28,
+    "btn_height": 26,
+    "btn_height_sm": 22,
+    "rail_width": 3
+  },
+  "breakpoints": {
+    "narrow": 440,
+    "medium": 720,
+    "split_stack": 600,
+    "banner_stack": 440
+  },
+  "enums": {
+    "Tone": [
+      "Neutral",
+      "Accent",
+      "Info",
+      "Success",
+      "Warning",
+      "Danger"
+    ],
+    "Category": [
+      "General",
+      "Timing",
+      "Motion",
+      "Media",
+      "Resource",
+      "Combat"
+    ],
+    "ButtonVariant": [
+      "Secondary",
+      "Primary",
+      "Tonal",
+      "Ghost",
+      "Danger"
+    ],
+    "Breakpoint": [
+      "Narrow",
+      "Medium",
+      "Wide"
+    ],
+    "SkinMode": [
+      "Auto",
+      "Dark",
+      "Light"
+    ]
+  },
+  "category_rails": {
+    "rail_width_px": 3,
+    "tokens": {
+      "General": "cat_general",
+      "Timing": "cat_timing",
+      "Motion": "cat_motion",
+      "Media": "cat_media",
+      "Resource": "cat_resource",
+      "Combat": "cat_combat"
+    }
+  },
+  "palettes": {
+    "dark": {
+      "bg_base":        { "hex": "#21201F", "rgba": [33, 32, 31, 255] },
+      "bg_chrome":      { "hex": "#282725", "rgba": [40, 39, 37, 255] },
+      "bg_surface":     { "hex": "#302F2D", "rgba": [48, 47, 45, 255] },
+      "bg_hover":       { "hex": "#3B3937", "rgba": [59, 57, 55, 255] },
+      "bg_active":      { "hex": "#43413F", "rgba": [67, 65, 63, 255] },
+      "bg_inset":       { "hex": "#1C1B1A", "rgba": [28, 27, 26, 255] },
+      "bg_row_alt":     { "hex": "#353432", "rgba": [53, 52, 50, 255] },
+      "border_frame":   { "hex": "#1A1918", "rgba": [26, 25, 24, 255] },
+      "border_subtle":  { "hex": "#464441", "rgba": [70, 68, 65, 255] },
+      "border_strong":  { "hex": "#96938D", "rgba": [150, 147, 141, 255] },
+      "text_primary":   { "hex": "#F0EDE6", "rgba": [240, 237, 230, 255] },
+      "text_secondary": { "hex": "#CBC7BF", "rgba": [203, 199, 191, 255] },
+      "text_muted":     { "hex": "#B2AEA6", "rgba": [178, 174, 166, 255] },
+      "text_on_accent": { "hex": "#FFFFFF", "rgba": [255, 255, 255, 255] },
+      "accent":         { "hex": "#546F84", "rgba": [84, 111, 132, 255] },
+      "accent_hover":   { "hex": "#5F798F", "rgba": [95, 121, 143, 255] },
+      "accent_pressed": { "hex": "#455F72", "rgba": [69, 95, 114, 255] },
+      "accent_soft":    { "hex": "#333F49", "rgba": [51, 63, 73, 255] },
+      "accent_text":    { "hex": "#B2CDDF", "rgba": [178, 205, 223, 255] },
+      "focus_ring":     { "hex": "#C6E1F1", "rgba": [198, 225, 241, 255] },
+      "info":           { "hex": "#ABC3D4", "rgba": [171, 195, 212, 255] },
+      "info_soft":      { "hex": "#303C45", "rgba": [48, 60, 69, 255] },
+      "success":        { "hex": "#A4C7B5", "rgba": [164, 199, 181, 255] },
+      "success_soft":   { "hex": "#303F39", "rgba": [48, 63, 57, 255] },
+      "warning":        { "hex": "#E3C292", "rgba": [227, 194, 146, 255] },
+      "warning_soft":   { "hex": "#433A2D", "rgba": [67, 58, 45, 255] },
+      "danger":         { "hex": "#E2AAAA", "rgba": [226, 170, 170, 255] },
+      "danger_soft":    { "hex": "#463437", "rgba": [70, 52, 55, 255] },
+      "cat_general":    { "hex": "#B2AEA6", "rgba": [178, 174, 166, 255] },
+      "cat_timing":     { "hex": "#A3BDCF", "rgba": [163, 189, 207, 255] },
+      "cat_motion":     { "hex": "#C2B2D0", "rgba": [194, 178, 208, 255] },
+      "cat_media":      { "hex": "#D1A8B5", "rgba": [209, 168, 181, 255] },
+      "cat_resource":   { "hex": "#9DC2AF", "rgba": [157, 194, 175, 255] },
+      "cat_combat":     { "hex": "#D7B594", "rgba": [215, 181, 148, 255] },
+      "track_bg":       { "hex": "#8F8D87", "rgba": [143, 141, 135, 255] },
+      "thumb_bg":       { "hex": "#F7F5EF", "rgba": [247, 245, 239, 255] },
+      "thumb_border":   { "hex": "#1C1B1A", "rgba": [28, 27, 26, 255] }
+    },
+    "light": {
+      "bg_base":        { "hex": "#EAE7E0", "rgba": [234, 231, 224, 255] },
+      "bg_chrome":      { "hex": "#E2DFD7", "rgba": [226, 223, 215, 255] },
+      "bg_surface":     { "hex": "#F5F3EE", "rgba": [245, 243, 238, 255] },
+      "bg_hover":       { "hex": "#E8E5DD", "rgba": [232, 229, 221, 255] },
+      "bg_active":      { "hex": "#DFDBD2", "rgba": [223, 219, 210, 255] },
+      "bg_inset":       { "hex": "#FAF9F5", "rgba": [250, 249, 245, 255] },
+      "bg_row_alt":     { "hex": "#EFEEE9", "rgba": [239, 238, 233, 255] },
+      "border_frame":   { "hex": "#BEB9AF", "rgba": [190, 185, 175, 255] },
+      "border_subtle":  { "hex": "#D5D1C8", "rgba": [213, 209, 200, 255] },
+      "border_strong":  { "hex": "#75736C", "rgba": [117, 115, 108, 255] },
+      "text_primary":   { "hex": "#282927", "rgba": [40, 41, 39, 255] },
+      "text_secondary": { "hex": "#504F4C", "rgba": [80, 79, 76, 255] },
+      "text_muted":     { "hex": "#5E5D59", "rgba": [94, 93, 89, 255] },
+      "text_on_accent": { "hex": "#FFFFFF", "rgba": [255, 255, 255, 255] },
+      "accent":         { "hex": "#46657C", "rgba": [70, 101, 124, 255] },
+      "accent_hover":   { "hex": "#3B566B", "rgba": [59, 86, 107, 255] },
+      "accent_pressed": { "hex": "#304759", "rgba": [48, 71, 89, 255] },
+      "accent_soft":    { "hex": "#DFE8EE", "rgba": [223, 232, 238, 255] },
+      "accent_text":    { "hex": "#37556C", "rgba": [55, 85, 108, 255] },
+      "focus_ring":     { "hex": "#2B5069", "rgba": [43, 80, 105, 255] },
+      "info":           { "hex": "#3B5B71", "rgba": [59, 91, 113, 255] },
+      "info_soft":      { "hex": "#DFE9F0", "rgba": [223, 233, 240, 255] },
+      "success":        { "hex": "#365F50", "rgba": [54, 95, 80, 255] },
+      "success_soft":   { "hex": "#DFEBE4", "rgba": [223, 235, 228, 255] },
+      "warning":        { "hex": "#755329", "rgba": [117, 83, 41, 255] },
+      "warning_soft":   { "hex": "#F1E7D7", "rgba": [241, 231, 215, 255] },
+      "danger":         { "hex": "#894849", "rgba": [137, 72, 73, 255] },
+      "danger_soft":    { "hex": "#F1E1E0", "rgba": [241, 225, 224, 255] },
+      "cat_general":    { "hex": "#61605C", "rgba": [97, 96, 92, 255] },
+      "cat_timing":     { "hex": "#466278", "rgba": [70, 98, 120, 255] },
+      "cat_motion":     { "hex": "#685979", "rgba": [104, 89, 121, 255] },
+      "cat_media":      { "hex": "#825063", "rgba": [130, 80, 99, 255] },
+      "cat_resource":   { "hex": "#3C6655", "rgba": [60, 102, 85, 255] },
+      "cat_combat":     { "hex": "#825531", "rgba": [130, 85, 49, 255] },
+      "track_bg":       { "hex": "#76746F", "rgba": [118, 116, 111, 255] },
+      "thumb_bg":       { "hex": "#FAF9F5", "rgba": [250, 249, 245, 255] },
+      "thumb_border":   { "hex": "#24231F", "rgba": [36, 35, 31, 255] }
+    }
+  }
+}

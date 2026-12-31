@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/lock-v2.schema.json",
+  "title": "ZeroEngine Godot Consumer Lockfile (v2)",
+  "description": "Concurrent-safe, 3-way-merge-friendly dependency lockfile for Godot 4.8 consumer projects pinning ZeroEngine Godot addons.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "toolchain",
+    "addons"
+  ],
+  "properties": {
+    "schema": {
+      "const": "zgs.godot.lock.v2"
+    },
+    "source_repo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional relative path or URI to the upstream zeroengine-godot checkout."
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "godot",
+        "gut"
+      ],
+      "properties": {
+        "godot": {
+          "type": "string",
+          "pattern": "^4\\.8\\.[0-9A-Za-z._-]+$",
+          "description": "Exact Godot 4.8 version string reported by `godot --version` (e.g. 4.8.stable.official.6b1d9928d)."
+        },
+        "gut": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$",
+          "description": "Pinned GUT test runner semver (e.g. 9.7.1)."
+        }
+      }
+    },
+    "addons": {
+      "type": "object",
+      "description": "Lexicographically sorted map of installed ZeroEngine Godot addons.",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^zero_[a-z0-9_]+$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scope",
+            "version",
+            "dependencies",
+            "source_commit",
+            "content_sha256"
+          ],
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": [
+                "runtime",
+                "editor"
+              ]
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+            },
+            "dependencies": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^zero_[a-z0-9_]+$"
+              },
+              "description": "Lexicographically sorted direct ZeroEngine addon dependencies."
+            },
+            "source_commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}(?:-dirty)?$",
+              "description": "40-char lowercase Git commit SHA of zeroengine-godot; `-dirty` suffix is only allowed in local dev via explicit opt-in and rejected in audit stage."
+            },
+            "content_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "Deterministic SHA-256 fingerprint over sorted relative addon paths and file SHA-256 digests."
+            }
+          }
+        }
+      }
+    }
+  }
+}

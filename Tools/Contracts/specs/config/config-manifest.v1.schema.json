@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/config/config-manifest.v1.schema.json",
+  "title": "ZeroEngine Config Artifact Manifest (v1)",
+  "description": "Strict 11-field Manifest v1 contract matching Unity com.zerogamestudio.zeroengine.config-pipeline@2.5/2.7 ConfigManifest and Godot addons/zero_config ZeroConfigArtifactReader. Enforces canonical JSON UTF-8 LF hashing where sourceHash == SHA-256(CanonicalJson(root)).",
+  "x-zgs-contract-domain": "config",
+  "x-zgs-contract-version": "1.0.0",
+  "x-zgs-hash-semantics": {
+    "encoding": "utf-8-no-bom",
+    "line_endings": "LF",
+    "trailing_newline": true,
+    "indent_spaces": 2,
+    "key_order": "schema_declaration_order",
+    "sourceHash": "sha256(CanonicalJson(scoped_normalized_root))",
+    "baseSourceHash": "sha256(CanonicalJson(scoped_normalized_root))",
+    "artifactHash": "sha256(artifact_utf8_bytes)",
+    "schemaHash": "sha256(CanonicalJson(schema_document))"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "formatVersion",
+    "configSetId",
+    "schemaId",
+    "schemaVersion",
+    "toolVersion",
+    "schemaHash",
+    "baseSourceHash",
+    "sourceHash",
+    "artifactHash",
+    "artifactPath",
+    "targetScope"
+  ],
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "configSetId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "schemaId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "toolVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "schemaHash": { "$ref": "#/$defs/sha256Lower" },
+    "baseSourceHash": { "$ref": "#/$defs/sha256Lower" },
+    "sourceHash": { "$ref": "#/$defs/sha256Lower" },
+    "artifactHash": { "$ref": "#/$defs/sha256Lower" },
+    "artifactPath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*:)[^\\x00-\\x1f]+$"
+    },
+    "targetScope": {
+      "type": "string",
+      "enum": ["shared", "client", "server"]
+    }
+  },
+  "$defs": {
+    "sha256Lower": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

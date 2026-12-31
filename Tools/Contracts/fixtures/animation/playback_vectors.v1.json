@@ -1,0 +1,67 @@
+{
+  "schema": "zgs.contracts.animlib_playback_vectors.v1",
+  "library_fixture": "fixtures/animation/valid_multi_atlas_hero.animlib",
+  "invariants": {
+    "I07_60hz_loop_boundary_and_t0_entry": {
+      "description": "90 x (1/60s) on 500ms Loop clip must fire t=0 entry+wrap markers 4 times and t=0.5 end marker 3 times; Once clip t=0 marker fires on dt=0.0.",
+      "loop_clip_id": "cycle60",
+      "steps": 90,
+      "step_dt_seconds": 0.016666666666666666,
+      "expected_marker_counts": {
+        "m0": 4,
+        "mend": 3
+      },
+      "once_entry_clip_id": "followup",
+      "once_entry_dt": 0.0,
+      "expected_once_entry_markers": ["entry_fx"]
+    },
+    "I08_post_wrap_cancel_and_zero_point_loop": {
+      "description": "Post-wrap cancel returns absolute duration+trig2 time preserving tail markers and forwarding exact remaining time to followup; [0,0] point window cancels cleanly on loop wrap.",
+      "clip_id": "spin_cancel",
+      "followup_clip_id": "followup",
+      "window_cancel_id": "window.cancel",
+      "initial_advance_seconds": 0.10,
+      "post_wrap_step_seconds": 0.25,
+      "expected_pre_cancel_markers": ["tail_hit"],
+      "expected_post_cancel_entry_markers": ["entry_fx"],
+      "expected_end_reason": "CANCELLED_BY_WINDOW",
+      "expected_followup_clip_time_seconds": 0.10,
+      "zero_point_window_id": "window.zero_cancel",
+      "zero_point_initial_advance_seconds": 0.05,
+      "zero_point_wrap_step_seconds": 0.20,
+      "expected_zero_point_followup_time_seconds": 0.05
+    },
+    "P0_3_window_cancel_constant": {
+      "expected_window_cancel_id": "window.cancel"
+    },
+    "P0_4_asymmetric_distance_stride": {
+      "description": "Clip-level metersPerCycle=2.0 on Four-dir walk (South=1000ms, East=500ms): advancing 1.0m East must use East track duration (500ms -> t=0.25s, normalized=0.5), never primary South duration.",
+      "clip_id": "walk",
+      "direction": "East",
+      "distance_meters": 1.0,
+      "expected_clip_time_seconds": 0.25,
+      "expected_normalized_time": 0.5
+    },
+    "P0_7_secondary_maps_roundtrip": {
+      "description": "Serialize + re-parse preserves additionalAtlases, float pixelsPerUnit (32.5), secondaryMaps (Normal/Emission/Mask/Palette), frameIndex, sockets, boxes, curves, and metersPerCycle.",
+      "expected_atlas_count": 2,
+      "expected_primary_secondary_map_kinds": ["Normal", "Emission", "Mask", "Palette"],
+      "expected_additional_atlas_ppu": 32.5,
+      "expected_additional_secondary_map_kinds": ["Normal"]
+    },
+    "P1_18_mirrored_socket_and_box": {
+      "description": "Mirrored West track negates socket x/rotationDeg and transforms box x to -(x + w).",
+      "clip_id": "walk",
+      "direction": "West",
+      "socket_id": "weapon_hand",
+      "expected_socket_x": -10.0,
+      "expected_socket_y": 5.0,
+      "expected_socket_rotation_deg": -30.0,
+      "box_id": "body_hurt",
+      "expected_box_x": -12.0,
+      "expected_box_y": 0.0,
+      "expected_box_w": 8.0,
+      "expected_box_h": 16.0
+    }
+  }
+}

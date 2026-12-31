@@ -1,0 +1,13 @@
+{
+  "formatVersion": 1,
+  "configSetId": "sample.item-drop",
+  "schemaId": "urn:zgs:sample:item-drop",
+  "schemaVersion": 2,
+  "toolVersion": "zgs-contracts-config-compiler@1.0.0",
+  "schemaHash": "af8e87178e1f71c586e1bc34119dafc54eacd3ceaa5f1e50e940ab7953af4724",
+  "baseSourceHash": "13255d23d0c392d6225b9b13be78d2981385d99ee84681ff7aaaadc8ee1e7cd7",
+  "sourceHash": "13255d23d0c392d6225b9b13be78d2981385d99ee84681ff7aaaadc8ee1e7cd7",
+  "artifactHash": "13255d23d0c392d6225b9b13be78d2981385d99ee84681ff7aaaadc8ee1e7cd7",
+  "artifactPath": "expected/item-drop.json",
+  "targetScope": "client"
+}

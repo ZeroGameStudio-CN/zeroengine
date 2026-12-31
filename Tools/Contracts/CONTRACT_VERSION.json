@@ -1,0 +1,100 @@
+{
+  "pack_version": "1.0.0",
+  "contract_pack_sha256": "2a4525b4b15ec2800e3cf0d09c82971360d6cb1e4ac854b8be364b0626ba8b3f",
+  "domains": {
+    "crosslink": {
+      "spec_version": "1.1.0",
+      "specs": [
+        "specs/crosslink/zerolink-protocol.v1.schema.json"
+      ],
+      "fixtures": [
+        "fixtures/crosslink/wire_and_grant_vectors.v1.json"
+      ]
+    },
+    "dlc": {
+      "spec_version": "1.0.0",
+      "specs": [
+        "specs/dlc/voucher.v1.schema.json"
+      ],
+      "fixtures": [
+        "fixtures/dlc/voucher_vectors.v1.json"
+      ]
+    },
+    "analytics_feedback": {
+      "spec_version": "1.0.0",
+      "specs": [
+        "specs/analytics/events.v1.schema.json",
+        "specs/feedback/bundle.v1.schema.json"
+      ],
+      "fixtures": [
+        "fixtures/analytics_feedback/envelope_vectors.v1.json"
+      ]
+    },
+    "config": {
+      "spec_version": "2.0.0",
+      "specs": [
+        "specs/config/config-project.v1.schema.json",
+        "specs/config/config-manifest.v1.schema.json",
+        "specs/config/config-release.v2.schema.json"
+      ],
+      "fixtures": [
+        "fixtures/config/canonical_json_vectors.v1.json",
+        "fixtures/config/minimal_item_drop/config-project.json",
+        "fixtures/config/minimal_item_drop/item-drop.schema.json",
+        "fixtures/config/minimal_item_drop/items.xlsx",
+        "fixtures/config/minimal_item_drop/drops.xlsx",
+        "fixtures/config/minimal_item_drop/expected/item-drop.json",
+        "fixtures/config/minimal_item_drop/expected/item-drop.manifest.json"
+      ]
+    },
+    "animation": {
+      "spec_version": "1.0.0",
+      "specs": [
+        "specs/animation/animlib.v1.schema.json"
+      ],
+      "fixtures": [
+        "fixtures/animation/valid_multi_atlas_hero.animlib",
+        "fixtures/animation/invalid_cases.json",
+        "fixtures/animation/playback_vectors.v1.json"
+      ]
+    },
+    "editor_ui": {
+      "spec_version": "4.0.0",
+      "specs": [
+        "specs/editor-ui/design-tokens.v4.json"
+      ],
+      "fixtures": []
+    }
+  },
+  "shared_governance": {
+    "specs": [
+      "specs/lock-v2.schema.json"
+    ],
+    "freeze_policy": "UNITY_FREEZE_POLICY.md"
+  },
+  "files": {
+    "fixtures/analytics_feedback/envelope_vectors.v1.json": "990c8d61a98bd493d66cea17126bb320b2c2fe6aabef20c8f7ad9d8fe271db7e",
+    "fixtures/animation/invalid_cases.json": "0a69e4f1b45552e304ba9392378627ca05da81da89810d3f8a72fe53843a405a",
+    "fixtures/animation/playback_vectors.v1.json": "41813973e3fea3fc18d58cf310890b4427a4fe8f6f02f337d9e70bed8e217910",
+    "fixtures/animation/valid_multi_atlas_hero.animlib": "e52c90c0bfc980bb56c9c61f5840d02d013b56c527ac2007bda996e009ba6cd8",
+    "fixtures/config/canonical_json_vectors.v1.json": "a715cc873fcce8902094dce47f9384af97d0f936cca88cdd09da16700a8d745b",
+    "fixtures/config/minimal_item_drop/config-project.json": "c14f5fc3cb63ccfa59026bab658af1cd6ef14654ab386c77b28e553cbdc65e55",
+    "fixtures/config/minimal_item_drop/drops.xlsx": "eb36bcd67d4bfd8dd3d860699e4ee967078ab9864ceebbec01f0821ded05aabb",
+    "fixtures/config/minimal_item_drop/expected/item-drop.json": "13255d23d0c392d6225b9b13be78d2981385d99ee84681ff7aaaadc8ee1e7cd7",
+    "fixtures/config/minimal_item_drop/expected/item-drop.manifest.json": "5b598de1995e00c67aada4d94bff9a6bd13a93a22830dcd2c7c56cbe721f873a",
+    "fixtures/config/minimal_item_drop/item-drop.schema.json": "af8e87178e1f71c586e1bc34119dafc54eacd3ceaa5f1e50e940ab7953af4724",
+    "fixtures/config/minimal_item_drop/items.xlsx": "5751b85b7838772f45558875239da260152fab6c9ca3494fc60617e9a5cf894b",
+    "fixtures/crosslink/wire_and_grant_vectors.v1.json": "7fbf8e3880f108ecf1cfddae07e06156538a2a79ad27aba726fcc916a0e51eb4",
+    "fixtures/dlc/voucher_vectors.v1.json": "c65ac4c20e42c16e8e888cd395f5a476f45c9f18c5eb06d8cb85364a5185727a",
+    "specs/analytics/events.v1.schema.json": "9188e49fccf1cdad9f1859d77b3d4c1d30e1c5a23feaaa09c87523c4d57f6cdb",
+    "specs/animation/animlib.v1.schema.json": "17053ed5b807a9abcfce8c9caa98af212708fed6b6f1fe5bdcee81d822406af3",
+    "specs/config/config-manifest.v1.schema.json": "01e92d917b29c33b7d05319077ffeee62b200a12a393401383e48638171fb382",
+    "specs/config/config-project.v1.schema.json": "ed55bafcb075d5590a8e284f7c673bd7bc48455a78cfa3f2473e6db5de67dad9",
+    "specs/config/config-release.v2.schema.json": "605169bbcc9228586eba9edc66de6fad65c1871b4741d4bf979799a0464de451",
+    "specs/crosslink/zerolink-protocol.v1.schema.json": "eebe78f49a0475e0e71bbd4662963beac931e44fabe1afc64ff7221072e98057",
+    "specs/dlc/voucher.v1.schema.json": "83a2fd5bb823e10d334474d93125749e267988582957f2c11469d96e4ab14a80",
+    "specs/editor-ui/design-tokens.v4.json": "ec1964107905ec5caca69d7d8fe4a56046cb9a657f15945229cbcd915bf56313",
+    "specs/feedback/bundle.v1.schema.json": "631daf6a65d89fa59582af09b40d3e3f609114b22ecf202f07871091558ea2c7",
+    "specs/lock-v2.schema.json": "869da9d85a82c50d1bdc377c9fa99b24bf8f20142007fbd55408b7263b9706d6"
+  }
+}

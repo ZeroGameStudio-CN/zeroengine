@@ -1,0 +1,159 @@
+{
+  "schema": "zgs.contracts.animlib_invalid_cases.v1",
+  "spec": "specs/animation/animlib.v1.schema.json",
+  "cases": [
+    {
+      "name": "unsupported_schema_version",
+      "options": {},
+      "expected_error_codes": ["UNSUPPORTED_SCHEMA_VERSION"],
+      "document": {
+        "schemaVersion": 2,
+        "libraryId": "bad.version",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{ "clipId": "idle", "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }] }]
+      }
+    },
+    {
+      "name": "foot_row_equals_canvas_height",
+      "options": {},
+      "expected_error_codes": ["INVALID_FOOT_ROW"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.footrow",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 64, "columns": 1, "rows": 1 },
+        "clips": [{ "clipId": "idle", "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }] }]
+      }
+    },
+    {
+      "name": "single_mode_two_tracks",
+      "options": {},
+      "expected_error_codes": ["SINGLE_TRACK_COUNT"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.single",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 2, "rows": 1 },
+        "clips": [{
+          "clipId": "idle",
+          "directionMode": "Single",
+          "tracks": [
+            { "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] },
+            { "direction": "East", "frames": [{ "col": 1, "row": 0, "durationMs": 100 }] }
+          ]
+        }]
+      }
+    },
+    {
+      "name": "non_cardinal_in_four_mode",
+      "options": {},
+      "expected_error_codes": ["NON_CARDINAL_IN_FOUR_MODE"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.four_diag",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{
+          "clipId": "idle",
+          "directionMode": "Four",
+          "tracks": [
+            { "direction": "NorthEast", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }
+          ]
+        }]
+      }
+    },
+    {
+      "name": "missing_required_direction_in_production",
+      "options": { "require_production_ready": true },
+      "expected_error_codes": ["MISSING_REQUIRED_DIRECTION"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.four_incomplete",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{
+          "clipId": "idle",
+          "directionMode": "Four",
+          "tracks": [
+            { "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }
+          ]
+        }]
+      }
+    },
+    {
+      "name": "reversed_window_range",
+      "options": {},
+      "expected_error_codes": ["INVALID_WINDOW_RANGE"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.window",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{
+          "clipId": "atk",
+          "windows": [{ "windowId": "window.cancel", "startSeconds": 0.09, "endSeconds": 0.05 }],
+          "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }]
+        }]
+      }
+    },
+    {
+      "name": "transition_self_cycle_and_missing_offensive_contact",
+      "options": { "require_production_ready": true, "require_offensive_contact_marker": true },
+      "expected_error_codes": ["TRANSITION_SELF_CYCLE", "MISSING_OFFENSIVE_CONTACT"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.cycle_contact",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{
+          "clipId": "atk",
+          "loopMode": "Once",
+          "isOffensive": true,
+          "enterClipId": "atk",
+          "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }]
+        }]
+      }
+    },
+    {
+      "name": "secondary_map_size_mismatch",
+      "options": {},
+      "expected_error_codes": ["SECONDARY_MAP_SIZE_MISMATCH"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.secmap",
+        "atlas": {
+          "pixelsPerUnit": 64,
+          "canvasWidth": 64,
+          "canvasHeight": 64,
+          "footRow": 0,
+          "columns": 2,
+          "rows": 1,
+          "secondaryMaps": [
+            { "kind": "Normal", "assetPath": "bad_n.png", "expectedWidth": 64, "expectedHeight": 64 }
+          ]
+        },
+        "clips": [{ "clipId": "idle", "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }] }]
+      }
+    },
+    {
+      "name": "unsorted_curve_keys",
+      "options": {},
+      "expected_error_codes": ["CURVE_KEYS_UNSORTED"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.curve",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{
+          "clipId": "idle",
+          "curves": [{ "curveId": "weight", "keys": [{ "t": 0.2, "v": 1.0 }, { "t": 0.1, "v": 0.0 }] }],
+          "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 200 }] }]
+        }]
+      }
+    },
+    {
+      "name": "placeholder_blocked_in_production",
+      "options": { "require_production_ready": true },
+      "expected_error_codes": ["PLACEHOLDER_IN_PRODUCTION"],
+      "document": {
+        "schemaVersion": 1,
+        "libraryId": "bad.placeholder",
+        "atlas": { "pixelsPerUnit": 64, "canvasWidth": 64, "canvasHeight": 64, "footRow": 0, "columns": 1, "rows": 1 },
+        "clips": [{ "clipId": "idle", "isPlaceholder": true, "tracks": [{ "direction": "South", "frames": [{ "col": 0, "row": 0, "durationMs": 100 }] }] }]
+      }
+    }
+  ]
+}

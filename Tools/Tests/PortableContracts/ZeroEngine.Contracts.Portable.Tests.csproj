@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Contracts.Portable.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Pure-C# CrossLink sources (4/5 files; excludes only UnityEngine-bound CrossLinkRouting.cs) -->
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\CrossLink\CrossLinkProtocol.cs" Link="Sources\CrossLink\CrossLinkProtocol.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\CrossLink\CrossLinkGrantMailbox.cs" Link="Sources\CrossLink\CrossLinkGrantMailbox.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\CrossLink\CrossLinkSnapshotStore.cs" Link="Sources\CrossLink\CrossLinkSnapshotStore.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\CrossLink\CrossLinkLocalIpc.cs" Link="Sources\CrossLink\CrossLinkLocalIpc.cs" />
+
+    <!-- Pure-C# DLC sources (13/14 files; excludes only StorePageLauncher.cs; uses test-only UnityEngineStubs for ScriptableObject/SerializeField) -->
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\ContentAvailabilityResult.cs" Link="Sources\Dlc\ContentAvailabilityResult.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\ContentAvailabilityService.cs" Link="Sources\Dlc\ContentAvailabilityService.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\ContentAvailabilityStatus.cs" Link="Sources\Dlc\ContentAvailabilityStatus.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\ContentPackCatalog.cs" Link="Sources\Dlc\ContentPackCatalog.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\ContentPackDefinition.cs" Link="Sources\Dlc\ContentPackDefinition.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\DlcEntitlement.cs" Link="Sources\Dlc\DlcEntitlement.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\DlcSaveReconciler.cs" Link="Sources\Dlc\DlcSaveReconciler.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\DlcSessionHost.cs" Link="Sources\Dlc\DlcSessionHost.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\EntitlementProviders.cs" Link="Sources\Dlc\EntitlementProviders.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\IDlcEntitlementService.cs" Link="Sources\Dlc\IDlcEntitlementService.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\IReactiveDlcEntitlementService.cs" Link="Sources\Dlc\IReactiveDlcEntitlementService.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\LocalDlcEntitlementService.cs" Link="Sources\Dlc\LocalDlcEntitlementService.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.game-modes\Runtime\Dlc\SignedEntitlementVoucher.cs" Link="Sources\Dlc\SignedEntitlementVoucher.cs" />
+
+    <!-- Pure-C# Animation Core sources (mirrors Animation.Core.csproj without writing build artifacts into UPM package dirs) -->
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.animation\Runtime\Core\*.cs" Link="Sources\Animation\%(Filename)%(Extension)" />
+
+    <!-- Pure-C# ConfigPipeline Runtime sources (mirrors ZGS.ConfigPipeline.Runtime.csproj) -->
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Artifacts\ConfigArtifactContract.cs" Link="Sources\Config\ConfigArtifactContract.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Artifacts\ConfigArtifactReader.cs" Link="Sources\Config\ConfigArtifactReader.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Artifacts\ConfigManifest.cs" Link="Sources\Config\ConfigManifest.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Artifacts\ConfigReleaseV2.cs" Link="Sources\Config\ConfigReleaseV2.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Contracts\ConfigPipelineInterfaces.cs" Link="Sources\Config\ConfigPipelineInterfaces.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Diagnostics\ConfigDiagnostic.cs" Link="Sources\Config\ConfigDiagnostic.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Hashing\ConfigHash.cs" Link="Sources\Config\ConfigHash.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Import\ConfigImportConflictResolver.cs" Link="Sources\Config\ConfigImportConflictResolver.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Migrations\ConfigMigrationRegistry.cs" Link="Sources\Config\ConfigMigrationRegistry.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Model\ConfigDocument.cs" Link="Sources\Config\ConfigDocument.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Model\ConfigNode.cs" Link="Sources\Config\ConfigNode.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Schema\ConfigNormalizationResult.cs" Link="Sources\Config\ConfigNormalizationResult.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Schema\ConfigSchema.cs" Link="Sources\Config\ConfigSchema.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Schema\ConfigSchemaNormalizer.cs" Link="Sources\Config\ConfigSchemaNormalizer.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Schema\ConfigSchemaParser.cs" Link="Sources\Config\ConfigSchemaParser.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Schema\ConfigSchemaParser.ValidationAndPrimitives.cs" Link="Sources\Config\ConfigSchemaParser.ValidationAndPrimitives.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Serialization\CanonicalJsonWriter.cs" Link="Sources\Config\CanonicalJsonWriter.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Serialization\CanonicalNumberWriter.cs" Link="Sources\Config\CanonicalNumberWriter.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Serialization\ConfigJsonParser.cs" Link="Sources\Config\ConfigJsonParser.cs" />
+    <Compile Include="..\..\..\com.zerogamestudio.zeroengine.config-pipeline\Runtime\Validation\ConfigReferenceValidator.cs" Link="Sources\Config\ConfigReferenceValidator.cs" />
+
+    <!-- Test harness & contract test suites -->
+    <Compile Include="UnityEngineStubs.cs" />
+    <Compile Include="ContractFixturePaths.cs" />
+    <Compile Include="CrossLinkContractTests.cs" />
+    <Compile Include="DlcContractTests.cs" />
+    <Compile Include="AnimationContractTests.cs" />
+    <Compile Include="ConfigContractTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>
