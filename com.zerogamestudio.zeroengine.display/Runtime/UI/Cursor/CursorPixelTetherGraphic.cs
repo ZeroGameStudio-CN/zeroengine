@@ -60,7 +60,7 @@ namespace ZeroEngine.Display.UI
             Color highlightColor,
             Color outlineColor)
         {
-            if (nodes == null || nodeCount < 2)
+            if (nodes == null || nodeCount < 2 || nodeCount > nodes.Length)
             {
                 ClearPath();
                 return;

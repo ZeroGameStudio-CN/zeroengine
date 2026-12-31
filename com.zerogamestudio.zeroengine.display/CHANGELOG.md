@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.1] - 2026-12-31
+- Prevented `CursorService.Tick` from invoking `SetCursor` while the hardware cursor is hidden (`CursorSemanticState.Hidden`, gamepad hide, or suspended state).
+- Added in-flight particle sprite load deduplication (`_loadingParticleSpriteKey`) and stale lease release on failed replacement loads.
+- Added finite-coordinate guards for headless `Screen.width <= 0` and `TriggerClickBurst` plus `nodeCount > nodes.Length` bounds validation in `CursorPixelTetherGraphic.SetPath`.
+
 ## [2.5.0] - 2026-12-31
 - Added independent **`CursorService.AccessoryElasticityEnabled` / `SetAccessoryElasticityEnabled(bool, bool)`** toggle (`CursorPreferences.AccessoryElasticityEnabled`, `ICursorAccessoryPresenter.SetElasticityEnabled`, `CursorAccessoryOverlay.SetElasticityEnabled`) and localized `TabSettingTitle` / `ElasticitySettingTitle` on `CursorCatalogAsset` & `CursorService`.
 - Hardened `CursorAccessoryOverlay` and `CursorPixelTetherGraphic` against pointer teleports and NaN/Infinity coordinates, capping Verlet cord mesh generation at 512 core pixels.

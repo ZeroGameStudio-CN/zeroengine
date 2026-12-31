@@ -277,6 +277,8 @@ namespace ZeroEngine.Display.UI
 
         private static bool IsScreenPositionWithinBounds(Vector2 screenPos)
         {
+            if (!IsFiniteVector(screenPos))
+                return false;
             if (Screen.width <= 0 || Screen.height <= 0)
                 return true;
             return screenPos.x >= 0f && screenPos.x <= Screen.width && screenPos.y >= 0f && screenPos.y <= Screen.height;

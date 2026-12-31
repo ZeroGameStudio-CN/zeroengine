@@ -803,6 +803,13 @@ namespace ZeroEngine.Display.Tests
                 service.Tick(0.05f); // -> f1 again!
                 Assert.That(backend.SetCursorCalls, Is.EqualTo(4));
                 Assert.That(backend.LastTexture, Is.SameAs(f1));
+
+                // While hidden (gamepad or semantic Hidden), Tick must not invoke OS SetCursor
+                service.SetHiddenByGamepad(true);
+                int callsWhileHidden = backend.SetCursorCalls;
+                service.Tick(0.05f);
+                service.Tick(0.05f);
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(callsWhileHidden));
             }
         }
 

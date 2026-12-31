@@ -68,6 +68,7 @@ namespace ZeroEngine.Display
         private CancellationTokenSource _particleLoadCts;
         private CursorLoadedSpriteResult _activeParticleSpriteLease;
         private string _loadedParticleSpriteKey = string.Empty;
+        private string _loadingParticleSpriteKey = string.Empty;
         private Sprite _loadedParticleSprite;
 
         // Accessory runtime state
@@ -426,10 +427,7 @@ namespace ZeroEngine.Display
         /// </summary>
         public void Tick(float unscaledDeltaTime, CursorPointerSample pointerSample)
         {
-            if (_disposed || _quitting || !_hardwareStyleApplied || !_animationsEnabled)
-                return;
-
-            if (float.IsNaN(unscaledDeltaTime) || float.IsInfinity(unscaledDeltaTime) || unscaledDeltaTime <= 0f)
+            if (!CanAdvanceCursorTick(unscaledDeltaTime))
                 return;
 
             if (UpdatePointerIdleState(unscaledDeltaTime, pointerSample))
@@ -478,6 +476,15 @@ namespace ZeroEngine.Display
                 ResetHardwareCursorOnly();
                 LogApplyFailureOnce(ex.Message);
             }
+        }
+
+        private bool CanAdvanceCursorTick(float unscaledDeltaTime)
+        {
+            if (_disposed || _quitting || !_hardwareStyleApplied || !_animationsEnabled)
+                return false;
+            if (_ownsVisibilityHidden || _stateStack.ShouldSuspendCustomCursor || _stateStack.ActiveState == CursorSemanticState.Hidden)
+                return false;
+            return !float.IsNaN(unscaledDeltaTime) && !float.IsInfinity(unscaledDeltaTime) && unscaledDeltaTime > 0f;
         }
 
         /// <summary>
@@ -1198,22 +1205,34 @@ namespace ZeroEngine.Display
 
             if (!string.IsNullOrWhiteSpace(resolved.SpriteAssetKey) && _assetProvider != null)
             {
-                if (string.Equals(_loadedParticleSpriteKey, resolved.SpriteAssetKey, StringComparison.Ordinal) &&
-                    _loadedParticleSprite != null)
-                {
-                    StartParticlePresenter(resolved.Profile, _loadedParticleSprite);
-                    return;
-                }
-
-                // Start immediately with fallback shape so there is zero dead gap, then swap sprite when loaded.
-                StartParticlePresenter(resolved.Profile, null);
-                BeginAsyncParticleSpriteLoad(resolved.SpriteAssetKey, resolved.Profile);
+                ApplyParticleSpriteAsset(resolved);
                 return;
             }
 
             CancelPendingParticleLoad();
             ReleaseActiveParticleSpriteLease();
             StartParticlePresenter(resolved.Profile, null);
+        }
+
+        private void ApplyParticleSpriteAsset(CursorParticleEntry resolved)
+        {
+            if (string.Equals(_loadedParticleSpriteKey, resolved.SpriteAssetKey, StringComparison.Ordinal) &&
+                _loadedParticleSprite != null)
+            {
+                StartParticlePresenter(resolved.Profile, _loadedParticleSprite);
+                return;
+            }
+
+            if (string.Equals(_loadingParticleSpriteKey, resolved.SpriteAssetKey, StringComparison.Ordinal) &&
+                _particleLoadCts != null && !_particleLoadCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            ReleaseActiveParticleSpriteLease();
+            // Start immediately with fallback shape so there is zero dead gap, then swap sprite when loaded.
+            StartParticlePresenter(resolved.Profile, null);
+            BeginAsyncParticleSpriteLoad(resolved.SpriteAssetKey, resolved.Profile);
         }
 
         private CursorParticleEntry ResolveSelectedUnlockedParticlePreset(CursorCatalogAsset catalog)
@@ -1241,6 +1260,7 @@ namespace ZeroEngine.Display
         {
             CancelPendingParticleLoad();
             int version = ++_particleLoadVersion;
+            _loadingParticleSpriteKey = spriteAssetKey ?? string.Empty;
             _particleLoadCts = new CancellationTokenSource();
             CancellationToken token = _particleLoadCts.Token;
             _ = LoadParticleSpriteAsync(version, spriteAssetKey, profile, token);
@@ -1276,9 +1296,11 @@ namespace ZeroEngine.Display
                 return;
             }
 
+            _loadingParticleSpriteKey = string.Empty;
             if (result == null || result.Sprite == null)
             {
                 result?.Dispose();
+                ReleaseActiveParticleSpriteLease();
                 return;
             }
 
@@ -1590,6 +1612,7 @@ namespace ZeroEngine.Display
         private void CancelPendingParticleLoad()
         {
             _particleLoadVersion++;
+            _loadingParticleSpriteKey = string.Empty;
             if (_particleLoadCts != null)
             {
                 _particleLoadCts.Cancel();

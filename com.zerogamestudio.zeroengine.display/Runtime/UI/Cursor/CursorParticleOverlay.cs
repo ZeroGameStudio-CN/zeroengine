@@ -106,7 +106,7 @@ namespace ZeroEngine.Display.UI
 
         public void TriggerClickBurst(Vector2 screenPosition)
         {
-            if (!_isPlaying || _profile == null || !_profile.Enabled || _overlayRect == null)
+            if (!_isPlaying || _profile == null || !_profile.Enabled || _overlayRect == null || !IsFinite(screenPosition))
                 return;
 
             int burstCount = Mathf.Clamp(_profile.ClickBurstCount, 0, 12);
@@ -188,10 +188,15 @@ namespace ZeroEngine.Display.UI
 
         private static bool IsScreenPositionWithinBounds(Vector2 screenPos)
         {
+            if (!IsFinite(screenPos))
+                return false;
             if (Screen.width <= 0 || Screen.height <= 0)
                 return true;
             return screenPos.x >= 0f && screenPos.x <= Screen.width && screenPos.y >= 0f && screenPos.y <= Screen.height;
         }
+
+        private static bool IsFinite(Vector2 value) =>
+            !float.IsNaN(value.x) && !float.IsInfinity(value.x) && !float.IsNaN(value.y) && !float.IsInfinity(value.y);
 
         private Vector2 UpdatePointerVelocity(Vector2 localPosition, bool isStationary, float unscaledDeltaTime)
         {
