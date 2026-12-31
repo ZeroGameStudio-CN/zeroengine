@@ -4,6 +4,9 @@ using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.LowLevel;
 using UnityEngine.PlayerLoop;
+#if UNITY_EDITOR
+using UnityEditor;
+#endif
 
 namespace ZeroEngine.Pool.Addressables
 {
@@ -25,19 +28,44 @@ namespace ZeroEngine.Pool.Addressables
         private static readonly List<Action> UpdateTicks = new(8);
         private static readonly List<PendingPostLateItem> PostLateItems = new(16);
         private static readonly List<PendingPostLateItem> PostLateReadyScratch = new(16);
-        private static bool _installed;
+        private static bool _installed, _quitting, _hooksRegistered;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void OnSubsystemRegistration()
+        private static void OnSubsystemRegistration() { _installed = false; _quitting = false; UpdateTicks.Clear(); CancelPendingPostLateWaiters(); EnsureQuitHooks(); }
+
+        private static void EnsureQuitHooks()
         {
-            _installed = false; UpdateTicks.Clear();
-            for (int i = 0; i < PostLateItems.Count; i++) PostLateItems[i].Waiter?.TrySetResult(false);
-            PostLateItems.Clear(); PostLateReadyScratch.Clear();
+            if (_hooksRegistered) return;
+            _hooksRegistered = true;
+            Application.quitting -= HandleQuitting; Application.quitting += HandleQuitting;
+#if UNITY_EDITOR
+            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged; EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+#endif
+        }
+
+        private static void HandleQuitting() { _quitting = true; CancelPendingPostLateWaiters(); }
+#if UNITY_EDITOR
+        private static void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.ExitingPlayMode) HandleQuitting();
+            else if (state == PlayModeStateChange.EnteredEditMode) { _quitting = false; _installed = false; UpdateTicks.Clear(); CancelPendingPostLateWaiters(); }
+        }
+#endif
+
+        internal static void SimulateQuittingForTests(bool quitting) { _quitting = quitting; if (quitting) CancelPendingPostLateWaiters(); }
+
+        private static void CancelPendingPostLateWaiters()
+        {
+            PostLateReadyScratch.Clear();
+            if (PostLateItems.Count == 0) return;
+            var snapshot = PostLateItems.ToArray(); PostLateItems.Clear();
+            for (int i = 0; i < snapshot.Length; i++) snapshot[i].Waiter?.TrySetResult(false);
         }
 
         public static void EnsureInstalled()
         {
             if (_installed || !Application.isPlaying) return;
+            EnsureQuitHooks();
             var root = PlayerLoop.GetCurrentPlayerLoop();
             if (root.subSystemList == null) return;
             InjectIntoPhase(ref root, typeof(Update), typeof(PoolUpdateLoop), OnUpdate, appendAtEnd: false);
@@ -50,9 +78,9 @@ namespace ZeroEngine.Pool.Addressables
         public static void UnregisterUpdateTick(Action tick) => UpdateTicks.Remove(tick);
         public static void SchedulePostLateUpdate(int minFrame, Action callback) { if (callback != null && Application.isPlaying) { EnsureInstalled(); PostLateItems.Add(new PendingPostLateItem(minFrame, callback, null)); } }
 
-        public static Task WaitForPostLateUpdateAsync(int minFrame)
+        public static Task<bool> WaitForPostLateUpdateAsync(int minFrame)
         {
-            if (!Application.isPlaying) return Task.CompletedTask;
+            if (!Application.isPlaying || _quitting) return Task.FromResult(false);
             EnsureInstalled();
             var tcs = new TaskCompletionSource<bool>();
             PostLateItems.Add(new PendingPostLateItem(minFrame, null, tcs));
@@ -78,7 +106,7 @@ namespace ZeroEngine.Pool.Addressables
                 for (int i = 0; i < ready.Count; i++)
                 {
                     if (ready[i].Callback != null) { try { ready[i].Callback(); } catch (Exception ex) { Debug.LogException(ex); } }
-                    ready[i].Waiter?.TrySetResult(true);
+                    ready[i].Waiter?.TrySetResult(!_quitting);
                 }
             }
             finally { ready.Clear(); }

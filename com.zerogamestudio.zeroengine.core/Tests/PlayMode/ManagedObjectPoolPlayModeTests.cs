@@ -148,5 +148,98 @@ namespace ZeroEngine.Pool.Tests
                 Object.DestroyImmediate(managerGo);
             }
         }
+
+        [UnityTest]
+        public IEnumerator ReturnListener_ClearSpawnReturn_AndEnqueueExternalIdle_NeverDoubleEnqueueOrDoubleCheckout()
+        {
+            // C1-a: Return listener calls Clear() + Spawn(prefab2) + Return(go2) in PlayMode (deferred Destroy keeps go1 truthy).
+            var prefab2 = new GameObject("PlayModePrefab2");
+            prefab2.SetActive(false);
+            try
+            {
+                var go1 = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                GameObject go2 = null;
+                _pool.AddReturnListener(go1, _ =>
+                {
+                    _pool.Clear(destroyActive: true);
+                    go2 = _pool.Spawn(prefab2, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                    Assert.That(_pool.Return(go2, setParentToPool: true), Is.True);
+                });
+
+                Assert.That(_pool.Return(go1, setParentToPool: true), Is.False);
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.EqualTo(1), "Recycled slot must not be double-enqueued.");
+                Assert.That(_pool.Slots.Count, Is.EqualTo(1));
+
+                var s1 = _pool.Spawn(prefab2, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                var s2 = _pool.Spawn(prefab2, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                Assert.That(s1, Is.SameAs(go2));
+                Assert.That(ReferenceEquals(s1, s2), Is.False, "Double-checkout of the same live GameObject must never happen.");
+                Assert.That(_pool.Buckets.ValidateInvariants(out var err), Is.True, err);
+
+                // C1-b: EnqueueExternalIdle during return listener must be rejected while Returning flag is set.
+                _pool.Clear(destroyActive: true);
+                var go3 = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                Assert.That(_pool.TryGetBucketId(go3, out int bucketId), Is.True);
+                int externalEnqueueResult = 0;
+                _pool.AddReturnListener(go3, g => externalEnqueueResult = _pool.EnqueueExternalIdle(bucketId, g, g, 1f));
+                Assert.That(_pool.Return(go3, setParentToPool: true), Is.True);
+                Assert.That(externalEnqueueResult, Is.EqualTo(-1), "BindExternalSlot must reject slots with Returning flag.");
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.EqualTo(1));
+                Assert.That(_pool.Buckets.ValidateInvariants(out err), Is.True, err);
+                yield return null;
+            }
+            finally
+            {
+                if (prefab2) Object.DestroyImmediate(prefab2);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator OnBeforeDestroyInstance_ClearAndSpawn_DoesNotCorruptRecycledSlots()
+        {
+            // C2: OnBeforeDestroyInstance calls Clear() and spawns active go2 (slot 0) + idle go3 (slot 1).
+            var prefab2 = new GameObject("PlayModePrefab2_C2");
+            prefab2.SetActive(false);
+            try
+            {
+                var go1a = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                var go1b = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                Assert.That(_pool.Return(go1a, setParentToPool: true), Is.True);
+                Assert.That(_pool.Return(go1b, setParentToPool: true), Is.True);
+
+                GameObject go2 = null, go3 = null;
+                bool triggered = false;
+                _pool.OnBeforeDestroyInstance = (go, _) =>
+                {
+                    if (triggered || go != go1a) return;
+                    triggered = true;
+                    _pool.Clear(destroyActive: true);
+                    go2 = _pool.Spawn(prefab2, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                    go3 = _pool.Spawn(prefab2, Vector3.zero, Quaternion.identity, _containerGo.transform, category: 1);
+                    _pool.Return(go3, setParentToPool: true);
+                };
+
+                _pool.DestroyBucketsByName(_prefab.name, ownerRoot: _rootGo.transform);
+
+                Assert.That(triggered, Is.True);
+                Assert.That(go2 != null && _pool.IsActive(go2), Is.True, "Recycled active slot 0 must stay tracked and active.");
+                Assert.That(go3 != null, Is.True, "Recycled idle slot 1 must not be destroyed by pre-Clear detached batch.");
+                Assert.That(_pool.Slots.Count, Is.EqualTo(2));
+                Assert.That(_pool.Buckets.TotalActiveCount, Is.EqualTo(1));
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.EqualTo(1));
+                Assert.That(_pool.Buckets.ValidateInvariants(out var err), Is.True, err);
+
+                yield return null;
+                Assert.That(go1a == null && go1b == null, Is.True);
+                Assert.That(go2 != null && go3 != null, Is.True);
+                Assert.That(_pool.Return(go2, setParentToPool: true), Is.True);
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.EqualTo(2));
+            }
+            finally
+            {
+                _pool.OnBeforeDestroyInstance = null;
+                if (prefab2) Object.DestroyImmediate(prefab2);
+            }
+        }
     }
 }

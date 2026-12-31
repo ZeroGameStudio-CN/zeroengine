@@ -199,6 +199,22 @@ namespace ZeroEngine.Pool.Tests
             Assert.That(Object.FindObjectsOfType<PoolManager>().Length, Is.Zero);
         }
 
+        [Test]
+        public void InvalidatedSlot_LegacyDespawn_SkipsOnDespawnCallback()
+        {
+            // I8: Invalidated slot destroyed via TryReleaseActiveToIdleForLegacyDespawn must set wasDestroyed=true.
+            _prefab.AddComponent<CallbackProbe>();
+            var lease = _pool.SpawnLease(_prefab, Vector3.zero, Quaternion.identity);
+            var instance = lease.Instance;
+            int despawnCalls = 0;
+            CallbackProbe.DespawnCallback = _ => despawnCalls++;
+            Assert.That(_pool.Kernel.InvalidateActiveSlot(instance), Is.True);
+            Assert.That(lease.TryDespawn(), Is.True);
+            CallbackProbe.DespawnCallback = null;
+            Assert.That(despawnCalls, Is.Zero, "Dying invalidated slot must not invoke IPoolable.OnDespawn in PlayMode.");
+            Assert.That(_pool.Kernel.Slots.Count, Is.Zero);
+        }
+
         public sealed class CallbackProbe : MonoBehaviour, IPoolable
         {
             public static Action<CallbackProbe> SpawnCallback;

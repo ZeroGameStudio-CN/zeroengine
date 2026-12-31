@@ -28,10 +28,13 @@ namespace ZeroEngine.Pool.Addressables.Tests
             public readonly Dictionary<string, Func<AsyncOperationHandle<Object>>> Loaders = new();
             public int ReleaseCount;
             public string NextKey;
+            public bool Quitting;
 
             public PlayModeTestCache(int maxSize, bool destroyPoolOnUnload = true)
                 : base(maxSize, destroyPoolOnUnload, registerSession: false) { }
 
+            protected override bool IsQuitting => Quitting;
+            public int DestroyedReleaseCount => DestroyedReleaseCountForTests;
             protected override object ResolveAddressableKey(string key) { NextKey = key; return key; }
 
             protected override bool TryExtract(Object raw, out ProbeBehaviour typed)
@@ -344,6 +347,106 @@ namespace ZeroEngine.Pool.Addressables.Tests
             {
                 AddressableCloneLease.RecordHandleCallback = null;
                 AddressableCloneLease.DiagnosticKeyResolver = null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ResourceCache_QuitDuringDestroyedReload_AndIsQuittingWithoutCanStartNewLoad_NeverHang()
+        {
+            // I3-a: Quitting while ReloadDestroyedAsync awaits WaitForPostLateUpdateAsync completes both LoadAsync and WaitForPendingLoadsAsync immediately.
+            var prefab1 = new GameObject("I3_Destroyed1");
+            prefab1.AddComponent<ProbeBehaviour>();
+            _toDestroy.Add(prefab1);
+
+            var cache = new PlayModeTestCache(maxSize: 4, destroyPoolOnUnload: true);
+            cache.Loaders["hero"] = () => UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefab1, null);
+            var initial = cache.LoadAsync("hero");
+            while (!initial.IsCompleted) yield return null;
+
+            Object.DestroyImmediate(prefab1);
+            try
+            {
+                var reloadTask = cache.LoadAsync("hero");
+                var waitTask = cache.WaitForPendingLoadsAsync();
+                Assert.That(reloadTask.IsCompleted, Is.False);
+
+                AddressableCacheSessionRegistry.SimulatePlayerLoopQuittingForTests(true);
+                yield return null;
+
+                Assert.That(reloadTask.IsCompleted, Is.True, "Quit must immediately complete WaitForPostLateUpdateAsync waiters.");
+                Assert.That(reloadTask.Result, Is.Null);
+                Assert.That(waitTask.IsCompleted, Is.True, "WaitForPendingLoadsAsync must not hang on quit.");
+            }
+            finally
+            {
+                AddressableCacheSessionRegistry.SimulatePlayerLoopQuittingForTests(false);
+                cache.ResetSession();
+            }
+
+            // I3-b: Subclass with IsQuitting==true (without overriding CanStartNewLoad=>false) terminates reload and clears _destroyedReleases on Update tick.
+            var prefab2 = new GameObject("I3_Destroyed2");
+            prefab2.AddComponent<ProbeBehaviour>();
+            _toDestroy.Add(prefab2);
+
+            var cache2 = new PlayModeTestCache(maxSize: 4, destroyPoolOnUnload: true);
+            cache2.Loaders["hero2"] = () => UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefab2, null);
+            var initial2 = cache2.LoadAsync("hero2");
+            while (!initial2.IsCompleted) yield return null;
+
+            Object.DestroyImmediate(prefab2);
+            var reload2 = cache2.LoadAsync("hero2");
+            cache2.Quitting = true;
+
+            int safety = 0;
+            while (!reload2.IsCompleted && safety < 5) { safety++; yield return null; }
+            Assert.That(reload2.IsCompleted, Is.True, "IsCurrentLoad must stop reload loop when IsQuitting is true.");
+            Assert.That(reload2.Result, Is.Null);
+            Assert.That(cache2.DestroyedReleaseCount, Is.Zero, "TickDeferredReleases must clear _destroyedReleases on quit.");
+
+            // New LoadAsync while IsQuitting is true returns null immediately without starting a load.
+            var blocked = cache2.LoadAsync("hero2");
+            Assert.That(blocked.IsCompleted && blocked.Result == null, Is.True);
+            cache2.ResetSession();
+        }
+
+        [UnityTest]
+        public IEnumerator PoolManager_AddressableHandleCleanup_ReleasesFailedAndToleratesClearAllPoolsRace()
+        {
+            // I8-2: Verify PoolManager cleans up failed handles without stranding and tolerates ClearAllPools mid-flight.
+            var mgrGo = new GameObject("I8_PoolManager");
+            var mgr = mgrGo.AddComponent<PoolManager>();
+            yield return null;
+            try
+            {
+                const System.Reflection.BindingFlags PrivInst = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var handlesField = typeof(PoolManager).GetField("_addressableHandles", PrivInst);
+                var releaseFailed = typeof(PoolManager).GetMethod("ReleaseFailedAddressableHandle", PrivInst);
+                var tryCache = typeof(PoolManager).GetMethod("TryCacheLoadedAddressableHandle", PrivInst);
+                if (handlesField == null || releaseFailed == null || tryCache == null) yield break;
+
+                var handles = (Dictionary<string, AsyncOperationHandle<GameObject>>)handlesField.GetValue(mgr);
+                var failedHandle = UnityAddressables.ResourceManager.CreateCompletedOperation<GameObject>(null, "simulated-load-failure");
+                handles["bad.key"] = failedHandle;
+
+                var cacheArgs = new object[] { "bad.key", failedHandle, null };
+                Assert.That((bool)tryCache.Invoke(mgr, cacheArgs), Is.False, "Failed handle must never be cached.");
+                releaseFailed.Invoke(mgr, new object[] { "bad.key", failedHandle });
+                Assert.That(handles.ContainsKey("bad.key"), Is.False, "Failed handle must be evicted from _addressableHandles.");
+                Assert.That(failedHandle.IsValid(), Is.False, "Failed handle must be released once.");
+
+                // ClearAllPools race: release handle first, then verify TryCache + ReleaseFailed are safe no-ops on invalid handle.
+                var prefab = new GameObject("I8_RacePrefab");
+                _toDestroy.Add(prefab);
+                var racedHandle = UnityAddressables.ResourceManager.CreateCompletedOperation(prefab, null);
+                handles["race.key"] = racedHandle;
+                mgr.ClearAllPools();
+                Assert.That(racedHandle.IsValid(), Is.False);
+                Assert.That((bool)tryCache.Invoke(mgr, new object[] { "race.key", racedHandle, null }), Is.False);
+                Assert.DoesNotThrow(() => releaseFailed.Invoke(mgr, new object[] { "race.key", racedHandle }));
+            }
+            finally
+            {
+                Object.DestroyImmediate(mgrGo);
             }
         }
     }

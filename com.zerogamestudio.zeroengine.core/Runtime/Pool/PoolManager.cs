@@ -98,15 +98,43 @@ namespace ZeroEngine.Pool
         {
             string key = assetReference.RuntimeKey.ToString();
             if (_prefabsByAddressableKey.TryGetValue(key, out var cached) && cached != null) return cached;
-            if (_addressableHandles.TryGetValue(key, out var handle))
-            { await handle.ToUniTask(); if (handle.Status == AsyncOperationStatus.Succeeded && handle.Result != null) _prefabsByAddressableKey[key] = handle.Result; return handle.Result; }
-            handle = assetReference.LoadAssetAsync<GameObject>(); _addressableHandles[key] = handle;
-            await handle.ToUniTask();
-            if (handle.Status == AsyncOperationStatus.Succeeded && handle.Result != null) { _prefabsByAddressableKey[key] = handle.Result; return handle.Result; }
-            Debug.LogError($"[PoolManager] Failed to load Addressable: {key}");
-            _addressableHandles.Remove(key); Addressables.Release(handle);
+            if (_addressableHandles.TryGetValue(key, out var existing)) return await AwaitExistingAddressableHandleAsync(key, existing);
+
+            var handle = assetReference.LoadAssetAsync<GameObject>();
+            _addressableHandles[key] = handle;
+            try { await handle.ToUniTask(); }
+            catch (Exception ex) { LogAddressableLoadFailure(key, ex); ReleaseFailedAddressableHandle(key, handle); return null; }
+
+            if (TryCacheLoadedAddressableHandle(key, handle, out var result)) return result;
+            LogAddressableLoadFailure(key, null);
+            ReleaseFailedAddressableHandle(key, handle);
             return null;
         }
+
+        private async UniTask<GameObject> AwaitExistingAddressableHandleAsync(string key, AsyncOperationHandle<GameObject> existing)
+        {
+            try { await existing.ToUniTask(); }
+            catch (Exception ex) { LogAddressableLoadFailure(key, ex); return null; }
+            return TryCacheLoadedAddressableHandle(key, existing, out var result) ? result : null;
+        }
+
+        private bool TryCacheLoadedAddressableHandle(string key, AsyncOperationHandle<GameObject> handle, out GameObject result)
+        {
+            result = null;
+            if (_destroying || !handle.IsValid() || handle.Status != AsyncOperationStatus.Succeeded || handle.Result == null) return false;
+            if (!_addressableHandles.TryGetValue(key, out var active) || !active.Equals(handle)) return false;
+            _prefabsByAddressableKey[key] = result = handle.Result;
+            return true;
+        }
+
+        private void ReleaseFailedAddressableHandle(string key, AsyncOperationHandle<GameObject> handle)
+        {
+            if (_addressableHandles.TryGetValue(key, out var cur) && cur.Equals(handle))
+            { _addressableHandles.Remove(key); if (handle.IsValid()) Addressables.Release(handle); }
+        }
+
+        private void LogAddressableLoadFailure(string key, Exception ex)
+        { if (!_destroying) Debug.LogError(ex != null ? $"[PoolManager] Failed to load Addressable: {key} ({ex.Message})" : $"[PoolManager] Failed to load Addressable: {key}"); }
 #endif
 
         private PoolSpawnLease SpawnInternalLease(GameObject prefab, Vector3 position, Quaternion rotation, PoolType poolType, bool autoActive)

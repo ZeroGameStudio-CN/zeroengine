@@ -30,6 +30,7 @@ namespace ZeroEngine.Pool.Addressables.Tests
             public Action<string, SampleComponent> OnBeforeUnloadHook;
             public Func<SampleComponent, bool> ShouldDestroyPoolHook;
             public Action<string> BeforeStartLoadHook;
+            public Action<AsyncOperationHandle> OnReleaseHook;
             public int PressureBlockedCount;
             public int LoadStartCount;
             public bool Quitting;
@@ -82,7 +83,12 @@ namespace ZeroEngine.Pool.Addressables.Tests
             {
                 ReleasedHandles.Add(handle);
                 base.ReleaseAddressableHandle(handle);
+                OnReleaseHook?.Invoke(handle);
             }
+
+            public void SeedEntry(string key, SampleComponent asset, AsyncOperationHandle handle) => SeedEntryForTests(key, asset, handle, null, touchUsage: true);
+            public void ScheduleDeferred(string key, AsyncOperationHandle handle) => ScheduleDeferredReleaseForTests(key, handle);
+            public void SeedDestroyed(string key, AsyncOperationHandle handle) => SeedDestroyedReleaseForTests(key, handle);
 
             protected override bool ShouldDestroyPool(SampleComponent obj) => ShouldDestroyPoolHook != null && ShouldDestroyPoolHook(obj);
             protected override bool ShouldKeepLoadedUnderCachePressure(SampleComponent obj) => obj && KeepUnderPressure.Contains(obj);
@@ -452,6 +458,106 @@ namespace ZeroEngine.Pool.Addressables.Tests
             Assert.That(innerTask, Is.Not.Null);
             Assert.That(innerTask.IsCompleted && ReferenceEquals(innerTask.Result, comp), Is.True);
             cache.ResetSession();
+        }
+
+        [Test]
+        public void AddressableResourceCache_CommitLoadedEntryEvictionThrow_DoesNotPrematurelyReleaseNewHandle()
+        {
+            // C3: Throw during ManageCacheSize() eviction after _cache[key] is committed must NOT release handleB in finally.
+            var prefabA = Track(new GameObject("C3_PrefabA"));
+            prefabA.AddComponent<SampleComponent>();
+            var prefabB = Track(new GameObject("C3_PrefabB"));
+            var compB = prefabB.AddComponent<SampleComponent>();
+
+            AsyncOperationHandle<Object> handleB = default;
+            var cache = new TestCache(maxSize: 1, _registry, destroyPoolOnUnload: false);
+            cache.Loaders["a"] = () => UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefabA, null);
+            cache.Loaders["b"] = () => handleB = UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefabB, null);
+
+            AwaitSync(cache.LoadAsync("a"));
+            cache.OnUnloadHook = (k, _) => { if (k == "a") throw new InvalidOperationException("c3-evict-boom"); };
+
+            var ex = Assert.Throws<InvalidOperationException>(() => AwaitSync(cache.LoadAsync("b")));
+            Assert.That(ex.Message, Is.EqualTo("c3-evict-boom"));
+            Assert.That(cache.CacheCount, Is.EqualTo(1));
+            Assert.That(cache.TryGetCachedForDelivery("b", out var cachedB) && ReferenceEquals(cachedB, compB), Is.True);
+            Assert.That(handleB.IsValid(), Is.True, "Newly committed handleB must remain valid after eviction throw.");
+            Assert.That(cache.ReleasedHandles.Contains(handleB), Is.False, "finally must NOT release already-committed handleB.");
+
+            cache.OnUnloadHook = null;
+            cache.ClearAll(destroyPool: true);
+            int handleBReleases = 0;
+            for (int i = 0; i < cache.ReleasedHandles.Count; i++) if (cache.ReleasedHandles[i].Equals(handleB)) handleBReleases++;
+            Assert.That(handleBReleases, Is.EqualTo(1), "ClearAll must release handleB exactly once (no double-release).");
+        }
+
+        [Test]
+        public void AddressableResourceCache_ResetSession_ReleasesIndependentRefcountsAndIsolatesExceptions()
+        {
+            // M1: Same handle owned once in _cache and once in _deferredReleases must release BOTH refcounts (while deduplicating _destroyedReleases alias),
+            // and a throw on one release must not skip remaining releases.
+            var prefabA = Track(new GameObject("M1_PrefabA"));
+            var compA = prefabA.AddComponent<SampleComponent>();
+            var prefabB = Track(new GameObject("M1_PrefabB"));
+            var compB = prefabB.AddComponent<SampleComponent>();
+
+            var hShared = UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefabA, null);
+            UnityAddressables.ResourceManager.Acquire(hShared); // 2 independent owned refcounts: cache + deferred
+            var hOther = UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefabB, null);
+
+            var cache = new TestCache(maxSize: 4, _registry, destroyPoolOnUnload: false);
+            cache.SeedEntry("shared", compA, hShared);
+            cache.SeedEntry("other", compB, hOther);
+            cache.ScheduleDeferred("shared", hShared);
+            cache.SeedDestroyed("shared", hShared); // alias of deferred release, NOT a 3rd refcount
+
+            int sharedReleaseCount = 0, otherReleaseCount = 0;
+            bool threwOnce = false;
+            cache.OnReleaseHook = h =>
+            {
+                if (h.Equals(hShared))
+                {
+                    sharedReleaseCount++;
+                    if (!threwOnce) { threwOnce = true; throw new InvalidOperationException("m1-release-boom"); }
+                }
+                else if (h.Equals(hOther)) otherReleaseCount++;
+            };
+
+            var ex = Assert.Throws<InvalidOperationException>(() => cache.ResetSession());
+            Assert.That(ex.Message, Is.EqualTo("m1-release-boom"));
+            Assert.That(sharedReleaseCount, Is.EqualTo(2), "Both _cache and _deferredReleases refcounts must be released (destroyed alias deduplicated).");
+            Assert.That(otherReleaseCount, Is.EqualTo(1), "Exception on first release must not skip releasing remaining handles.");
+            Assert.That(hShared.IsValid(), Is.False, "Both owned refcounts on hShared must be released.");
+            Assert.That(hOther.IsValid(), Is.False, "hOther must be released despite earlier exception.");
+            Assert.That(cache.CacheCount, Is.Zero);
+            Assert.That(cache.PendingDeferredReleaseCount, Is.Zero);
+        }
+
+        [Test]
+        public void AddressableCloneLease_EnteredEditModeHook_ResetsQuittingAndSharedLookup()
+        {
+            // M2: Domain-reload-disabled EnteredEditMode transition must clear _applicationQuitting and _sharedLeaseOwners.
+            var go = Track(new GameObject("M2_LeasedObj"));
+            var h = CreateCompletedHandle(go);
+            var owner = new ResourceOwnerHandle(h, "m2.key", go);
+            UnityAddressables.ResourceManager.Acquire(h);
+            AddressableCloneLease.AttachShared(go, h, owner, registry: null, trackForPoolRetirement: false);
+            AddressableCloneLease.SetApplicationQuittingForTests(true);
+            Assert.That(AddressableCloneLease.HasAnySharedLeases, Is.True);
+
+            var hook = typeof(AddressableCloneLease).GetMethod("OnPlayModeStateChanged",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(hook, Is.Not.Null, "AddressableCloneLease must declare Editor playModeStateChanged handler.");
+            hook.Invoke(null, new object[] { UnityEditor.PlayModeStateChange.EnteredEditMode });
+
+            Assert.That(AddressableCloneLease.HasAnySharedLeases, Is.False, "EnteredEditMode must clear stale PlayMode shared lease entries.");
+            var go2 = Track(new GameObject("M2_LeasedObj2"));
+            var h2 = CreateCompletedHandle(go2);
+            AddressableCloneLease.ReleaseHandleOverrideForTests = _ => { };
+            var lease2 = AddressableCloneLease.AttachShared(go2, h2, new ResourceOwnerHandle(h2, "m2.key2", go2), registry: null, trackForPoolRetirement: false);
+            lease2.Init(default);
+            Assert.That(AddressableCloneLease.PendingReleaseCount, Is.EqualTo(1),
+                "After EnteredEditMode reset, _applicationQuitting must be false so ScheduleRelease enqueues normally.");
         }
     }
 }

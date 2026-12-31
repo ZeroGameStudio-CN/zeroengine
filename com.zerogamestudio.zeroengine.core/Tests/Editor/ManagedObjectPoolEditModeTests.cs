@@ -420,5 +420,103 @@ namespace ZeroEngine.Tests.Editor
             Assert.That(reused, Is.SameAs(inst));
             Assert.That(reused.transform.position, Is.EqualTo(pos2));
         }
+
+        [Test]
+        public void ZombieSlotAndDeadBucketGuards_ReleaseSlotsOnReactivateDestroyActiveIdleAndDeadTrackExternalActive()
+        {
+            // I5-1: Return listener re-activates object -> slot must be released (no zombie slot).
+            var reactivated = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            _pool.AddReturnListener(reactivated, go => go.SetActive(true));
+            Assert.That(_pool.Return(reactivated, setParentToPool: true), Is.False);
+            Assert.That(_pool.Slots.Count, Is.Zero);
+            Assert.That(_pool.Buckets.TotalActiveCount, Is.Zero);
+            Assert.That(reactivated != null && reactivated.activeSelf, Is.True);
+            Object.DestroyImmediate(reactivated);
+
+            // I5-2: DestroyImmediate inside initialize without throwing -> ActiveCount & slot cleaned up.
+            var destroyedInInit = _pool.Spawn<GameObject, byte>(
+                _prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform,
+                category: 1, ownerId: 0, explicitKey: null, activateOnSpawn: true,
+                state: 0, initialize: static (go, _) => Object.DestroyImmediate(go));
+            Assert.That(destroyedInInit, Is.Null);
+            Assert.That(_pool.Slots.Count, Is.Zero);
+            Assert.That(_pool.Buckets.TotalActiveCount, Is.Zero);
+            Assert.That(_pool.Buckets.ValidateInvariants(out var err), Is.True, err);
+
+            // I5-3: Externally activated idle slot skipped in TryPeekCompatible -> slot released immediately.
+            var extActive = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            Assert.That(_pool.Return(extActive, setParentToPool: true), Is.True);
+            Assert.That(_pool.TryGetBucketId(extActive, out int bucketId), Is.True);
+            extActive.SetActive(true);
+            Assert.That(_pool.TryPeekCompatible<GameObject>(bucketId, isRetiredOrStale: _ => false), Is.Null);
+            Assert.That(_pool.Slots.Count, Is.Zero);
+            Assert.That(_pool.Buckets.TotalIdleCount, Is.Zero);
+            Object.DestroyImmediate(extActive);
+
+            // I5-4: TrackExternalActive with non-live bucketId must normalize to -1 and never corrupt a recycled bucket.
+            int deadBucket = _pool.EnsureNamedBucket("TempDead", category: 1, now: _now);
+            _pool.Buckets.RemoveBucket(deadBucket, null);
+            var extGo = new GameObject("ExternalDeadBucket");
+            Assert.That(_pool.TrackExternalActive(deadBucket, extGo, extGo), Is.GreaterThan(0));
+            int recycledBucket = _pool.EnsureNamedBucket("RecycledLive", category: 1, now: _now);
+            Assert.That(recycledBucket, Is.EqualTo(deadBucket));
+            Assert.That(_pool.Return(extGo, setParentToPool: true), Is.False);
+            Assert.That(extGo == null, Is.True, "Unattached external object must be destroyed on return.");
+            Assert.That(_pool.Buckets.GetIdleCount(recycledBucket), Is.Zero, "Recycled live bucket must not be polluted.");
+            Assert.That(_pool.Buckets.GetActiveCount(recycledBucket), Is.Zero);
+            Assert.That(_pool.Buckets.ValidateInvariants(out err), Is.True, err);
+        }
+
+        [Test]
+        public void TryPeekAndTrySpawnFromBucket_ResolveComponentAcrossGameObjectPrewarm_AndUpgradeTypedReturnObject()
+        {
+            // I6: Prewarm as GameObject, then peek & spawn as ProbeComponent, then verify return notify sees ProbeComponent.
+            var prewarmed = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            Assert.That(_pool.Return(prewarmed, setParentToPool: true), Is.True);
+            int bucketId = _pool.Buckets.Find(_pool.TryGetPrefabKey(_prefabA), 0, 0);
+
+            var peekedComp = _pool.TryPeekCompatible<ProbeComponent>(bucketId, isRetiredOrStale: _ => false);
+            Assert.That(peekedComp, Is.Not.Null);
+            Assert.That(peekedComp.gameObject, Is.SameAs(prewarmed));
+
+            var spawnedComp = _pool.TrySpawnFromBucket<ProbeComponent, byte>(
+                bucketId, Vector3.zero, Quaternion.identity, _catEvictableGo.transform,
+                activateOnSpawn: true, state: 0, initialize: null, sourceForHooks: _prefabA,
+                lease: out _, isRetiredOrStale: _ => false);
+            Assert.That(spawnedComp, Is.SameAs(peekedComp));
+
+            Object notifiedObj = null;
+            _pool.OnBeforeReturnNotify = (_, typed) => notifiedObj = typed;
+            Assert.That(_pool.Return(spawnedComp.gameObject, setParentToPool: true), Is.True);
+            Assert.That(notifiedObj, Is.SameAs(spawnedComp), "CompleteCheckout must promote TypedReturnObject to Component for return hooks.");
+
+            // Reverse: Peek<GameObject> works on Component-cached slot and Spawn<GameObject> does not downgrade TypedReturnObject.
+            Assert.That(_pool.TryPeekCompatible<GameObject>(bucketId, isRetiredOrStale: _ => false), Is.SameAs(prewarmed));
+            var reusedGo = _pool.TrySpawnFromBucket<GameObject, byte>(
+                bucketId, Vector3.zero, Quaternion.identity, _catEvictableGo.transform,
+                activateOnSpawn: true, state: 0, initialize: null, sourceForHooks: _prefabA,
+                lease: out _, isRetiredOrStale: _ => false);
+            Assert.That(reusedGo, Is.SameAs(prewarmed));
+            notifiedObj = null;
+            Assert.That(_pool.Return(reusedGo, setParentToPool: true), Is.True);
+            Assert.That(notifiedObj, Is.SameAs(spawnedComp), "GameObject checkout must preserve promoted Component TypedReturnObject.");
+        }
+
+        [Test]
+        public void RunPrepareSpawnHooks_ReadsPostMigrationBucketCategory()
+        {
+            // M4: OnRentBeforeInitialize migrates slot from category 1 bucket to category 2 bucket.
+            var inst = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1, ownerId: 0);
+            Assert.That(_pool.Return(inst, setParentToPool: true), Is.True);
+            int targetBucket = _pool.Buckets.GetOrCreate(_pool.TryGetPrefabKey(_prefabA), 0, ownerId: 55, category: 2, "PrefabA", _now, out _);
+
+            int reportedCategory = -1;
+            _pool.OnRentBeforeInitialize = (go, _) => _pool.MigrateSlotBucket(go, targetBucket, newOwnerId: 55);
+            _pool.OnAfterPrepareSpawn = (_, __, cat) => reportedCategory = cat;
+
+            var reused = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catKeepGo.transform, category: 1, ownerId: 0);
+            Assert.That(reused, Is.SameAs(inst));
+            Assert.That(reportedCategory, Is.EqualTo(2), "OnAfterPrepareSpawn must receive post-migration bucket category.");
+        }
     }
 }

@@ -4,6 +4,9 @@ using System.Threading;
 using UnityEngine;
 using UnityEngine.ResourceManagement.AsyncOperations;
 using UnityAddressables = UnityEngine.AddressableAssets.Addressables;
+#if UNITY_EDITOR
+using UnityEditor;
+#endif
 
 namespace ZeroEngine.Pool.Addressables
 {
@@ -40,7 +43,16 @@ namespace ZeroEngine.Pool.Addressables
         public static long CurrentReleaseSessionGeneration => _releaseQueue.CurrentGeneration;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void OnSubsystemRegistration() => ResetSessionState(clearSharedLeaseLookup: true);
+        private static void OnSubsystemRegistration() { ResetSessionState(clearSharedLeaseLookup: true);
+#if UNITY_EDITOR
+            RegisterEditorHooks();
+#endif
+        }
+#if UNITY_EDITOR
+        [InitializeOnLoadMethod]
+        private static void RegisterEditorHooks() { EditorApplication.playModeStateChanged -= OnPlayModeStateChanged; EditorApplication.playModeStateChanged += OnPlayModeStateChanged; }
+        private static void OnPlayModeStateChanged(PlayModeStateChange state) { if (state == PlayModeStateChange.EnteredEditMode) ResetSessionState(clearSharedLeaseLookup: true); }
+#endif
 
         public static void ResetSessionState(bool clearSharedLeaseLookup = false)
         {
