@@ -65,6 +65,39 @@ namespace ZeroEngine.Render.Tests
                     Is.EqualTo(BloodDeckProbeOutcome.Supported3D));
                 Assert.That(minZ, Is.EqualTo(-1.5f + BloodGeometryProbe.SafetyMargin).Within(0.01f));
                 Assert.That(maxZ, Is.EqualTo(1.5f - BloodGeometryProbe.SafetyMargin).Within(0.01f));
+
+                // Art deck offset 15cm below 2D collider -> still recognized as Supported3D with full 3D depth.
+                razor.transform.position = new Vector3(0f, -0.20f, 0f); // max.y = -0.15
+                razor.transform.localScale = new Vector3(4f, 0.1f, 4.4f);
+                probe.Invalidate();
+                Assert.That(probe.ProbeFloorColumn(room.transform, 0f, 0f, 0f, ~0, 0, null, out float offMinZ, out float offMaxZ),
+                    Is.EqualTo(BloodDeckProbeOutcome.Supported3D));
+                Assert.That(offMaxZ - offMinZ, Is.GreaterThan(4.0f));
+
+                // Walkable platform with baked low side guardrail (+0.95m above floorY) spanning refZ -> still Supported3D.
+                razor.name = "SM_Bld_MetalWalkway_01";
+                razor.transform.position = new Vector3(0f, 0.35f, 0f); // min.y = -0.25, max.y = +0.95
+                razor.transform.localScale = new Vector3(4f, 1.2f, 4.6f);
+                probe.Invalidate();
+                Assert.That(probe.ProbeFloorColumn(room.transform, 0f, 0f, 0f, ~0, 0, null, out float railMinZ, out float railMaxZ),
+                    Is.EqualTo(BloodDeckProbeOutcome.Supported3D));
+                Assert.That(railMaxZ - railMinZ, Is.GreaterThan(4.2f));
+
+                // BloodFloorImpacts paints rich Z span across the verified 4.6m 3D deck without overhanging bounds.
+                var burst = new BloodDepthBurst();
+                burst.Launch(new Vector3(0f, 1.0f, 0f), new Vector2(1f, 0.3f), 42u, 0f, true, railMinZ, railMaxZ);
+                var floorImpacts = new BloodFloorImpacts();
+                bool Span(float x, float fy, float rz, out float mn, out float mx)
+                {
+                    mn = railMinZ; mx = railMaxZ; return true;
+                }
+                floorImpacts.BuildSupportColumns(new Vector3(0.95f, 0f, 0f), 0f, 0f, Span);
+                burst.ResolveFloorHits(p => floorImpacts.IsWorldPointSupported(new Vector3(0.95f, 0f, 0f), p.x, p.z));
+                floorImpacts.Paint(burst, new Vector3(0.95f, 0f, 0f), isHit: false, floorY: 0f);
+                Assert.That(floorImpacts.Impacts, Is.GreaterThanOrEqualTo(50));
+                Assert.That(floorImpacts.PaintedMaxZ - floorImpacts.PaintedMinZ, Is.GreaterThan(3.0f));
+                Assert.That(floorImpacts.PaintedMinZ, Is.GreaterThanOrEqualTo(railMinZ - 0.001f));
+                Assert.That(floorImpacts.PaintedMaxZ, Is.LessThanOrEqualTo(railMaxZ + 0.001f));
             }
             finally
             {
@@ -315,6 +348,342 @@ namespace ZeroEngine.Render.Tests
             }
             finally
             {
+                Object.DestroyImmediate(room);
+            }
+        }
+
+        [Test]
+        public void StaticBatchedRoom_RecoversSourceCubesForFloorWallAndLowerStepOcclusion()
+        {
+            var room = new GameObject("ZE_StaticBatchedRoom");
+            var opaqueMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+            try
+            {
+                // Simulate RoomStaticBatchBinding: one live Chunk_ mesh covering disabled source Cube renderers.
+                var env = new GameObject("__CombinedStaticEnv"); env.transform.SetParent(room.transform, false);
+                var chunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                chunk.name = "Chunk_000_EnvOpt";
+                chunk.transform.SetParent(env.transform, false);
+                chunk.transform.position = new Vector3(0f, 0f, 0f);
+                chunk.transform.localScale = new Vector3(24f, 16f, 24f);
+                Object.DestroyImmediate(chunk.GetComponent<Collider>());
+                chunk.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                GameObject MakeDisabledCube(string name, Vector3 pos, Vector3 scale)
+                {
+                    var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    go.name = name;
+                    go.transform.SetParent(room.transform, false);
+                    go.transform.position = pos;
+                    go.transform.localScale = scale;
+                    Object.DestroyImmediate(go.GetComponent<Collider>());
+                    var mr = go.GetComponent<MeshRenderer>();
+                    mr.sharedMaterial = opaqueMat;
+                    mr.enabled = false;
+                    return go;
+                }
+
+                // Upper walkway topY=3.0, Z=[-2.2, +2.2]; lower step topY=2.0, Z=[-8.0, +1.0] (overlaps under walkway); back wall frontZ=4.5.
+                MakeDisabledCube("Cube (36)", new Vector3(0f, -1.0f, 0f), new Vector3(16f, 8f, 4.4f));
+                MakeDisabledCube("Cube (67)", new Vector3(0f, -2.0f, -3.5f), new Vector3(12f, 8f, 9.0f));
+                MakeDisabledCube("Cube (109)", new Vector3(0f, 4.0f, 7.5f), new Vector3(10f, 8f, 6.0f));
+
+                var probe = new BloodGeometryProbe();
+                var outcome = probe.ProbeFloorColumn(room.transform, 0f, 3.0f, 0f, 0, 0, null, out float mn, out float mx);
+                Assert.That(outcome, Is.EqualTo(BloodDeckProbeOutcome.Supported3D));
+                Assert.That(mx - mn, Is.GreaterThan(3.8f), "Disabled batched walkway Cube must yield full 3D Z span.");
+
+                Assert.That(probe.TryProbeWallSurface(room.transform, new Vector3(0f, 4f, 0f), Vector2.right, 15f, true, 0, null,
+                    out var wallPt, out _, out _, out _, refreshCache: false), Is.True);
+                Assert.That(wallPt.z, Is.EqualTo(4.5f).Within(0.15f));
+
+                Assert.That(probe.HasLowerStepsNear(room.transform, new Vector3(0f, 4f, 0f), 3.0f, 0, null, refreshCache: false), Is.True);
+                Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, 2.0f, -5.0f, 0, null), Is.True,
+                    "Exposed foreground part of lower step must accept splatter pixels.");
+                Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, 2.0f, -1.0f, 0, null), Is.False,
+                    "Buried part of lower step underneath upper walkway must be occluded.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(room);
+                Object.DestroyImmediate(opaqueMat);
+            }
+        }
+
+        [Test]
+        public void OilParticleHierarchy_MutesCollisionPuddleSubEmitter_KeepsBirthSubEmitter_AndRestoresOnClear()
+        {
+            var hostGo = new GameObject("OilHost");
+            var birthChildGo = new GameObject("Cube");
+            var puddleChildGo = new GameObject("Blood");
+            birthChildGo.transform.SetParent(hostGo.transform, false);
+            puddleChildGo.transform.SetParent(hostGo.transform, false);
+            try
+            {
+                var hostPs = hostGo.AddComponent<ParticleSystem>();
+                var birthPs = birthChildGo.AddComponent<ParticleSystem>();
+                var puddlePs = puddleChildGo.AddComponent<ParticleSystem>();
+                var col = hostPs.collision;
+                col.enabled = true;
+                col.type = ParticleSystemCollisionType.World;
+                col.mode = ParticleSystemCollisionMode.Collision2D;
+
+                var sub = hostPs.subEmitters;
+                sub.enabled = true;
+                sub.AddSubEmitter(birthPs, ParticleSystemSubEmitterType.Birth, ParticleSystemSubEmitterProperties.InheritNothing, 1f);
+                sub.AddSubEmitter(puddlePs, ParticleSystemSubEmitterType.Death, ParticleSystemSubEmitterProperties.InheritNothing, 1f);
+
+                var contacts = new BloodFluidContacts { Defer2DLanding = true };
+                Assert.That(contacts.AddParticleHierarchy(hostGo, BloodFluidProfile.Oil), Is.True);
+                Assert.That(contacts.MutedCollisionSubEmitters, Is.EqualTo(1));
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(0), Is.EqualTo(1f).Within(0.001f),
+                    "Birth burst cube sub-emitter must stay active.");
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(0f).Within(0.001f),
+                    "2D-collision/death flat puddle sub-emitter must be muted when depth-projected tracks are active.");
+
+                contacts.Clear();
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(1f).Within(0.001f),
+                    "Pooled sub-emitter probability must restore cleanly on Clear.");
+
+                // Deactivating a pooled host restores probability immediately during RetireDeferred2DLandings without needing Clear().
+                Assert.That(contacts.AddParticleHierarchy(hostGo, BloodFluidProfile.Oil), Is.True);
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(0f).Within(0.001f));
+                hostGo.SetActive(false);
+                contacts.RetireDeferred2DLandings();
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(1f).Within(0.001f),
+                    "Inactive pooled stream must restore muted sub-emitter probability immediately.");
+                Assert.That(contacts.TrackedMutedSubEmitters, Is.EqualTo(0));
+
+                // Destroyed host must be purged from mutedSubs on Refresh() so long sessions never leak dead entries.
+                hostGo.SetActive(true);
+                Assert.That(contacts.AddParticleHierarchy(hostGo, BloodFluidProfile.Oil), Is.True);
+                Assert.That(contacts.TrackedMutedSubEmitters, Is.EqualTo(1));
+                Object.DestroyImmediate(hostGo);
+                hostGo = null;
+                contacts.Refresh(1f);
+                Assert.That(contacts.TrackedMutedSubEmitters, Is.EqualTo(0),
+                    "Destroyed ParticleSystem must not leak dead MutedSub entries.");
+            }
+            finally
+            {
+                if (hostGo) Object.DestroyImmediate(hostGo);
+            }
+        }
+
+        [Test]
+        public void ThinUpperCatwalk_OccludesLowerStepBeneathIt_WhileHighCeilingDoesNot()
+        {
+            var room = new GameObject("ZE_ThinCatwalkRoom");
+            var opaqueMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+            try
+            {
+                // Thin upper catwalk slab y=[2.8..3.0] with BoxCollider, 2.0m above lower step y=[0.8..1.0], plus ceiling y=[7.0..8.0].
+                var catwalk = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                catwalk.name = "SM_Catwalk_Thin";
+                catwalk.transform.SetParent(room.transform, false);
+                catwalk.transform.position = new Vector3(0f, 2.9f, 0f);
+                catwalk.transform.localScale = new Vector3(12f, 0.2f, 4.0f);
+                catwalk.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                var lowerStep = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                lowerStep.name = "SM_LowerStep_01";
+                lowerStep.transform.SetParent(room.transform, false);
+                lowerStep.transform.position = new Vector3(0f, 0.9f, -3.5f);
+                lowerStep.transform.localScale = new Vector3(10f, 0.2f, 8.0f);
+                Object.DestroyImmediate(lowerStep.GetComponent<Collider>());
+                lowerStep.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                var ceiling = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                ceiling.name = "SM_Ceiling_01";
+                ceiling.transform.SetParent(room.transform, false);
+                ceiling.transform.position = new Vector3(0f, 7.5f, -3.5f);
+                ceiling.transform.localScale = new Vector3(14f, 1.0f, 12f);
+                Object.DestroyImmediate(ceiling.GetComponent<Collider>());
+                ceiling.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                Physics.SyncTransforms();
+                var probe = new BloodGeometryProbe();
+                probe.BindRoot(room.transform);
+                Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, 1.0f, 0f, 0, null, upperFloorY: 3.0f), Is.False,
+                    "Thin catwalk 2.0m above lower step must occlude the buried area beneath it.");
+                Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, 1.0f, -5.0f, 0, null, upperFloorY: 3.0f), Is.True,
+                    "High ceiling above upperFloorY must not occlude exposed foreground lower step.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(room);
+                Object.DestroyImmediate(opaqueMat);
+            }
+        }
+
+        [Test]
+        public void OversizedMergedChunkAndSideLowerPlatform_DoNotWidenWalkwayZOrTriggerLowerStepSpray()
+        {
+            var room = new GameObject("ZE_BridgeOversizedChunkRoom");
+            var opaqueMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+            try
+            {
+                // Real 4.8m-deep bridge slab at y=13.0, z=[-2.4..+2.4]
+                var bridge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                bridge.name = "F1_0010-mesh_S09_X0_012";
+                bridge.transform.SetParent(room.transform, false);
+                bridge.transform.position = new Vector3(0f, 12.85f, 0f);
+                bridge.transform.localScale = new Vector3(30f, 0.30f, 4.8f);
+                Object.DestroyImmediate(bridge.GetComponent<Collider>());
+                bridge.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                // Giant merged room chunk whose AABB top touches y=13.0 but spans 120m in Z -> must NOT widen walkway Z.
+                var giantChunk = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                giantChunk.name = "F1_0010-mesh_S05_X0_006";
+                giantChunk.transform.SetParent(room.transform, false);
+                giantChunk.transform.position = new Vector3(0f, 8.0f, 20f);
+                giantChunk.transform.localScale = new Vector3(120f, 10.0f, 120f);
+                Object.DestroyImmediate(giantChunk.GetComponent<Collider>());
+                giantChunk.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                // Lower one-way platform tucked under/behind bridge's front edge (b.min.z = -2.2 > upperMinZ - 0.25) -> NOT an exposed foreground step.
+                var underPlat = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                underPlat.name = "Plane (3)";
+                underPlat.transform.SetParent(room.transform, false);
+                underPlat.transform.position = new Vector3(0f, 9.0f, -1.0f);
+                underPlat.transform.localScale = new Vector3(8f, 0.2f, 2.4f);
+                Object.DestroyImmediate(underPlat.GetComponent<Collider>());
+                underPlat.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+
+                var probe = new BloodGeometryProbe();
+                Assert.That(probe.ProbeFloorColumn(room.transform, 0f, 13.0f, 0f, 0, 0, null, out float mn, out float mx),
+                    Is.EqualTo(BloodDeckProbeOutcome.Supported3D));
+                Assert.That(mn, Is.GreaterThanOrEqualTo(-2.4f), "Oversized 120m chunk must not pull floor minZ off the bridge.");
+                Assert.That(mx, Is.LessThanOrEqualTo(2.4f), "Oversized 120m chunk must not pull floor maxZ off the bridge.");
+
+                Assert.That(probe.TryFindLowerStepFrontZ(room.transform, new Vector3(0f, 14.0f, 0f), Vector2.right, 13.0f, mn, 0, null, out _, refreshCache: false),
+                    Is.False, "Platform not exposed in front of upper bridge edge must not trigger -8m lower-step spray.");
+
+                // BloodDepthBurst foreground drops must stay tightly bounded to bridge minZ when no lower step exists.
+                var burst = new BloodDepthBurst();
+                burst.Launch(new Vector3(0f, 14.0f, 0f), Vector2.right, 99u, 13.0f, hasValidFloor: true, floorMinZ: mn, floorMaxZ: mx);
+                float farthestFrontZ = 0f;
+                for (int i = 0; i < burst.ActiveCount; i++)
+                {
+                    var d = burst.Drops[i];
+                    Vector3 endPos = d.At(d.End);
+                    if (endPos.z < farthestFrontZ) farthestFrontZ = endPos.z;
+                }
+                Assert.That(farthestFrontZ, Is.GreaterThanOrEqualTo(mn - 0.15f),
+                    "Foreground airborne spray must not shoot far past bridge front edge into empty air.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(room);
+                Object.DestroyImmediate(opaqueMat);
+            }
+        }
+
+        [Test]
+        public void FloorSpread_WideZDistribution_StaysStrictlyWithinDeckBounds()
+        {
+            var burst = new BloodDepthBurst();
+            const float deckMinZ = -2.2f, deckMaxZ = 1.9f;
+            burst.Launch(new Vector3(0f, 1.0f, 0f), Vector2.right, 137u, 0f, hasValidFloor: true, floorMinZ: deckMinZ, floorMaxZ: deckMaxZ);
+            var floor = new BloodFloorImpacts();
+            var center = new Vector3(0.95f, 0f, 0f);
+            bool Span(float x, float fy, float rz, out float mn, out float mx) { mn = deckMinZ; mx = deckMaxZ; return true; }
+            floor.BuildSupportColumns(center, 0f, 0f, Span);
+            burst.ResolveFloorHits(p => floor.IsWorldPointSupported(center, p.x, p.z));
+            floor.Paint(burst, center, isHit: false, floorY: 0f);
+
+            Assert.That(floor.Impacts, Is.GreaterThanOrEqualTo(60), "Wide-Z death spray must register rich floor impacts.");
+            Assert.That(floor.PaintedMaxZ - floor.PaintedMinZ, Is.GreaterThan(3.0f), "Floor Z span must cover the verified deck depth.");
+            Assert.That(floor.PaintedMinZ, Is.GreaterThanOrEqualTo(deckMinZ - 0.001f), "Must never overhang front deck bound.");
+            Assert.That(floor.PaintedMaxZ, Is.LessThanOrEqualTo(deckMaxZ + 0.001f), "Must never overhang back deck bound.");
+        }
+
+        [Test]
+        public void BloodFluidTracks_MutesOilDeathPuddleSubEmitters_WithoutRetiringHostParticles()
+        {
+            var room = new GameObject("ZE_OilMuteModeRoom");
+            var hostGo = new GameObject("OilHostDefault");
+            var birthGo = new GameObject("Cube");
+            var deathGo = new GameObject("Blood");
+            birthGo.transform.SetParent(hostGo.transform, false);
+            deathGo.transform.SetParent(hostGo.transform, false);
+            using var ctx = new BloodVisualContext(BloodVisualResourcesLoader.Load()) { ResidueParent = room.transform };
+            try
+            {
+                var tracks = ctx.GetOrCreateFluidTracks(room.transform);
+                Assert.That(tracks.Contacts.Mute2DPuddleSubEmitters, Is.True);
+                Assert.That(tracks.Contacts.Defer2DLanding, Is.False);
+
+                var hostPs = hostGo.AddComponent<ParticleSystem>();
+                var birthPs = birthGo.AddComponent<ParticleSystem>();
+                var deathPs = deathGo.AddComponent<ParticleSystem>();
+                var col = hostPs.collision; col.enabled = true; col.type = ParticleSystemCollisionType.World; col.mode = ParticleSystemCollisionMode.Collision2D;
+                var sub = hostPs.subEmitters; sub.enabled = true;
+                sub.AddSubEmitter(birthPs, ParticleSystemSubEmitterType.Birth, ParticleSystemSubEmitterProperties.InheritNothing, 1f);
+                sub.AddSubEmitter(deathPs, ParticleSystemSubEmitterType.Death, ParticleSystemSubEmitterProperties.InheritNothing, 1f);
+
+                Assert.That(tracks.Contacts.AddParticleHierarchy(hostGo, BloodFluidProfile.Oil), Is.True);
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(0), Is.EqualTo(1f).Within(0.001f));
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(0f).Within(0.001f));
+
+                hostGo.SetActive(false);
+                tracks.Advance(0.05f, 0.05f);
+                Assert.That(hostPs.subEmitters.GetSubEmitterEmitProbability(1), Is.EqualTo(1f).Within(0.001f),
+                    "Pooled Oil host must restore muted Death sub-emitter immediately upon deactivation.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(hostGo);
+                Object.DestroyImmediate(room);
+            }
+        }
+
+        [Test]
+        public void DebrisPhysicsAndResidueTtl_SettlesSmoothly_AndAutoDissolvesAfterHold()
+        {
+            var room = new GameObject("ZE_DebrisTtlRoom");
+            var floor = new GameObject("Floor2D");
+            floor.transform.SetParent(room.transform, false);
+            floor.transform.position = new Vector3(0f, -0.5f, 0f);
+            floor.AddComponent<BoxCollider2D>().size = new Vector2(30f, 1f);
+            Physics2D.SyncTransforms();
+
+            var burstGo = new GameObject("BurstHost");
+            burstGo.transform.position = new Vector3(0f, 1.2f, 0f);
+            var view = burstGo.AddComponent<BloodBurstView>();
+            using var ctx = new BloodVisualContext(BloodVisualResourcesLoader.Load())
+            {
+                ResidueParent = room.transform,
+                TerrainMask = ~0,
+                WorldEnabled = true,
+                DebrisEnabled = true,
+                RetainResidue = true,
+                ResidueHoldSeconds = 2.0f,
+            };
+            try
+            {
+                view.Play(ctx, null, 73u, Vector2.one * PixelBloodInk.Unit, Vector2.right);
+                for (int i = 0; i < 60 && view.RetainedDebris == 0; i++)
+                    view.Advance(0.05f);
+
+                Assert.That(view.LandedDebris, Is.GreaterThan(0), "Debris must land under weighty bounce physics.");
+                Assert.That(view.RetainedDebris, Is.GreaterThan(0), "Settled debris must transfer to BloodResidueStore.");
+                Assert.That(BloodResidueStore.RetainedCount(ctx), Is.EqualTo(view.RetainedDebris));
+
+                var store = room.GetComponentInChildren<BloodResidueStore>(true);
+                Assert.That(store, Is.Not.Null);
+                // Advance past ResidueHoldSeconds (2.0s) -> transitions to retiring; advance past RetirementSeconds (1.6s) -> recycled cleanly.
+                store.Advance(2.1f);
+                Assert.That(BloodResidueStore.RetainedCount(ctx), Is.Zero);
+                Assert.That(BloodResidueStore.RetiringCount(ctx), Is.GreaterThan(0));
+
+                store.Advance(1.8f);
+                Assert.That(BloodResidueStore.RetiringCount(ctx), Is.Zero);
+                Assert.That(BloodResidueStore.RecycledCount(ctx), Is.EqualTo(view.RetainedDebris));
+            }
+            finally
+            {
+                Object.DestroyImmediate(burstGo);
                 Object.DestroyImmediate(room);
             }
         }

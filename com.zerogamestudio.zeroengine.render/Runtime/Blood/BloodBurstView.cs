@@ -63,7 +63,7 @@ namespace ZeroEngine.Render
             public MeshRenderer Renderer, RimRenderer;
             public MeshFilter Filter;
             public Vector3 Position, Velocity, Shape, AngularVelocity, SurfacePoint;
-            public Quaternion Rotation;
+            public Quaternion Rotation, LandRotation;
             public Vector2 SurfaceNormal;
             public float Radius, Life, Shade, ImpactAt, StrandLife, StrandLimit, StrandWidth;
             public int Bounces, Variant;
@@ -147,13 +147,14 @@ namespace ZeroEngine.Render
             int depthSign = random.Next(2) == 0 ? -1 : 1;
             for (int i = 0; i < jets.Length; i++)
             {
-                jets[i] = new Vector3((i - 1.5f + Next(-.45f, .45f)) * 4.2f + Next(-.6f, .6f), Next(5f, 8.2f),
-                    depthSign * (i % 2 == 0 ? -1 : 1) * Next(2.7f, 5.2f));
+                float jz = Next(3.2f, 6.2f);
+                jets[i] = new Vector3((i - 1.5f + Next(-.45f, .45f)) * 4.0f + Next(-.6f, .6f), Next(5f, 8.2f),
+                    depthSign * (i % 2 == 0 ? -1 : 1) * jz);
                 if (SprayDirection != Vector2.zero)
                 {
                     var across = new Vector2(-SprayDirection.y, SprayDirection.x);
-                    var forward = SprayDirection * Next(12.5f, 18f)
-                        + across * ((i - 1.5f + Next(-.45f, .45f)) * Next(2.1f, 2.9f)) + Vector2.up * Next(4.4f, 6.4f);
+                    var forward = SprayDirection * Next(10.5f, 15.0f)
+                        + across * ((i - 1.5f + Next(-.45f, .45f)) * Next(2.0f, 2.7f)) + Vector2.up * Next(4.4f, 6.4f);
                     jets[i].x = forward.x;
                     jets[i].y = forward.y;
                 }
@@ -181,9 +182,9 @@ namespace ZeroEngine.Render
                 drop.Radius = i < 24 ? node == 0 ? Next(.14f, .25f) : node < 3 ? Next(.06f, .11f) : Next(.025f, .058f) : Next(.025f, .05f);
                 drop.Position = transform.position + new Vector3(Next(-.17f, .17f), Next(-.05f, .16f), Next(-.7f, .45f));
                 drop.Velocity = i < 24
-                    ? jets[i / 6] * (.78f + node * .11f + Next(-.06f, .06f)) + new Vector3(Next(-1f, 1f), Next(-.6f, .6f), Next(-.5f, .5f))
-                    : new Vector3(Next(-7.5f, 7.5f), Next(3.5f, 7.5f), Next(-2.6f, 2.2f));
-                if (drop.Volume && node == 0) drop.Velocity.z *= 1.5f;
+                    ? jets[i / 6] * (.78f + node * .11f + Next(-.06f, .06f)) + new Vector3(Next(-1f, 1f), Next(-.6f, .6f), Next(-.8f, .8f))
+                    : new Vector3(Next(-6.8f, 6.8f), Next(3.5f, 7.5f), Next(-4.8f, 4.2f));
+                if (drop.Volume && node == 0) drop.Velocity.z *= 1.35f;
                 if (i < 24) drop.Position += jets[i / 6].normalized * node * Next(.025f, .06f);
                 drop.Life = Next(5f, 6.2f);
                 drop.Shade = drop.Volume ? Next(.76f, .94f) : node < 3 ? Next(.87f, 1f) : Next(.93f, 1f);
@@ -236,12 +237,15 @@ namespace ZeroEngine.Render
                 piece.Rim.gameObject.SetActive(false);
                 piece.Radius = bone ? Next(.12f, .19f) : Next(.14f, .23f);
                 piece.Position = transform.position + new Vector3(Next(-.12f,.12f), Next(.02f,.18f), Next(-.3f,.3f));
-                piece.Velocity = new Vector3(side * (i % 2 == 0 ? -1f : 1f) * Next(2.3f,6.8f) + Next(-1.1f,1.1f), Next(4.2f,8.4f), Next(-4f,4f));
-                piece.Velocity += new Vector3(SprayDirection.x, SprayDirection.y, 0f) * 3.5f;
+                float debrisZ = (i % 2 == 0 ? -1f : 1f) * Next(2.4f, 5.6f);
+                piece.Velocity = new Vector3(side * (i % 2 == 0 ? -1f : 1f) * Next(1.6f, 4.8f) + Next(-.8f, .8f), Next(3.4f, 6.6f), debrisZ);
+                piece.Velocity += new Vector3(SprayDirection.x * 2.6f, Mathf.Clamp(SprayDirection.y, -.4f, .8f) * 2.4f, 0f);
                 piece.Shape = bone ? new Vector3(Next(1.15f,1.8f), Next(.75f,1.15f), Next(.8f,1.3f))
                     : new Vector3(Next(.7f,1.3f), Next(.7f,1.1f), Next(.75f,1.35f));
                 piece.Rotation = Quaternion.Euler(Next(-70f,70f), Next(-180f,180f), Next(-100f,100f));
-                piece.AngularVelocity = new Vector3(Next(-220f,220f), Next(-200f,200f), Next(-180f,180f));
+                piece.LandRotation = piece.Rotation;
+                float spinMax = bone ? 310f : 220f;
+                piece.AngularVelocity = new Vector3(Next(-spinMax, spinMax), Next(-200f, 200f), Next(-spinMax, spinMax));
                 piece.Shade = Next(.9f,1f);
                 piece.Life = 12f; // Flight-only safety bound; grounded pieces move to room ownership.
                 piece.Volume = true;
@@ -317,8 +321,8 @@ namespace ZeroEngine.Render
             }
         }
 
-        // Adjust only stopped particles with a floor beneath them. Native flight, colour,
-        // collision settings and remaining lifetime stay intact; no emitter/module is edited.
+        // Adjust only stopped particles with a floor beneath them, spreading grounded blood naturally across
+        // the real 3D floor Z span while keeping native flight, colour, and ground buildup intact.
         public void RefreshGroundParticles()
         {
             GroundedAuthoredParticles = 0;
@@ -334,6 +338,7 @@ namespace ZeroEngine.Render
                 for (int i = 0; i < count; i++)
                 {
                     ref var particle = ref emitter.Buffer[i];
+                    if (particle.remainingLifetime <= 0f) continue;
                     if (!emitter.Landed.TryGetValue(particle.randomSeed, out var landed))
                     {
                         var velocity = space ? space.TransformVector(particle.velocity) : particle.velocity;
@@ -348,9 +353,7 @@ namespace ZeroEngine.Render
                         landed = new GroundParticle { Position = particle.position, Size = particle.startSize3D,
                             Rotation = particle.rotation3D, Surface = new Vector3(floor.point.x, floor.point.y, position.z),
                             Normal = floor.normal };
-                        // A few source-texel depth offsets break up the dense billboard line.
-                        uint lane = unchecked(particle.randomSeed * 747796405u + 2891336453u) >> 29;
-                        landed.Surface.z += (lane / 7f - .5f) * pixelWorldSize.y * 12f;
+                        landed.Surface.z = ResolveGroundedParticleZ(floor.point.x, floor.point.y, position.z, particle.randomSeed);
                         emitter.Landed.Add(particle.randomSeed, landed);
                     }
                     // Compress size extremes on the floor, retaining irregular small/large patches.
@@ -366,6 +369,38 @@ namespace ZeroEngine.Render
                 }
                 if (changed) particles.SetParticles(emitter.Buffer, count);
             }
+        }
+
+        private float ResolveGroundedParticleZ(float floorX, float floorY, float refZ, uint seed)
+        {
+            float zMin = refZ - pixelWorldSize.y * 6f, zMax = refZ + pixelWorldSize.y * 6f;
+            var probe = context?.GeometryProbe;
+            if (probe != null)
+            {
+                var outcome = probe.ProbeFloorColumn(context.ResidueParent, floorX, floorY, refZ,
+                    context.TerrainMask, context.ExcludedWallMask, context.IsExcludedBackdropRenderer,
+                    out float deckMinZ, out float deckMaxZ, refreshCache: true);
+                if (outcome == BloodDeckProbeOutcome.Supported3D)
+                {
+                    zMin = Mathf.Max(deckMinZ, refZ - 4.6f);
+                    zMax = Mathf.Min(deckMaxZ, refZ + 3.4f);
+                }
+                else if (outcome == BloodDeckProbeOutcome.No3DGeometry)
+                {
+                    zMin = refZ - 4.2f;
+                    zMax = refZ + 2.5f;
+                }
+                else
+                {
+                    zMin = refZ - 0.04f;
+                    zMax = refZ + 0.04f;
+                }
+            }
+            if (zMax < zMin) return refZ;
+            uint h = unchecked(seed * 747796405u + 2891336453u);
+            h ^= h >> 16;
+            float u = (h & 65535u) / 65535f;
+            return Mathf.Lerp(zMin, zMax, u);
         }
 
         private void RestoreGroundParticles()
@@ -456,9 +491,10 @@ namespace ZeroEngine.Render
         private void Move(ref Drop drop, float delta)
         {
             drop.Rotation = Quaternion.Euler(drop.AngularVelocity * delta) * drop.Rotation;
-            float drag = Mathf.Exp(-delta * 1.1f);
+            bool isDebris = drop.Kind != 0;
+            float drag = Mathf.Exp(-delta * (isDebris ? .35f : 1.1f));
             drop.Velocity.x *= drag; drop.Velocity.z *= drag;
-            drop.Velocity.y -= 16f * delta;
+            drop.Velocity.y -= (isDebris ? 24f : 16f) * delta;
             var travel = drop.Velocity * delta;
             var xy = new Vector2(travel.x, travel.y);
             float distance = xy.magnitude;
@@ -481,32 +517,82 @@ namespace ZeroEngine.Render
             var normal = surface.normal;
             drop.Position = new Vector3(surface.centroid.x + normal.x * .004f,
                 surface.centroid.y + normal.y * .004f, drop.Position.z + travel.z * surface.fraction);
-            Vector2 rebound = Vector2.Reflect(new Vector2(drop.Velocity.x, drop.Velocity.y), normal)
-                * (drop.Kind == 2 ? .27f : drop.Kind == 1 ? .11f : .14f);
-            drop.Velocity = new Vector3(rebound.x, rebound.y, drop.Velocity.z * .25f);
-            if (drop.Kind != 0 && normal.y < .55f) return;
-            if (drop.Bounces < 2 && drop.Radius > .12f && rebound.sqrMagnitude > .55f) return;
+            if (isDebris)
+            {
+                if (!ApplyDebrisBounce(ref drop, normal, surface.point)) return;
+            }
+            else
+            {
+                Vector2 rebound = Vector2.Reflect(new Vector2(drop.Velocity.x, drop.Velocity.y), normal) * .14f;
+                drop.Velocity = new Vector3(rebound.x, rebound.y, drop.Velocity.z * .25f);
+                if (drop.Bounces < 2 && drop.Radius > .12f && rebound.sqrMagnitude > .55f) return;
+            }
+            SettleDrop(ref drop, normal, surface.point);
+        }
+
+        private bool ApplyDebrisBounce(ref Drop drop, Vector2 normal, Vector2 point)
+        {
+            bool bone = drop.Kind == 2;
+            var v2 = new Vector2(drop.Velocity.x, drop.Velocity.y);
+            float vn = Vector2.Dot(v2, normal);
+            var vt = v2 - normal * vn;
+            float restitution = bone ? .42f : .22f;
+            float tangentKeep = bone ? .72f : .56f;
+            var rebound = vt * tangentKeep - normal * (vn * restitution);
+            float vz = drop.Velocity.z * (bone ? .62f : .50f);
+            if (normal.y >= .55f)
+            {
+                float clampedZ = ClampToDeckZ(point.x, point.y, drop.Position.z);
+                if (Mathf.Abs(clampedZ - drop.Position.z) > .01f) { drop.Position.z = clampedZ; vz = 0f; }
+            }
+            drop.Velocity = new Vector3(rebound.x, rebound.y, vz);
+            float spinKeep = bone ? .58f : .40f;
+            float rollZ = -vt.x * (bone ? 95f : 65f);
+            drop.AngularVelocity = new Vector3(drop.AngularVelocity.x * spinKeep, drop.AngularVelocity.y * spinKeep,
+                Mathf.Lerp(drop.AngularVelocity.z * spinKeep, rollZ, .55f));
+            if (normal.y < .55f) return false;
+            if (drop.Bounces >= 4) return true;
+            return Mathf.Abs(vn * restitution) < 1.15f && (drop.Bounces >= (bone ? 2 : 1) || vt.sqrMagnitude < 1.4f);
+        }
+
+        private void SettleDrop(ref Drop drop, Vector2 normal, Vector2 point)
+        {
             drop.Settled = true;
-            if (drop.Kind == 0) { LandedDrops++; context.SettledCount++; }
+            float yaw = drop.Kind == 0 ? drop.AngularVelocity.y : drop.Rotation.eulerAngles.y;
+            drop.AngularVelocity = Vector3.zero;
+            if (drop.Kind == 0) { LandedDrops++; context.SettledCount++; drop.Filter.sharedMesh = resources.PuddleMeshFor(drop.Variant); }
             else LandedDebris++;
-            drop.SurfacePoint = new Vector3(surface.point.x, surface.point.y, drop.Position.z);
+            float settledZ = normal.y >= .55f ? ClampToDeckZ(point.x, point.y, drop.Position.z) : drop.Position.z;
+            drop.SurfacePoint = new Vector3(point.x, point.y, settledZ);
             drop.SurfaceNormal = normal;
+            drop.LandRotation = drop.Rotation;
             drop.Position = drop.SurfacePoint + new Vector3(normal.x, normal.y, 0f) * .006f;
-            if (drop.Kind == 0) drop.Filter.sharedMesh = resources.PuddleMeshFor(drop.Variant);
             drop.Rotation = Quaternion.FromToRotation(Vector3.up, new Vector3(normal.x, normal.y, 0f)) *
-                Quaternion.Euler(drop.Kind == 2 ? 90f : 0f, drop.AngularVelocity.y, 0f);
+                Quaternion.Euler(drop.Kind == 2 ? 90f : 0f, yaw, 0f);
+        }
+
+        private float ClampToDeckZ(float x, float y, float z)
+        {
+            if (context?.GeometryProbe == null) return z;
+            var outcome = context.GeometryProbe.ProbeFloorColumn(context.ResidueParent, x, y, transform.position.z,
+                context.TerrainMask, context.ExcludedWallMask, context.IsExcludedBackdropRenderer,
+                out float deckMinZ, out float deckMaxZ, refreshCache: true);
+            if (outcome == BloodDeckProbeOutcome.Supported3D) return Mathf.Clamp(z, deckMinZ, deckMaxZ);
+            if (outcome == BloodDeckProbeOutcome.No3DGeometry) return Mathf.Clamp(z, transform.position.z - 4.2f, transform.position.z + 2.5f);
+            return transform.position.z;
         }
 
         private void Draw(ref Drop drop, float age)
         {
-            float fade = drop.Kind == 0 ? FadeAt(drop.Life) : 1f;
+            float fade = FadeAt(drop.Life);
             drop.Body.position = drop.Position;
             if (drop.Kind != 0)
             {
+                float settleT = drop.Settled ? Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - drop.ImpactAt) / .18f)) : 0f;
                 var shape = drop.Shape;
-                if (drop.Settled && drop.Kind == 1) shape.y *= .65f;
+                if (drop.Settled && drop.Kind == 1) shape.y *= Mathf.Lerp(1f, .72f, settleT);
                 drop.Body.localScale = shape * drop.Radius;
-                drop.Body.rotation = drop.Rotation;
+                drop.Body.rotation = drop.Settled ? Quaternion.Slerp(drop.LandRotation, drop.Rotation, settleT) : drop.Rotation;
                 if (drop.Settled)
                 {
                     var extents = Vector3.Scale(drop.Filter.sharedMesh.bounds.extents, drop.Body.localScale);

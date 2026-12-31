@@ -11,6 +11,9 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
         _PigmentColor ("Fluid pigment RGB and respect-global-ink A", Vector) = (1,0.012,0.016,1)
         _FlightProgress ("Time of flight", Float) = -1
         _Trail ("Velocity trail in pixels, width, breakup", Vector) = (0,0,0,0)
+        [HideInInspector] _CullMode ("Cull Mode", Float) = 0
+        [HideInInspector] _ZTestMode ("ZTest Mode", Float) = 4
+        [HideInInspector] _ProjParams ("BoxMinY BoxHeight IsWall EdgeDrip", Vector) = (0,1,0,0)
     }
     SubShader
     {
@@ -20,23 +23,24 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
         {
             Tags { "LightMode"="UniversalForward" }
             Blend SrcAlpha OneMinusSrcAlpha
-            Cull Off
+            Cull [_CullMode]
             Offset -2,-2
             ZWrite Off
-            ZTest LEqual
+            ZTest [_ZTestMode]
             HLSLPROGRAM
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_fog
             #pragma target 3.0
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             float _ZeroBloodPalette;
 
             TEXTURE2D(_Ink);
             SAMPLER(sampler_Ink);
             CBUFFER_START(UnityPerMaterial)
-                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail, _PigmentColor;
+                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail, _PigmentColor, _ProjParams;
                 float4 _Ink_TexelSize;
                 float _FlightProgress;
             CBUFFER_END
@@ -47,6 +51,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 float2 uv : TEXCOORD0;
                 float3 world : TEXCOORD1;
                 float fogFactor : TEXCOORD2;
+                float viewZ : TEXCOORD3;
                 half4 color : COLOR;
             };
 
@@ -60,6 +65,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 o.pos = TransformWorldToHClip(o.world);
                 o.uv = uv;
                 o.fogFactor = ComputeFogFactor(o.pos.z);
+                o.viewZ = TransformWorldToView(o.world).z;
                 o.color = color;
                 return o;
             }
@@ -81,6 +87,114 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 return pigment.rgb * tone;
             }
 
+            half4 FragDepthProjected(Varyings i, bool isInk)
+            {
+                float2 screenUV = GetNormalizedScreenSpaceUV(i.pos);
+                float rawDepth = SampleSceneDepth(screenUV);
+                #if UNITY_REVERSED_Z
+                    clip(rawDepth - 0.00001);
+                #else
+                    clip(0.99999 - rawDepth);
+                #endif
+
+                float3 worldPos;
+                if (unity_OrthoParams.w > 0.5)
+                {
+                    #if UNITY_REVERSED_Z
+                        float ortho01 = 1.0 - rawDepth;
+                    #else
+                        float ortho01 = rawDepth;
+                    #endif
+                    float sceneEyeDepth = lerp(_ProjectionParams.y, _ProjectionParams.z, ortho01);
+                    float3 camFwd = -UNITY_MATRIX_V[2].xyz;
+                    worldPos = i.world + camFwd * (sceneEyeDepth + i.viewZ);
+                }
+                else
+                {
+                    float sceneEyeDepth = LinearEyeDepth(rawDepth, _ZBufferParams);
+                    float vertEyeDepth = max(0.0001, -i.viewZ);
+                    worldPos = _WorldSpaceCameraPos + (i.world - _WorldSpaceCameraPos) * (sceneEyeDepth / vertEyeDepth);
+                }
+
+                float3 localPos = TransformWorldToObject(worldPos);
+                clip(0.5 - abs(localPos));
+
+                float3 worldNormal = normalize(cross(ddx(worldPos), ddy(worldPos)) + float3(0.0, 1e-6, 0.0));
+                float3 viewDir = GetWorldSpaceViewDir(worldPos);
+                if (dot(worldNormal, viewDir) < 0.0) worldNormal = -worldNormal;
+
+                float arrival = _FlightProgress >= 0.0 ? _FlightProgress : _DecalParams.w;
+                float4 drop = 0;
+                float wallDepth = 0.0;
+
+                if (_ProjParams.z > 0.5)
+                {
+                    clip(min(worldPos.xy - _WallClipRect.xy, _WallClipRect.zw - worldPos.xy));
+                    float3 localNormal = normalize(TransformWorldToObjectNormal(worldNormal));
+                    clip(-localNormal.z - 0.16);
+                    clip(worldNormal.y + 0.45);
+                    float2 wallUv = localPos.xy + 0.5;
+                    drop = SAMPLE_TEXTURE2D(_Ink, sampler_Ink, wallUv);
+                    clip(drop.a - 0.01);
+                    clip(arrival - drop.g);
+                    clip(_DecalTiming.z - drop.b);
+                    wallDepth = max(0.0, _WallDepthParams.x);
+                }
+                else
+                {
+                    float boxMinY = _ProjParams.x;
+                    float boxHeight = max(0.05, _ProjParams.y);
+                    if (worldNormal.y >= 0.42)
+                    {
+                        float2 floorUv = localPos.xz + 0.5;
+                        drop = SAMPLE_TEXTURE2D(_Ink, sampler_Ink, floorUv);
+                        clip(drop.a - 0.01);
+                        clip(arrival - drop.g);
+                        float landedY = boxMinY + drop.b * boxHeight;
+                        clip(0.48 - abs(worldPos.y - landedY));
+                    }
+                    else
+                    {
+                        clip(_ProjParams.w - 0.01);
+                        clip(worldNormal.y + 0.35);
+                        float2 horizN = normalize(worldNormal.xz + float2(1e-5, 0.0));
+                        float3 in1 = TransformWorldToObject(worldPos - float3(horizN.x, 0.0, horizN.y) * 0.095);
+                        float4 edgeDrop = (max(abs(in1.x), abs(in1.z)) <= 0.5) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, in1.xz + 0.5) : 0;
+                        if (edgeDrop.a < 0.01)
+                        {
+                            float3 in2 = TransformWorldToObject(worldPos - float3(horizN.x, 0.0, horizN.y) * 0.195);
+                            edgeDrop = (max(abs(in2.x), abs(in2.z)) <= 0.5) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, in2.xz + 0.5) : 0;
+                        }
+                        clip(edgeDrop.a - 0.01);
+                        clip(arrival - edgeDrop.g);
+                        float edgeTopY = boxMinY + edgeDrop.b * boxHeight;
+                        float below = edgeTopY - worldPos.y;
+                        float faceCoord = abs(horizN.x) > abs(horizN.y) ? worldPos.z : worldPos.x;
+                        float colCell = floor(faceCoord * 16.0);
+                        float h = Grain(float2(colCell, floor(edgeTopY * 4.0) + _DecalParams.y));
+                        float maxRun = (h > 0.38 ? lerp(0.24, 0.78, (h - 0.38) / 0.62) : 0.08) * _DecalTiming.z;
+                        clip(below + 0.02);
+                        clip(maxRun - below);
+                        float rowCell = floor(worldPos.y * 16.0);
+                        float tip = saturate(below / max(0.06, maxRun));
+                        clip(0.90 - tip * 0.35 * Grain(float2(colCell, rowCell)));
+                        drop = edgeDrop;
+                    }
+                }
+
+                float fadeEnd = _WallDepthParams.w > 0.5 ? _WallDepthParams.w : 18.0;
+                float nearShoulder = 1.0 - smoothstep(2.0, fadeEnd, wallDepth);
+                float depthDim = lerp(0.56, 1.0, nearShoulder);
+                float depthAlpha = lerp(0.68, 1.0, nearShoulder);
+                bool isOil = _PigmentColor.a < 0.5;
+                float baseTone = isOil ? lerp(0.78, 0.52, drop.r) : lerp(0.56, 0.30, drop.r);
+                float tone = baseTone * lerp(1.0, 0.72, _DecalTiming.x) * depthDim;
+                float alpha = _DecalTiming.y * drop.a * depthAlpha;
+                float surfaceFog = ComputeFogFactor(TransformWorldToHClip(worldPos).z);
+                half3 col = MixFog(ResolveFluidColor(tone, (half4)_PigmentColor, isInk), surfaceFog);
+                return half4(col, saturate(alpha));
+            }
+
             half4 Frag(Varyings i) : SV_Target
             {
                 float2 uv = saturate(i.uv);
@@ -88,6 +202,9 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 float tone = 0.39;
                 int kind = (int)round(_DecalParams.x);
                 bool isInk = (_WallDepthParams.z > 0.5) || (_WallDepthParams.z >= -0.5 && _ZeroBloodPalette > 0.5);
+
+                if (kind == 6)
+                    return FragDepthProjected(i, isInk);
 
                 if (kind == 5)
                 {
@@ -111,8 +228,8 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     float nearShoulder = 1.0 - smoothstep(2.0, fadeEnd, wallDepth);
                     float depthDim = lerp(0.56, 1.0, nearShoulder);
                     float depthAlpha = lerp(0.68, 1.0, nearShoulder);
-                    // Wet spots deepen together as their deposits overlap.
-                    tone = lerp(0.34, 0.16, drop.r) * lerp(1.0, 0.68, _DecalTiming.x) * depthDim;
+                    // Match flying droplet brightness on fresh impact so spray and landed pixels read as one seamless substance.
+                    tone = lerp(0.56, 0.30, drop.r) * lerp(1.0, 0.72, _DecalTiming.x) * depthDim;
                     alpha *= drop.a * depthAlpha;
                 }
                 else if (kind == 2)

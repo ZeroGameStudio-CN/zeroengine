@@ -28,6 +28,8 @@ namespace ZeroEngine.Render
         public bool WorldEnabled {get;set;}
         public bool DebrisEnabled {get;set;} = true;
         public bool RetainResidue {get;set;} = true;
+        /// <summary>Seconds settled flesh/bone chunks stay on the floor before smoothly sinking and pixel-dissolving (&lt;= 0 disables auto-TTL).</summary>
+        public float ResidueHoldSeconds {get;set;} = 7.5f;
         public float WallProbeMaxDistance {get;set;} = 6.5f;
         public float WallDepthFadeEnd {get;set;} = 5.6f;
         public bool WallProbeFallbackOffsets {get;set;}

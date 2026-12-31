@@ -60,20 +60,20 @@ namespace ZeroEngine.Render
         }
     }
 
-    // Ballistic 3D fluid spray (death 134 drops / hit up to 32 drops) feeding airborne flight, wall, and floor impacts.
+    // Ballistic 3D fluid spray (death 202 drops / hit up to 40 drops) feeding airborne flight, wall, and floor impacts.
     public sealed class BloodDepthBurst
     {
         public const float Reach = 15f;
-        public const float Foreground = 2.4f;
-        public const float HitForeground = 1.8f;
-        public const float Duration = 0.68f;
+        public const float Foreground = 9.0f;
+        public const float HitForeground = 2.8f;
+        public const float Duration = 0.72f;
         public const float HitDuration = 0.54f;
         public const float Gravity = 17.5f;
         public const int BaseDeathCount = 106;
-        public const int DeathFloorFanCount = 28;
+        public const int DeathFloorFanCount = 96;
         public const int Count = BaseDeathCount + DeathFloorFanCount;
-        public const int HitFloorFanCount = 6;
-        public const int HitMaxCount = 32;
+        public const int HitFloorFanCount = 14;
+        public const int HitMaxCount = 40;
 
         public struct Drop
         {
@@ -110,7 +110,7 @@ namespace ZeroEngine.Render
             return (t > 0.001f && vy - Gravity * t <= -0.05f) ? t : float.PositiveInfinity;
         }
 
-        public void Launch(Vector3 origin, Vector2 direction, uint seed, float groundY, bool hasValidFloor = true, float floorMinZ = -2.2f, float floorMaxZ = 2.8f)
+        public void Launch(Vector3 origin, Vector2 direction, uint seed, float groundY, bool hasValidFloor = true, float floorMinZ = -4.4f, float floorMaxZ = 4.4f)
         {
             state = unchecked(seed * 747796405u + 2891336453u); if (state == 0) state = 1;
             IsHit = false; ActiveCount = hasValidFloor ? Count : BaseDeathCount; FlightDuration = Duration;
@@ -118,38 +118,59 @@ namespace ZeroEngine.Render
             float sign = Mathf.Abs(direction.x) > 0.05f ? Mathf.Sign(direction.x) : (Next() < 0.5f ? -1f : 1f);
             float pitch = Mathf.Clamp(direction.y, -1f, 1f);
 
+            float zLo = hasValidFloor ? Mathf.Max(origin.z - 8.8f, floorMinZ) : origin.z - 2.4f;
+            float zHi = hasValidFloor ? Mathf.Min(origin.z + 5.2f, floorMaxZ) : origin.z + 2.4f;
+            if (zHi < zLo + 0.10f) { zLo = origin.z - 0.5f; zHi = origin.z + 0.5f; }
+            float frontReach = hasValidFloor ? Mathf.Clamp(origin.z - zLo, 1.35f, Foreground) : 2.6f;
+            float frontVzScale = Mathf.Clamp(frontReach / 6.2f, 0.30f, 1.0f);
+
             for (int i = 0; i < BaseDeathCount; i++)
             {
-                bool front = i >= 90, mist = i >= 52;
+                bool front = i >= 74, mist = i >= 52;
                 float lane = i < 22 ? -0.36f : i < 40 ? 0.13f : i < 52 ? 0.65f : 0.21f;
                 float spread = lane + (Next() + Next() - 1f) * (mist ? 2.1f : 0.71f);
                 float vy = 5.1f + 3.4f * pitch + spread * 1.85f + (Next() + Next() - 1f) * (mist ? 5.5f : 2.4f);
                 float vx = sign * (4.8f + 5.3f * spread);
-                float vz = front ? -Mathf.Lerp(2.15f, 6.2f, Next()) : Mathf.Lerp(11.0f, 35.5f, Next());
-                float life = Mathf.Lerp(0.36f, Duration, Next());
-                float limit = (front ? Foreground : Reach) / Mathf.Abs(vz);
+                float vz = front ? -Mathf.Lerp(2.4f, 10.5f, Next()) * frontVzScale : Mathf.Lerp(10.0f, 34.5f, Next());
+                float life = Mathf.Lerp(0.42f, Duration, Next());
+                float limit = (front ? frontReach : Reach) / Mathf.Abs(vz);
                 float toFloor = hasValidFloor ? SolveDownwardFloorTime(origin.y, vy, groundY) : float.PositiveInfinity;
                 InitDrop(ref Drops[i], origin, new Vector3(vx, vy, vz), mist ? 0.5f : Mathf.Lerp(0.57f, 1.16f, Next()), life, limit, toFloor);
             }
 
             if (!hasValidFloor) return;
-            float zLo = Mathf.Max(origin.z - 2.2f, floorMinZ), zHi = Mathf.Min(origin.z + 2.8f, floorMaxZ);
-            if (zHi < zLo + 0.10f) { zLo = origin.z - 0.5f; zHi = origin.z + 0.5f; }
+            bool multiTierFront = zLo < origin.z - 5.5f;
+            const int coreCount = 16;
             for (int k = 0; k < DeathFloorFanCount; k++)
             {
-                bool front = k < (DeathFloorFanCount * 45) / 100;
-                float u = Mathf.Pow(Next(), 0.72f);
-                float targetZ = front ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), u) : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), u);
-                float strata = (k + Next()) / DeathFloorFanCount;
-                float targetX = origin.x + sign * Mathf.Lerp(0.18f, 2.35f, strata) + (Next() + Next() - 1f) * 0.80f;
-                float ft = Mathf.Lerp(0.22f, 0.55f, Next());
+                bool front = multiTierFront ? (k % 5 != 1 && k % 5 != 3) : (k % 5 != 1 && k % 5 != 4);
+                float targetZ, targetX, rad;
+                if (k < coreCount)
+                {
+                    float coreLo = Mathf.Max(zLo, origin.z - 1.35f), coreHi = Mathf.Min(zHi, origin.z + 1.05f);
+                    float cu = (k + Next()) / coreCount;
+                    targetZ = Mathf.Lerp(coreLo, coreHi, cu);
+                    targetX = origin.x + sign * Mathf.Lerp(0.15f, 1.65f, (k + 0.5f) / coreCount) + (Next() + Next() - 1f) * 0.35f;
+                    rad = Mathf.Lerp(0.76f, 1.16f, Next());
+                }
+                else
+                {
+                    int idx = k - coreCount, span = DeathFloorFanCount - coreCount;
+                    float u = multiTierFront
+                        ? Mathf.Lerp(0.14f, 1.0f, Mathf.Pow(Next(), front ? 0.58f : 0.66f))
+                        : Mathf.Lerp(0.12f, 0.98f, Mathf.Pow(Next(), front ? 0.68f : 0.78f));
+                    targetZ = front ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), u) : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), u);
+                    float strata = (idx + Next()) / span;
+                    targetX = origin.x + sign * Mathf.Lerp(0.10f, 3.15f, strata) + (Next() + Next() - 1f) * 1.05f;
+                    rad = idx < 44 ? Mathf.Lerp(0.82f, 1.22f, Next()) : Mathf.Lerp(0.60f, 0.96f, Next());
+                }
+                float ft = Mathf.Lerp(0.24f, 0.62f, Next());
                 Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
-                float rad = k < 10 ? Mathf.Lerp(0.76f, 1.12f, Next()) : Mathf.Lerp(0.50f, 0.84f, Next());
                 InitDrop(ref Drops[BaseDeathCount + k], origin, vel, rad, Mathf.Min(Duration, ft + 0.04f), float.PositiveInfinity, ft);
             }
         }
 
-        public void LaunchHit(Vector3 origin, Vector2 direction, uint seed, float groundY, float intensity = 0.45f, bool hasValidFloor = true, float floorMinZ = -1.2f, float floorMaxZ = 1.6f)
+        public void LaunchHit(Vector3 origin, Vector2 direction, uint seed, float groundY, float intensity = 0.45f, bool hasValidFloor = true, float floorMinZ = -1.5f, float floorMaxZ = 1.8f)
         {
             state = unchecked(seed * 277803737u + 1442695041u); if (state == 0) state = 1;
             IsHit = true;
@@ -175,17 +196,17 @@ namespace ZeroEngine.Render
             }
 
             if (floorCount <= 0) return;
-            float zLo = Mathf.Max(origin.z - 1.2f, floorMinZ), zHi = Mathf.Min(origin.z + 1.6f, floorMaxZ);
+            float zLo = Mathf.Max(origin.z - 1.5f, floorMinZ), zHi = Mathf.Min(origin.z + 1.8f, floorMaxZ);
             if (zHi < zLo + 0.10f) { zLo = origin.z - 0.35f; zHi = origin.z + 0.35f; }
             for (int k = 0; k < floorCount && baseCount + k < ActiveCount; k++)
             {
-                float targetZ = k < 3
+                float targetZ = (k & 1) == 0
                     ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), Mathf.Pow(Next(), 0.8f))
                     : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), Mathf.Pow(Next(), 0.8f));
-                float targetX = origin.x + sign * Mathf.Lerp(0.25f, 1.55f, Next()) + (Next() - 0.5f) * 0.45f;
-                float ft = Mathf.Lerp(0.16f, 0.40f, Next());
+                float targetX = origin.x + sign * Mathf.Lerp(0.22f, 1.75f, Next()) + (Next() - 0.5f) * 0.55f;
+                float ft = Mathf.Lerp(0.16f, 0.42f, Next());
                 Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
-                InitDrop(ref Drops[baseCount + k], origin, vel, Mathf.Lerp(0.50f, 0.80f, Next()), Mathf.Min(HitDuration, ft + 0.03f), float.PositiveInfinity, ft);
+                InitDrop(ref Drops[baseCount + k], origin, vel, Mathf.Lerp(0.54f, 0.86f, Next()), Mathf.Min(HitDuration, ft + 0.03f), float.PositiveInfinity, ft);
             }
         }
 
@@ -363,10 +384,10 @@ namespace ZeroEngine.Render
         }
     }
 
-    // 96x88 (6m x 5.5m) 16-PPU horizontal floor arrival rasterizer with strict per-pixel XZ support trim.
+    // 128x192 (8m x 12m) 16-PPU depth-projected floor & multi-tier step arrival rasterizer (B encodes landed surface Y).
     public sealed class BloodFloorImpacts
     {
-        public const int Width = 96, Depth = 88;
+        public const int Width = 128, Depth = 192;
         public readonly Color32[] Cells = new Color32[Width * Depth];
         private readonly bool[] colSupported = new bool[Width];
         private readonly float[] colMinZ = new float[Width], colMaxZ = new float[Width];
@@ -378,13 +399,16 @@ namespace ZeroEngine.Render
         public float PaintedMinZ { get; private set; }
         public float PaintedMaxZ { get; private set; }
 
-        private void Deposit(int x, int z, int weight, int arrival, int maxAlpha = 248)
+        public static byte EncodeHeightByte(float y, float boxMinY, float boxHeight) =>
+            (byte)Mathf.Clamp(Mathf.RoundToInt((y - boxMinY) / Mathf.Max(0.05f, boxHeight) * 255f), 1, 255);
+
+        private void Deposit(int x, int z, int weight, int arrival, byte encodedY = 0, int maxAlpha = 248)
         {
             if ((uint)x >= Width || (uint)z >= Depth) return;
             ref var c = ref Cells[z * Width + x];
             c.g = (byte)(c.a == 0 ? arrival : Mathf.Min(c.g, arrival));
             c.r = (byte)Mathf.Min(255, c.r + weight);
-            c.b = 0;
+            if (c.a == 0 || encodedY > c.b) c.b = encodedY;
             c.a = (byte)Mathf.Min(maxAlpha, 166 + c.r / 2);
         }
 
@@ -407,7 +431,45 @@ namespace ZeroEngine.Render
             return wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix];
         }
 
+        private void DepositFloorDrop(in BloodDepthBurst.Drop d, int ix, int iz, int arrival, bool isHit, byte encodedY = 0)
+        {
+            int weight = isHit ? (d.Radius <= 0.55f ? 52 : 84) : (d.Radius <= 0.58f ? 78 : 124);
+            int maxAlpha = isHit ? 222 : 248;
+            Deposit(ix, iz, weight, arrival, encodedY, maxAlpha);
+            Impacts++;
+
+            var horiz = new Vector2(d.Velocity.x, d.Velocity.z);
+            float hMag = horiz.magnitude;
+            if (!isHit && d.Radius > 0.56f && hMag > 0.5f)
+            {
+                var dir = horiz / hMag;
+                int streak = d.Radius > 0.92f ? 4 : d.Radius > 0.72f ? 3 : 2;
+                for (int s = 1; s <= streak; s++) Deposit(ix + Mathf.RoundToInt(dir.x * s), iz + Mathf.RoundToInt(dir.y * s), weight * 3 / 4, arrival, encodedY, maxAlpha);
+                if (d.Radius > 0.72f)
+                {
+                    int px = Mathf.RoundToInt(-dir.y), pz = Mathf.RoundToInt(dir.x);
+                    Deposit(ix + px, iz + pz, weight * 2 / 3, arrival, encodedY, maxAlpha);
+                    if (d.Radius > 0.86f)
+                    {
+                        Deposit(ix - px, iz - pz, weight * 2 / 3, arrival, encodedY, maxAlpha);
+                        Deposit(ix + Mathf.RoundToInt(dir.x) + px, iz + Mathf.RoundToInt(dir.y) + pz, weight / 2, arrival, encodedY, maxAlpha);
+                    }
+                }
+            }
+            else if (isHit && d.Radius > 0.76f && hMag > 0.8f)
+            {
+                var dir = horiz / hMag;
+                Deposit(ix + Mathf.RoundToInt(dir.x), iz + Mathf.RoundToInt(dir.y), weight / 2, arrival, encodedY, 212);
+            }
+        }
+
         public void Paint(BloodDepthBurst burst, Vector3 floorCenter, bool isHit, float floorY = 0f, BloodGeometryProbe.FloorPointProbe exactPoint = null)
+        {
+            PaintUnifiedVolume(burst, floorCenter, isHit, floorY, floorY, floorY - 0.5f, 1.0f, burst != null ? burst.FlightDuration : 0.6f, exactPoint, null);
+        }
+
+        public void PaintUnifiedVolume(BloodDepthBurst burst, Vector3 floorCenter, bool isHit, float floorY, float renderFloorY, float boxMinY, float boxHeight,
+            float flightDuration, BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
         {
             Array.Clear(Cells, 0, Cells.Length);
             Impacts = VisiblePixels = TrimmedPixels = 0;
@@ -415,8 +477,7 @@ namespace ZeroEngine.Render
             PaintedMaxX = PaintedMaxZ = float.NegativeInfinity;
             if (burst == null) return;
 
-            float dur = Mathf.Max(0.05f, burst.FlightDuration);
-            float halfW = Width * 0.5f, halfD = Depth * 0.5f;
+            float dur = Mathf.Max(0.05f, flightDuration), halfW = Width * 0.5f, halfD = Depth * 0.5f;
             for (int i = 0; i < burst.ActiveCount; i++)
             {
                 var d = burst.Drops[i];
@@ -425,35 +486,16 @@ namespace ZeroEngine.Render
                 int ix = Mathf.FloorToInt((p.x - floorCenter.x) * PixelBloodInk.Ppu + halfW);
                 int iz = Mathf.FloorToInt((p.z - floorCenter.z) * PixelBloodInk.Ppu + halfD);
                 if ((uint)ix >= Width || (uint)iz >= Depth) continue;
-
-                int arrival = Mathf.Clamp(Mathf.CeilToInt(d.End / dur * 254f), 1, 254);
-                int weight = isHit ? (d.Radius <= 0.55f ? 52 : 84) : (d.Radius <= 0.55f ? 66 : 112);
-                int maxAlpha = isHit ? 222 : 248;
-                Deposit(ix, iz, weight, arrival, maxAlpha);
-                Impacts++;
-
-                var horiz = new Vector2(d.Velocity.x, d.Velocity.z);
-                float hMag = horiz.magnitude;
-                if (!isHit && d.Radius > 0.56f && hMag > 0.6f)
-                {
-                    var dir = horiz / hMag;
-                    int streak = d.Radius > 0.88f ? 3 : 2;
-                    for (int s = 1; s <= streak; s++) Deposit(ix + Mathf.RoundToInt(dir.x * s), iz + Mathf.RoundToInt(dir.y * s), weight * 2 / 3, arrival, maxAlpha);
-                    if (d.Radius > 0.82f)
-                    {
-                        int px = Mathf.RoundToInt(-dir.y), pz = Mathf.RoundToInt(dir.x);
-                        Deposit(ix + px, iz + pz, weight / 2, arrival, maxAlpha);
-                        if (d.Radius > 0.96f) Deposit(ix - px, iz - pz, weight / 2, arrival, maxAlpha);
-                    }
-                }
-                else if (isHit && d.Radius > 0.76f && hMag > 0.8f)
-                {
-                    var dir = horiz / hMag;
-                    Deposit(ix + Mathf.RoundToInt(dir.x), iz + Mathf.RoundToInt(dir.y), weight / 2, arrival, 212);
-                }
+                float surfaceY = Mathf.Abs(p.y - floorY) <= 0.22f ? renderFloorY : p.y;
+                DepositFloorDrop(in d, ix, iz, Mathf.Clamp(Mathf.CeilToInt(d.End / dur * 254f), 1, 254), isHit, EncodeHeightByte(surfaceY, boxMinY, boxHeight));
             }
+            TrimUnifiedCells(floorCenter, floorY, renderFloorY, boxMinY, boxHeight, upperPoint, lowerPoint);
+        }
 
-            float halfU = PixelBloodInk.Unit * 0.5f;
+        private void TrimUnifiedCells(Vector3 floorCenter, float floorY, float renderFloorY, float boxMinY, float boxHeight,
+            BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
+        {
+            float halfW = Width * 0.5f, halfD = Depth * 0.5f, halfU = PixelBloodInk.Unit * 0.5f;
             for (int iz = 0; iz < Depth; iz++)
             {
                 float wz = floorCenter.z + (iz + 0.5f - halfD) * PixelBloodInk.Unit;
@@ -463,13 +505,22 @@ namespace ZeroEngine.Render
                     int idx = row + ix;
                     if (Cells[idx].a == 0) continue;
                     float wx = floorCenter.x + (ix + 0.5f - halfW) * PixelBloodInk.Unit;
-                    if (!colSupported[ix] || wz - halfU < colMinZ[ix] || wz + halfU > colMaxZ[ix] || (exactPoint != null && !exactPoint(wx, floorY, wz)))
-                    { Cells[idx] = default; TrimmedPixels++; continue; }
+                    float cellY = boxMinY + (Cells[idx].b / 255f) * boxHeight;
+                    bool supported = IsUnifiedCellSupported(ix, wx, wz, cellY, floorY, renderFloorY, halfU, upperPoint, lowerPoint);
+                    if (!supported) { Cells[idx] = default; TrimmedPixels++; continue; }
                     VisiblePixels++;
                     if (wx < PaintedMinX) PaintedMinX = wx; if (wx > PaintedMaxX) PaintedMaxX = wx;
                     if (wz < PaintedMinZ) PaintedMinZ = wz; if (wz > PaintedMaxZ) PaintedMaxZ = wz;
                 }
             }
+        }
+
+        private bool IsUnifiedCellSupported(int ix, float wx, float wz, float cellY, float floorY, float renderFloorY, float halfU,
+            BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
+        {
+            if (Mathf.Abs(cellY - renderFloorY) <= 0.26f)
+                return colSupported[ix] && wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix] && (upperPoint == null || upperPoint(wx, floorY, wz));
+            return lowerPoint == null || lowerPoint(wx, cellY, wz);
         }
     }
 }

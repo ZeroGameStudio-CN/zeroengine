@@ -187,6 +187,7 @@ namespace ZeroEngine.Render
         public const int FloorPatchLimit = 10, PatchGridW = 16, PatchGridD = 16;
 
         private struct StreamSource { public ParticleSystem Stream; public float Time; public BloodFluidProfile Fluid; }
+        private struct MutedSub { public ParticleSystem Host; public int Index; public float OriginalProbability; }
         private struct WetZone { public Vector3 Pos; public float Radius, HalfZ, ReadyAt, ExpiresAt; public BloodFluidProfile Fluid; public bool Active; }
         private sealed class FloorPatch
         {
@@ -196,16 +197,22 @@ namespace ZeroEngine.Render
         }
 
         private readonly StreamSource[] streams = new StreamSource[StreamLimit];
+        private readonly List<MutedSub> mutedSubs = new(16);
         private readonly WetZone[] zones = new WetZone[ZoneLimit];
         private readonly FloorPatch[] patches = new FloorPatch[FloorPatchLimit];
         private readonly ParticleSystem.Particle[] buffer = new ParticleSystem.Particle[1024];
         private int streamCur, zoneCur, patchCur;
 
+        public bool Defer2DLanding { get; set; }
+        public bool Mute2DPuddleSubEmitters { get; set; }
         public int Active { get; private set; }
         public int ActiveZones { get; private set; }
         public int ActiveFloorPatches { get; private set; }
         public int PeakSamples { get; private set; }
         public int LastHits { get; private set; }
+        public int Retired2DParticles { get; private set; }
+        public int MutedCollisionSubEmitters { get; private set; }
+        public int TrackedMutedSubEmitters => mutedSubs.Count;
 
         public bool AddParticleHierarchy(GameObject root, BloodFluidProfile fluid)
         {
@@ -222,8 +229,96 @@ namespace ZeroEngine.Render
             if (!ps || !ps.collision.enabled || ps.collision.mode != ParticleSystemCollisionMode.Collision2D) return false;
             int idx = -1;
             for (int i = 0; i < StreamLimit; i++) { if (streams[i].Stream == ps) { idx = i; break; } if (!streams[i].Stream && idx < 0) idx = i; }
-            streams[idx < 0 ? streamCur++ % StreamLimit : idx] = new StreamSource { Stream = ps, Time = ps.time, Fluid = fluid };
+            int slot = idx < 0 ? streamCur++ % StreamLimit : idx;
+            if (streams[slot].Stream && streams[slot].Stream != ps) RestoreMutedSubEmittersFor(streams[slot].Stream);
+            streams[slot] = new StreamSource { Stream = ps, Time = ps.time, Fluid = fluid };
+            if (Defer2DLanding || Mute2DPuddleSubEmitters) MuteCollisionSubEmitters(ps);
             return true;
+        }
+
+        private void MuteCollisionSubEmitters(ParticleSystem ps)
+        {
+            var sub = ps.subEmitters;
+            if (!sub.enabled) return;
+            for (int k = 0; k < sub.subEmittersCount; k++)
+            {
+                var st = sub.GetSubEmitterType(k);
+                if (st != ParticleSystemSubEmitterType.Collision && st != ParticleSystemSubEmitterType.Death) continue;
+                var child = sub.GetSubEmitterSystem(k);
+                if (!child) continue;
+                float orig = sub.GetSubEmitterEmitProbability(k);
+                if (orig <= 0.0001f) continue;
+                mutedSubs.Add(new MutedSub { Host = ps, Index = k, OriginalProbability = orig });
+                sub.SetSubEmitterEmitProbability(k, 0f);
+                MutedCollisionSubEmitters++;
+                child.Clear(true);
+            }
+        }
+
+        private void RestoreMutedSubEmittersFor(ParticleSystem ps)
+        {
+            for (int i = mutedSubs.Count - 1; i >= 0; i--)
+            {
+                var m = mutedSubs[i];
+                if (!m.Host) { mutedSubs.RemoveAt(i); continue; }
+                if (m.Host != ps) continue;
+                RestoreSubEntry(in m);
+                mutedSubs.RemoveAt(i);
+            }
+        }
+
+        private void PurgeDeadMutedSubEmitters()
+        {
+            for (int i = mutedSubs.Count - 1; i >= 0; i--)
+                if (!mutedSubs[i].Host) mutedSubs.RemoveAt(i);
+        }
+
+        public void RestoreAllMutedSubEmitters()
+        {
+            for (int i = mutedSubs.Count - 1; i >= 0; i--) RestoreSubEntry(mutedSubs[i]);
+            mutedSubs.Clear();
+        }
+
+        private static void RestoreSubEntry(in MutedSub m)
+        {
+            if (!m.Host) return;
+            var sub = m.Host.subEmitters;
+            if (m.Index >= 0 && m.Index < sub.subEmittersCount)
+                sub.SetSubEmitterEmitProbability(m.Index, m.OriginalProbability);
+        }
+
+        public void RetireDeferred2DLandings()
+        {
+            if (!Defer2DLanding && !Mute2DPuddleSubEmitters) return;
+            for (int si = 0; si < StreamLimit; si++)
+            {
+                ref var s = ref streams[si];
+                var ps = s.Stream;
+                if (!ps) { s = default; continue; }
+                if (!ps.gameObject.activeInHierarchy || (!ps.isPlaying && ps.particleCount == 0))
+                { RestoreMutedSubEmittersFor(ps); s = default; continue; }
+                if (Defer2DLanding && ps.particleCount > 0) RetireStream2DLandings(ps);
+            }
+            PurgeDeadMutedSubEmitters();
+        }
+
+        private void RetireStream2DLandings(ParticleSystem ps)
+        {
+            var cfg = ps.main;
+            Transform sp = cfg.simulationSpace == ParticleSystemSimulationSpace.Local ? ps.transform : cfg.simulationSpace == ParticleSystemSimulationSpace.Custom ? cfg.customSimulationSpace : null;
+            int n = ps.GetParticles(buffer);
+            bool changed = false;
+            for (int i = 0; i < n; i++)
+            {
+                ref var p = ref buffer[i];
+                if (p.remainingLifetime <= 0.04f || p.startLifetime - p.remainingLifetime < 0.08f) continue;
+                Vector3 vel = sp ? sp.TransformVector(p.velocity) : p.velocity;
+                if (vel.sqrMagnitude > 0.16f) continue;
+                p.remainingLifetime = 0.04f;
+                changed = true;
+                Retired2DParticles++;
+            }
+            if (changed) ps.SetParticles(buffer, n);
         }
 
         public void AddZone(Vector3 pos, float radius, float duration, float now, BloodFluidProfile fluid, float halfZ = 0.75f, float readyDelay = 0f)
@@ -243,7 +338,8 @@ namespace ZeroEngine.Render
             zones[free < 0 ? zoneCur++ % ZoneLimit : free] = new WetZone { Pos = pos, Radius = r, HalfZ = hz, ReadyAt = ready, ExpiresAt = exp, Fluid = fluid, Active = true };
         }
 
-        public void RegisterOwnedFloorPatch(int slot, Vector3 center, float floorY, BloodFloorImpacts stain, float flightDur, float emitNow, float expAt, BloodFluidProfile fluid)
+        public void RegisterOwnedFloorPatch(int slot, Vector3 center, float floorY, BloodFloorImpacts stain, float flightDur, float emitNow, float expAt, BloodFluidProfile fluid,
+            float boxMinY = 0f, float boxHeight = 0f, float renderFloorY = 0f)
         {
             if ((uint)slot >= FloorPatchLimit || stain == null || stain.VisiblePixels == 0 || !float.IsFinite(floorY) || !float.IsFinite(emitNow) || !float.IsFinite(expAt) || expAt <= emitNow) return;
             var fp = patches[slot] ??= new FloorPatch();
@@ -251,6 +347,7 @@ namespace ZeroEngine.Render
             fp.ExpiresAt = expAt; fp.Fluid = fluid; fp.HasCellMask = true; fp.Active = true;
             Array.Fill(fp.CellReadyAt, float.PositiveInfinity);
             float dur = Mathf.Max(0.05f, flightDur);
+            bool filterY = boxHeight > 0.05f;
             for (int iz = 0; iz < BloodFloorImpacts.Depth; iz++)
             {
                 int gz = Mathf.Clamp(Mathf.FloorToInt(((iz + 0.5f) / BloodFloorImpacts.Depth) * PatchGridD), 0, PatchGridD - 1), row = iz * BloodFloorImpacts.Width;
@@ -258,6 +355,7 @@ namespace ZeroEngine.Render
                 {
                     var cell = stain.Cells[row + ix];
                     if (cell.a == 0) continue;
+                    if (filterY && Mathf.Abs(boxMinY + (cell.b / 255f) * boxHeight - renderFloorY) > 0.35f) continue;
                     int ci = gz * PatchGridW + Mathf.Clamp(Mathf.FloorToInt(((ix + 0.5f) / BloodFloorImpacts.Width) * PatchGridW), 0, PatchGridW - 1);
                     float ready = emitNow + (cell.g / 254f) * dur;
                     if (ready < fp.CellReadyAt[ci]) fp.CellReadyAt[ci] = ready;
@@ -285,15 +383,17 @@ namespace ZeroEngine.Render
             for (int i = 0; i < StreamLimit; i++)
             {
                 ref var s = ref streams[i];
-                if (!s.Stream) continue;
-                if (!s.Stream.gameObject.activeInHierarchy || s.Stream.time < s.Time || (!s.Stream.isPlaying && s.Stream.particleCount == 0)) { s = default; continue; }
+                if (!s.Stream) { s = default; continue; }
+                if (!s.Stream.gameObject.activeInHierarchy || s.Stream.time < s.Time || (!s.Stream.isPlaying && s.Stream.particleCount == 0))
+                { RestoreMutedSubEmittersFor(s.Stream); s = default; continue; }
                 s.Time = s.Stream.time; Active++;
             }
+            PurgeDeadMutedSubEmitters();
             for (int i = 0; i < ZoneLimit; i++) if (zones[i].Active) { if (now >= zones[i].ExpiresAt) zones[i].Active = false; else ActiveZones++; }
             for (int i = 0; i < FloorPatchLimit; i++) if (patches[i] != null && patches[i].Active) { if (now >= patches[i].ExpiresAt) patches[i].Active = false; else ActiveFloorPatches++; }
         }
 
-        public void Clear() { Array.Clear(streams, 0, streams.Length); Array.Clear(zones, 0, zones.Length); RevokeAllFloorPatches(); Active = ActiveZones = ActiveFloorPatches = LastHits = 0; }
+        public void Clear() { RestoreAllMutedSubEmitters(); Array.Clear(streams, 0, streams.Length); Array.Clear(zones, 0, zones.Length); RevokeAllFloorPatches(); Active = ActiveZones = ActiveFloorPatches = LastHits = 0; }
 
         public static bool ReachesShoe(float x, float y, float radius, float speedSq, float age, float rem)
             => age >= 0.07f && rem > 0.025f && speedSq <= 0.04f && Mathf.Abs(x) <= radius + 0.20f && y >= -0.04f && y <= radius + 0.075f;
@@ -355,14 +455,16 @@ namespace ZeroEngine.Render
         public const int BackAirRenderQueue = 2920, BackShoeDropRenderQueue = 2925, FrontShoeDropRenderQueue = 3008, FrontAirRenderQueue = 3010;
         public const int DeathSlotCount = 6, HitSlotCount = 4, SlotLimit = DeathSlotCount + HitSlotCount, PrintSlots = 32, DropSlots = 40;
         public const float DefaultFootprintLife = 3.5f;
-        private const float DepthSplitEps = 0.05f, FloorLift = 0.006f, DeathHold = 12f, DeathFade = 3.5f, HitHold = 5f, HitFade = 2f;
+        private const int StepSlotCount = 3;
+        private const float DepthSplitEps = 0.05f, DeathHold = 12f, DeathFade = 3.5f, HitHold = 5f, HitFade = 2f;
 
         public delegate bool SurfaceProbe(Vector3 origin, float reach, out float z, out Vector3 normal, out Quaternion rot, out Vector4 clip);
 
         private static readonly Vector4 UnclippedRect = new(-100000f, -100000f, 100000f, 100000f);
         private static readonly int FlightId = Shader.PropertyToID("_FlightProgress"), ParamsId = Shader.PropertyToID("_DecalParams"),
             TimingId = Shader.PropertyToID("_DecalTiming"), WallClipId = Shader.PropertyToID("_WallClipRect"), WallDepthId = Shader.PropertyToID("_WallDepthParams"),
-            QuadSizeId = Shader.PropertyToID("_QuadSize"), PigmentId = Shader.PropertyToID("_PigmentColor"), TrailId = Shader.PropertyToID("_Trail"), InkId = Shader.PropertyToID("_Ink");
+            QuadSizeId = Shader.PropertyToID("_QuadSize"), PigmentId = Shader.PropertyToID("_PigmentColor"), TrailId = Shader.PropertyToID("_Trail"), InkId = Shader.PropertyToID("_Ink"),
+            CullModeId = Shader.PropertyToID("_CullMode"), ZTestModeId = Shader.PropertyToID("_ZTestMode"), ProjParamsId = Shader.PropertyToID("_ProjParams");
 
         private sealed class Cloud
         {
@@ -370,7 +472,7 @@ namespace ZeroEngine.Render
             public readonly BloodDepthBurst Burst = new();
             public BloodFluidProfile Fluid = BloodFluidProfile.Blood;
             public Color32 VertexPigment;
-            public float Age = -1f, OriginZ, Hold, Fade, WallDepth, FadeEnd, DirX;
+            public float Age = -1f, OriginZ, Hold, Fade, WallDepth, FadeEnd, DirX, MaxDropEnd;
             public bool IsHit;
             public MeshRenderer WallRenderer, FloorRenderer;
             public Material WallMat, FloorMat;
@@ -386,7 +488,7 @@ namespace ZeroEngine.Render
         private readonly BloodVisualContext context;
         private readonly Transform root;
         private readonly bool ownsRoot;
-        private readonly Mesh quad, backMesh, frontMesh;
+        private readonly Mesh quad, volumeCube, backMesh, frontMesh;
         private readonly Texture2D soleTex;
         private readonly Material printMat, backDropMat, frontDropMat, backAirMat, frontAirMat;
         private readonly MeshRenderer backAirRenderer, frontAirRenderer;
@@ -394,6 +496,7 @@ namespace ZeroEngine.Render
         private readonly Mark[] marks = new Mark[PrintSlots + DropSlots];
         private readonly BloodWallImpacts wallScratch = new();
         private readonly BloodFloorImpacts floorScratch = new();
+        private readonly float[] stepTierScratch = new float[StepSlotCount];
         private readonly MaterialPropertyBlock props = new();
         private readonly List<Vector3> backVerts = new(2048), frontVerts = new(768);
         private readonly List<Vector2> backUv = new(2048), frontUv = new(768);
@@ -415,6 +518,7 @@ namespace ZeroEngine.Render
         public int WallImpacts { get; private set; }
         public int WallRuns { get; private set; }
         public int FloorReceivers { get; private set; }
+        public int LowerStepReceivers { get; private set; }
         public int FloorImpacts { get; private set; }
         public int FloorTrimmedPixels { get; private set; }
         public float LastFloorSpanZ { get; private set; }
@@ -446,6 +550,7 @@ namespace ZeroEngine.Render
             quad = new Mesh { name = "Fluid mark 16", hideFlags = HideFlags.HideAndDontSave,
                 vertices = new[] { new Vector3(-0.5f, -0.5f), new Vector3(0.5f, -0.5f), new Vector3(0.5f, 0.5f), new Vector3(-0.5f, 0.5f) },
                 uv = new[] { Vector2.zero, Vector2.right, Vector2.one, Vector2.up }, triangles = new[] { 0, 2, 1, 0, 3, 2 } };
+            volumeCube = CreateVolumeCubeMesh();
             backMesh = new Mesh { name = "Fluid air 16 (back)", hideFlags = HideFlags.HideAndDontSave }; backMesh.MarkDynamic();
             frontMesh = new Mesh { name = "Fluid air 16 (front)", hideFlags = HideFlags.HideAndDontSave }; frontMesh.MarkDynamic();
 
@@ -457,8 +562,29 @@ namespace ZeroEngine.Render
             frontAirMat = MakeMat(pixel16Shader, "Fluid air (front)", FrontAirRenderQueue); frontAirMat.SetVector(ParamsId, new Vector4(5f, 0f, 0f, 1f));
             backAirRenderer = MakeRenderer("Moving fluid back", backMesh, backAirMat, "Background", 20);
             frontAirRenderer = MakeRenderer("Moving fluid front", frontMesh, frontAirMat, "Particles", 5);
+            Contacts.Mute2DPuddleSubEmitters = depthEnabled;
             RefreshPalette(owner != null && owner.UseInkPalette);
         }
+
+        private static Mesh CreateVolumeCubeMesh() => new()
+        {
+            name = "Fluid decal volume 16",
+            hideFlags = HideFlags.HideAndDontSave,
+            vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(-0.5f, 0.5f, -0.5f), new Vector3(0.5f, 0.5f, -0.5f), new Vector3(0.5f, -0.5f, -0.5f),
+                new Vector3(0.5f, -0.5f, 0.5f), new Vector3(0.5f, 0.5f, 0.5f), new Vector3(-0.5f, 0.5f, 0.5f), new Vector3(-0.5f, -0.5f, 0.5f),
+            },
+            triangles = new[]
+            {
+                0, 1, 2, 0, 2, 3, // -Z front
+                4, 5, 6, 4, 6, 7, // +Z back
+                7, 6, 1, 7, 1, 0, // -X left
+                3, 2, 5, 3, 5, 4, // +X right
+                1, 6, 5, 1, 5, 2, // +Y top
+                7, 0, 3, 7, 3, 4, // -Y bottom
+            },
+        };
 
         private static Material MakeMat(Shader sh, string name, int queue) => new(sh) { name = name, hideFlags = HideFlags.HideAndDontSave, renderQueue = queue };
         private static Vector4 ToVec(Color c) => new(c.r, c.g, c.b, c.a);
@@ -476,7 +602,13 @@ namespace ZeroEngine.Render
             return r;
         }
 
-        public void SetDepthEnabled(bool enabled) { if (depthEnabled != enabled) { depthEnabled = enabled; if (!enabled) ClearClouds(); } }
+        public void SetDepthEnabled(bool enabled)
+        {
+            if (depthEnabled == enabled) return;
+            depthEnabled = enabled;
+            Contacts.Mute2DPuddleSubEmitters = enabled;
+            if (!enabled) { Contacts.RestoreAllMutedSubEmitters(); ClearClouds(); }
+        }
 
         public void RefreshPalette(bool isInk)
         {
@@ -534,10 +666,26 @@ namespace ZeroEngine.Render
             }
             bool PointProbe(float wx, float fy, float wz) => probe == null || probe.IsFloorPixelSupported(room, wx, fy, wz, origin.z, terrainMask, exclMask, isExcl, refreshCache: false);
 
-            EmitResolved(origin, direction, ++sequence, hasFloor, hasFloor ? fHit.y : origin.y - 1.35f, hasFloor ? new Vector3(fNorm.x, fNorm.y, 0f) : Vector3.up,
+            float floorY = hasFloor ? fHit.y : origin.y - 1.35f;
+            float renderFloorY = floorY;
+            bool hasLowerSteps = false;
+            float lowerMinZ = origin.z - 2.0f;
+            if (hasFloor && probe != null)
+            {
+                if (probe.TryResolveVisualFloorTopY(room, origin.x, floorY, origin.z, exclMask, isExcl, out float visY, refreshCache: false))
+                    renderFloorY = Mathf.Max(floorY, visY);
+                if (isDeath)
+                {
+                    float upperMinZ = SpanProbe(origin.x, floorY, origin.z, out float uMin, out _) ? uMin : origin.z - 1.5f;
+                    hasLowerSteps = probe.TryFindLowerStepFrontZ(room, origin, direction, floorY, upperMinZ, exclMask, isExcl, out lowerMinZ, refreshCache: false);
+                }
+            }
+
+            EmitResolved(origin, direction, ++sequence, hasFloor, floorY, renderFloorY, hasLowerSteps, lowerMinZ,
                 isDeath, intensity, fluid, context?.GameplayNow != null ? context.GameplayNow() : Time.time,
                 foundWall, isSideWall, wallCenter, wallNormal, wallRot, wallClip, sideMinZ, sideMaxZ, maxDist, DefaultFadeEnd,
-                isSideWall ? null : (SurfaceProbe)ProbeBackdrop, hasFloor ? (BloodGeometryProbe.FloorSpanProbe)SpanProbe : null, hasFloor ? (BloodGeometryProbe.FloorPointProbe)PointProbe : null);
+                isSideWall ? null : (SurfaceProbe)ProbeBackdrop, hasFloor ? (BloodGeometryProbe.FloorSpanProbe)SpanProbe : null, hasFloor ? (BloodGeometryProbe.FloorPointProbe)PointProbe : null,
+                room, exclMask, isExcl);
         }
 
         public void EmitSprayWithProbes(Vector3 origin, Vector2 direction, uint seed, bool hasValidFloor, float floorY, bool isDeath, float intensity,
@@ -549,14 +697,15 @@ namespace ZeroEngine.Render
             bool found = false; Vector3 center = default, normal = Vector3.back; Quaternion rot = Quaternion.identity; Vector4 clip = UnclippedRect;
             if (wallProbe != null && wallProbe(sample, BloodDepthBurst.Reach, out float z, out normal, out rot, out clip) && z - origin.z > 0.08f && z - origin.z <= BloodDepthBurst.Reach)
             { center = new Vector3(sample.x, sample.y, z) + normal * 0.045f; found = true; }
-            EmitResolved(origin, direction, seed, hasValidFloor, floorY, Vector3.up, isDeath, intensity, fluid, now,
-                found, false, center, normal, rot, clip, float.NegativeInfinity, float.PositiveInfinity, BloodDepthBurst.Reach, DefaultFadeEnd, wallProbe, spanProbe, pointProbe);
+            EmitResolved(origin, direction, seed, hasValidFloor, floorY, floorY, false, origin.z - 2.0f, isDeath, intensity, fluid, now,
+                found, false, center, normal, rot, clip, float.NegativeInfinity, float.PositiveInfinity, BloodDepthBurst.Reach, DefaultFadeEnd, wallProbe, spanProbe, pointProbe, null, 0, null);
         }
 
         private void EmitResolved(
-            Vector3 origin, Vector2 dir, uint seed, bool hasFloor, float floorY, Vector3 floorNormal, bool isDeath, float intensity, BloodFluidProfile fluid, float now,
+            Vector3 origin, Vector2 dir, uint seed, bool hasFloor, float floorY, float renderFloorY, bool hasLowerSteps, float lowerMinZ, bool isDeath, float intensity, BloodFluidProfile fluid, float now,
             bool foundWall, bool isSideWall, Vector3 wallCenter, Vector3 wallNormal, Quaternion wallRot, Vector4 wallClip, float sideMinZ, float sideMaxZ,
-            float maxDist, float fadeEnd, SurfaceProbe backdropProbe, BloodGeometryProbe.FloorSpanProbe spanProbe, BloodGeometryProbe.FloorPointProbe pointProbe)
+            float maxDist, float fadeEnd, SurfaceProbe backdropProbe, BloodGeometryProbe.FloorSpanProbe spanProbe, BloodGeometryProbe.FloorPointProbe pointProbe,
+            Transform room, int exclMask, Func<Renderer, bool> isExcl)
         {
             int idx = !isDeath ? DeathSlotCount + (hitCur++ % HitSlotCount) : (deathCur++ % DeathSlotCount);
             var c = clouds[idx] ??= new Cloud { SlotIndex = idx };
@@ -565,13 +714,19 @@ namespace ZeroEngine.Render
             c.Hold = c.IsHit ? HitHold : DeathHold; c.Fade = c.IsHit ? HitFade : DeathFade;
             c.Age = 0f; c.OriginZ = origin.z; c.DirX = dir.x; c.WallDepth = 0f; c.FadeEnd = fadeEnd; liveClouds = true;
 
-            float minZ = isDeath ? origin.z - 2.2f : origin.z - 1.2f, maxZ = isDeath ? origin.z + 2.8f : origin.z + 1.6f;
+            float minZ = isDeath ? (hasLowerSteps ? Mathf.Max(origin.z - 8.2f, lowerMinZ) : origin.z - 5.8f) : origin.z - 2.4f;
+            float maxZ = isDeath ? origin.z + 4.6f : origin.z + 2.4f;
             float sMin = 0f, sMax = 0f;
             bool verified = hasFloor && spanProbe != null && spanProbe(origin.x, floorY, origin.z, out sMin, out sMax);
-            if (verified) { minZ = Mathf.Max(minZ, sMin); maxZ = Mathf.Min(maxZ, sMax); }
+            if (verified)
+            {
+                minZ = hasLowerSteps ? Mathf.Min(sMin, minZ) : Mathf.Max(minZ, sMin);
+                maxZ = Mathf.Min(maxZ, sMax);
+            }
 
             if (isDeath) c.Burst.Launch(origin, dir, seed, floorY, hasFloor, minZ, maxZ);
             else c.Burst.LaunchHit(origin, dir, seed, floorY, intensity, hasFloor, minZ, maxZ);
+            c.MaxDropEnd = c.Burst.FlightDuration;
             LatestBurst = c.Burst; LastDepth = 0f;
 
             if (foundWall) AttachWall(c, origin, dir, isDeath, isSideWall, wallCenter, wallNormal, wallRot, wallClip, sideMinZ, sideMaxZ, floorY, maxDist, fadeEnd, backdropProbe);
@@ -579,19 +734,21 @@ namespace ZeroEngine.Render
             {
                 float sign = Mathf.Abs(dir.x) > 0.05f ? Mathf.Sign(dir.x) : 1f;
                 float cx = PixelBloodInk.Snap(origin.x + sign * (isDeath ? 0.95f : 0.65f));
-                float cz = verified ? PixelBloodInk.Snap(Mathf.Clamp((minZ + maxZ) * 0.5f, origin.z - 1.25f, origin.z + 1.25f)) : PixelBloodInk.Snap(origin.z);
-                AttachFloor(c, new Vector3(cx, floorY, cz), floorY, floorNormal, origin.z, dir.x, isDeath, fadeEnd, now, spanProbe, pointProbe);
+                AttachFloorVolume(c, origin, cx, floorY, renderFloorY, verified, sMin, sMax, minZ, maxZ, dir.x, isDeath, hasLowerSteps, fadeEnd, now, spanProbe, pointProbe, room, exclMask, isExcl);
             }
         }
 
-        private void EnsureReceiver(ref MeshRenderer r, ref Material m, ref Texture2D tex, string name, int w, int h, int queue, string layer, int order)
+        private void EnsureVolumeReceiver(ref MeshRenderer r, ref Material m, ref Texture2D tex, string name, int w, int h, int queue, string layer, int order)
         {
             if (r) return;
             m = MakeMat(backAirMat.shader, name, queue);
             tex = new Texture2D(w, h, TextureFormat.RGBA32, false, true) { name = name, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave };
-            m.SetTexture(InkId, tex); m.SetVector(ParamsId, new Vector4(1f, 0f, 0f, 1f));
+            m.SetTexture(InkId, tex);
+            m.SetVector(ParamsId, new Vector4(6f, 1f, 0f, 1f));
+            m.SetFloat(CullModeId, (float)CullMode.Front);
+            m.SetFloat(ZTestModeId, (float)CompareFunction.GreaterEqual);
             m.SetVector(QuadSizeId, new Vector4(w * PixelBloodInk.Unit, h * PixelBloodInk.Unit, 0f, 0f));
-            r = MakeRenderer(name, quad, m, layer, order);
+            r = MakeRenderer(name, volumeCube, m, layer, order);
         }
 
         private void AttachWall(Cloud c, Vector3 origin, Vector2 dir, bool isDeath, bool isSideWall, Vector3 wallCenter, Vector3 wallNormal, Quaternion wallRot,
@@ -633,45 +790,119 @@ namespace ZeroEngine.Render
                 if (alive == 0) return;
             }
 
-            EnsureReceiver(ref c.WallRenderer, ref c.WallMat, ref c.WallTex, "Wall fluid impact", BloodWallImpacts.Width, BloodWallImpacts.Height, WallRenderQueue, "Background", 10);
+            EnsureVolumeReceiver(ref c.WallRenderer, ref c.WallMat, ref c.WallTex, "Wall fluid impact", BloodWallImpacts.Width, BloodWallImpacts.Height, WallRenderQueue, "Background", 10);
             c.WallTex.SetPixels32(wallScratch.Cells); c.WallTex.Apply(false, false);
-            c.WallRenderer.transform.SetPositionAndRotation(wallCenter, wallRot); c.WallRenderer.transform.localScale = new Vector3(qW, qH, 1f);
             float wd = Mathf.Max(0f, wallCenter.z - origin.z); c.WallDepth = wd;
+            float volDepth = Mathf.Min(3.4f, Mathf.Max(0.75f, wd - 0.55f) * 2f);
+            c.WallRenderer.transform.SetPositionAndRotation(wallCenter, wallRot);
+            c.WallRenderer.transform.localScale = new Vector3(qW, qH, volDepth);
             c.WallMat.SetVector(WallClipId, clip);
             c.WallMat.SetVector(WallDepthId, new Vector4(wd, Mathf.Clamp01(wd / Mathf.Max(5.5f, fadeEnd)), paletteOverride, fadeEnd));
             c.WallMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
+            c.WallMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex + 1f, 0f, 1f));
+            c.WallMat.SetVector(ProjParamsId, new Vector4(0f, 1f, 1f, 0f));
             c.WallMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dir.x)); c.WallMat.SetFloat(FlightId, 0f);
             c.WallRenderer.enabled = true;
             LastDepth = wd; WallImpacts += wallScratch.Impacts; WallRuns += wallScratch.Runs; if (isDeath) DeathWalls++; else HitWalls++;
         }
 
-        private void AttachFloor(Cloud c, Vector3 center, float floorY, Vector3 floorNormal, float refZ, float dirX, bool isDeath, float fadeEnd, float now,
-            BloodGeometryProbe.FloorSpanProbe spanProbe, BloodGeometryProbe.FloorPointProbe pointProbe)
+        private void AttachFloorVolume(Cloud c, Vector3 origin, float cx, float floorY, float renderFloorY, bool verified, float sMin, float sMax, float minZ, float maxZ,
+            float dirX, bool isDeath, bool hasLowerSteps, float fadeEnd, float now, BloodGeometryProbe.FloorSpanProbe spanProbe, BloodGeometryProbe.FloorPointProbe pointProbe,
+            Transform room, int exclMask, Func<Renderer, bool> isExcl)
         {
-            floorScratch.BuildSupportColumns(center, floorY, refZ, spanProbe);
-            c.Burst.ResolveFloorHits(p => floorScratch.IsWorldPointSupported(center, p.x, p.z) && (pointProbe == null || pointProbe(p.x, floorY, p.z)));
-            if (c.Burst.FloorHitCount == 0) return;
-            floorScratch.Paint(c.Burst, center, !isDeath, floorY, pointProbe);
+            Vector3 probeCenter = new(cx, floorY, PixelBloodInk.Snap(origin.z));
+            floorScratch.BuildSupportColumns(probeCenter, floorY, origin.z, spanProbe);
+            c.Burst.ResolveFloorHits(p => floorScratch.IsWorldPointSupported(probeCenter, p.x, p.z) && (pointProbe == null || pointProbe(p.x, floorY, p.z)));
+
+            var probe = context?.GeometryProbe;
+            float minStepY = floorY, minStepZ = verified ? sMin : minZ, maxStepZ = verified ? sMax : maxZ;
+            int stepTiers = (hasLowerSteps && probe != null && room)
+                ? SweepLowerStepHits(c, probe, room, origin, floorY, exclMask, isExcl, ref minStepY, ref minStepZ, ref maxStepZ)
+                : 0;
+            if (c.Burst.FloorHitCount == 0 && stepTiers == 0) return;
+
+            float cz = PixelBloodInk.Snap(Mathf.Clamp((minStepZ + maxStepZ) * 0.5f, origin.z - 4.2f, origin.z + 2.4f));
+            Vector3 center = new(cx, floorY, cz);
+            float boxMinY = Mathf.Min(floorY, minStepY) - 0.85f;
+            float boxMaxY = renderFloorY + 0.55f;
+            float boxHeight = Mathf.Max(1.0f, boxMaxY - boxMinY);
+            float flightEnd = Mathf.Max(c.Burst.FlightDuration, c.MaxDropEnd);
+
+            BloodGeometryProbe.FloorPointProbe stepProbe = (stepTiers > 0 && probe != null && room)
+                ? (wx, sy, wz) => probe.IsLowerStepPixelSupported(room, wx, sy, wz, exclMask, isExcl, floorY)
+                : null;
+            floorScratch.PaintUnifiedVolume(c.Burst, center, !isDeath, floorY, renderFloorY, boxMinY, boxHeight, flightEnd, pointProbe, stepProbe);
             FloorTrimmedPixels += floorScratch.TrimmedPixels;
             if (floorScratch.VisiblePixels == 0) return;
 
             float qW = BloodFloorImpacts.Width * PixelBloodInk.Unit, qD = BloodFloorImpacts.Depth * PixelBloodInk.Unit;
-            EnsureReceiver(ref c.FloorRenderer, ref c.FloorMat, ref c.FloorTex, "Floor fluid impact", BloodFloorImpacts.Width, BloodFloorImpacts.Depth, FloorRenderQueue, "Platform", 8);
-            Vector3 n = floorNormal.sqrMagnitude > 0.01f ? floorNormal.normalized : Vector3.up;
+            EnsureVolumeReceiver(ref c.FloorRenderer, ref c.FloorMat, ref c.FloorTex, "Floor fluid impact", BloodFloorImpacts.Width, BloodFloorImpacts.Depth, FloorRenderQueue, "Platform", 8);
             c.FloorTex.SetPixels32(floorScratch.Cells); c.FloorTex.Apply(false, false);
-            c.FloorRenderer.transform.SetPositionAndRotation(center + n * FloorLift, Quaternion.FromToRotation(Vector3.up, n) * Quaternion.Euler(90f, 0f, 0f));
-            c.FloorRenderer.transform.localScale = new Vector3(qW, qD, 1f);
+            c.FloorRenderer.transform.SetPositionAndRotation(new Vector3(center.x, (boxMinY + boxMaxY) * 0.5f, center.z), Quaternion.identity);
+            c.FloorRenderer.transform.localScale = new Vector3(qW, boxHeight, qD);
             c.FloorMat.SetVector(WallClipId, UnclippedRect);
             c.FloorMat.SetVector(WallDepthId, new Vector4(0f, 0f, paletteOverride, fadeEnd));
             c.FloorMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
+            c.FloorMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex * 17f + 3f, 0f, 1f));
+            c.FloorMat.SetVector(ProjParamsId, new Vector4(boxMinY, boxHeight, 0f, isDeath ? (hasLowerSteps ? 1f : 0.75f) : 0f));
             c.FloorMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dirX)); c.FloorMat.SetFloat(FlightId, 0f);
             c.FloorRenderer.enabled = true;
-            FloorReceivers++; FloorImpacts += floorScratch.Impacts;
+
+            FloorReceivers++; LowerStepReceivers += stepTiers; FloorImpacts += floorScratch.Impacts;
             if (floorScratch.PaintedMaxZ >= floorScratch.PaintedMinZ)
             {
                 LastFloorSpanZ = floorScratch.PaintedMaxZ - floorScratch.PaintedMinZ;
-                if (isDeath) Contacts.RegisterOwnedFloorPatch(c.SlotIndex, center, floorY, floorScratch, c.Burst.FlightDuration, now, now + c.Hold + c.Fade * 0.5f, c.Fluid);
+                if (isDeath) Contacts.RegisterOwnedFloorPatch(c.SlotIndex, center, floorY, floorScratch, flightEnd, now, now + c.Hold + c.Fade * 0.5f, c.Fluid, boxMinY, boxHeight, renderFloorY);
             }
+        }
+
+        private int SweepLowerStepHits(Cloud c, BloodGeometryProbe probe, Transform room, Vector3 origin, float upperFloorY, int exclMask, Func<Renderer, bool> isExcl,
+            ref float minStepY, ref float minStepZ, ref float maxStepZ)
+        {
+            int tiers = 0;
+            float maxEnd = c.MaxDropEnd;
+            for (int i = 0; i < c.Burst.ActiveCount; i++)
+            {
+                ref var d = ref c.Burst.Drops[i];
+                if (d.Outcome != BloodDropOutcome.Expired) continue;
+                if (!TrySweepDropToLowerStep(ref d, probe, room, origin, upperFloorY, exclMask, isExcl, out var hit)) continue;
+                if (d.End > maxEnd) maxEnd = d.End;
+                if (hit.y < minStepY) minStepY = hit.y;
+                if (hit.z < minStepZ) minStepZ = hit.z;
+                if (hit.z > maxStepZ) maxStepZ = hit.z;
+                RecordDistinctStepTier(hit.y, stepTierScratch, ref tiers);
+            }
+            c.MaxDropEnd = maxEnd;
+            return tiers;
+        }
+
+        private static bool TrySweepDropToLowerStep(ref BloodDepthBurst.Drop d, BloodGeometryProbe probe, Transform room, Vector3 origin, float upperFloorY,
+            int exclMask, Func<Renderer, bool> isExcl, out Vector3 hit)
+        {
+            hit = default;
+            float tStart = Mathf.Max(0.10f, d.End);
+            const float tLimit = 1.42f;
+            const int segs = 10;
+            Vector3 prev = d.At(tStart);
+            for (int s = 1; s <= segs; s++)
+            {
+                float t = Mathf.Lerp(tStart, tLimit, s / (float)segs);
+                Vector3 cur = d.At(t);
+                if (cur.z < origin.z - 10.5f || cur.y < upperFloorY - 5.5f) return false;
+                if (!probe.TryProbeLowerStepSurface(room, prev, cur, upperFloorY, exclMask, isExcl, out hit, out float frac))
+                { prev = cur; continue; }
+                d.End = Mathf.Lerp(Mathf.Lerp(tStart, tLimit, (s - 1) / (float)segs), t, frac);
+                d.Outcome = BloodDropOutcome.Floor;
+                return true;
+            }
+            return false;
+        }
+
+        private static void RecordDistinctStepTier(float hitY, float[] tierY, ref int tiers)
+        {
+            for (int k = 0; k < tiers; k++)
+                if (Mathf.Abs(tierY[k] - hitY) <= 0.16f) return;
+            if (tiers < StepSlotCount) tierY[tiers++] = hitY;
         }
 
         public static Vector2 PrintSize => new Vector2(16, 24) * PixelBloodInk.Unit;
@@ -810,6 +1041,7 @@ namespace ZeroEngine.Render
         public void Advance(float motionDt, float lifeDt)
         {
             if (disposed) return;
+            if (depthEnabled) Contacts.RetireDeferred2DLandings();
             AdvanceClouds(lifeDt);
             VisiblePrints = VisibleDrops = 0;
             for (int i = 0; i < marks.Length; i++)
@@ -849,36 +1081,54 @@ namespace ZeroEngine.Render
                 var c = clouds[ci]; if (c == null || c.Age < 0f) continue;
                 c.Age += dt; float t = c.Age;
                 bool hasWall = c.WallRenderer && c.WallRenderer.enabled, hasFloor = c.FloorRenderer && c.FloorRenderer.enabled;
-                if (t >= ((hasWall || hasFloor) ? c.Hold + c.Fade : c.Burst.FlightDuration)) { EndCloud(c); continue; }
+                float flightEnd = Mathf.Max(c.Burst.FlightDuration, c.MaxDropEnd);
+                if (t >= ((hasWall || hasFloor) ? c.Hold + c.Fade : flightEnd)) { EndCloud(c); continue; }
                 liveClouds = true;
-                float prog = Mathf.Clamp01(t / Mathf.Max(0.05f, c.Burst.FlightDuration)), ox = Mathf.Clamp01((t - 0.35f) / 4f), fade = 1f - Mathf.InverseLerp(c.Hold, c.Hold + c.Fade, t);
+                float progWall = Mathf.Clamp01(t / Mathf.Max(0.05f, c.Burst.FlightDuration)), progFloor = Mathf.Clamp01(t / Mathf.Max(0.05f, flightEnd));
+                float ox = Mathf.Clamp01((t - 0.35f) / 4f), fade = 1f - Mathf.InverseLerp(c.Hold, c.Hold + c.Fade, t);
                 if (hasWall)
                 {
-                    ActiveWallReceivers++; c.WallMat.SetFloat(FlightId, prog);
+                    ActiveWallReceivers++; c.WallMat.SetFloat(FlightId, progWall);
                     float drip = c.IsHit ? 0f : Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(c.Burst.FirstHit, c.Burst.FirstHit + 2.6f / Mathf.Max(0.25f, c.Fluid.GravityRunSpeed), t));
                     c.WallMat.SetVector(TimingId, new Vector4(ox, fade, drip, c.DirX));
                 }
-                if (hasFloor) { ActiveFloorReceivers++; c.FloorMat.SetFloat(FlightId, prog); c.FloorMat.SetVector(TimingId, new Vector4(ox, fade, 0f, c.DirX)); }
-                if (t >= c.Burst.FlightDuration) continue;
-                float splitZ = c.OriginZ + DepthSplitEps;
-                for (int i = 0; i < c.Burst.ActiveCount; i++)
+                if (hasFloor)
                 {
-                    var d = c.Burst.Drops[i]; if (t >= d.End) continue;
-                    ActiveAirborneDrops++;
-                    float alpha = (d.Outcome == BloodDropOutcome.Wall || d.Outcome == BloodDropOutcome.Floor) ? 1f : Mathf.Min(1f, (d.End - t) * 14f);
-                    Vector3 pos = d.At(t); AddAirDot(pos, d.Radius, alpha, pos.z > splitZ, c.VertexPigment);
-                    if (d.Radius > 0.78f && t > 0.016f && t < 0.23f) { Vector3 tp = d.At(t - 0.016f); AddAirDot(tp, 0.5f, alpha * 0.72f, tp.z > splitZ, c.VertexPigment); }
+                    ActiveFloorReceivers++; c.FloorMat.SetFloat(FlightId, progFloor);
+                    float floorDrip = c.IsHit ? 0f : Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.32f, 0.32f + 2.2f / Mathf.Max(0.25f, c.Fluid.GravityRunSpeed), t));
+                    c.FloorMat.SetVector(TimingId, new Vector4(ox, fade, floorDrip, c.DirX));
                 }
+                if (t < flightEnd) EmitCloudAirDrops(c, t);
             }
             UploadAir(backAirRenderer, backMesh, backVerts, backUv, backCols, backTris);
             UploadAir(frontAirRenderer, frontMesh, frontVerts, frontUv, frontCols, frontTris);
+        }
+
+        private void EmitCloudAirDrops(Cloud c, float t)
+        {
+            float splitZ = c.OriginZ + DepthSplitEps;
+            for (int i = 0; i < c.Burst.ActiveCount; i++)
+            {
+                var d = c.Burst.Drops[i]; if (t >= d.End) continue;
+                ActiveAirborneDrops++;
+                float alpha = (d.Outcome == BloodDropOutcome.Wall || d.Outcome == BloodDropOutcome.Floor) ? 1f : Mathf.Min(1f, (d.End - t) * 14f);
+                Vector3 pos = d.At(t); AddAirDot(pos, d.Radius, alpha, pos.z > splitZ, c.VertexPigment);
+                if (d.Radius <= 0.62f || t <= 0.014f) continue;
+                Vector3 tp1 = d.At(t - 0.014f);
+                AddAirDot(tp1, d.Radius * 0.72f, alpha * 0.82f, tp1.z > splitZ, c.VertexPigment);
+                if (d.Radius > 0.82f && t > 0.030f)
+                {
+                    Vector3 tp2 = d.At(t - 0.030f);
+                    AddAirDot(tp2, 0.5f, alpha * 0.58f, tp2.z > splitZ, c.VertexPigment);
+                }
+            }
         }
 
         private void AddAirDot(Vector3 p, float radius, float alpha, bool behind, Color32 pigment)
         {
             var v = behind ? backVerts : frontVerts; var u = behind ? backUv : frontUv; var c = behind ? backCols : frontCols; var tr = behind ? backTris : frontTris;
             int s = v.Count; p = root.InverseTransformPoint(new Vector3(PixelBloodInk.Snap(p.x), PixelBloodInk.Snap(p.y), p.z));
-            float r = (radius > 0.8f ? 1f : 0.5f) * PixelBloodInk.Unit;
+            float r = (radius > 0.72f ? 1.10f : 0.65f) * PixelBloodInk.Unit;
             v.Add(p + new Vector3(-r, -r)); v.Add(p + new Vector3(r, -r)); v.Add(p + new Vector3(r, r)); v.Add(p + new Vector3(-r, r));
             var shade = new Vector2(0.235f + radius * 0.225f, alpha);
             u.Add(shade); u.Add(shade); u.Add(shade); u.Add(shade); c.Add(pigment); c.Add(pigment); c.Add(pigment); c.Add(pigment);
@@ -937,7 +1187,7 @@ namespace ZeroEngine.Render
             if (backAirRenderer) BloodVisualResources.DestroyOwned(backAirRenderer.gameObject);
             if (frontAirRenderer) BloodVisualResources.DestroyOwned(frontAirRenderer.gameObject);
             BloodVisualResources.DestroyOwned(backMesh); BloodVisualResources.DestroyOwned(frontMesh);
-            BloodVisualResources.DestroyOwned(quad); BloodVisualResources.DestroyOwned(soleTex);
+            BloodVisualResources.DestroyOwned(quad); BloodVisualResources.DestroyOwned(volumeCube); BloodVisualResources.DestroyOwned(soleTex);
             BloodVisualResources.DestroyOwned(printMat); BloodVisualResources.DestroyOwned(backDropMat);
             BloodVisualResources.DestroyOwned(frontDropMat); BloodVisualResources.DestroyOwned(backAirMat); BloodVisualResources.DestroyOwned(frontAirMat);
             if (ownsRoot && root) BloodVisualResources.DestroyOwned(root.gameObject);

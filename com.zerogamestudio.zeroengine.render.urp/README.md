@@ -2,6 +2,12 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.4.1 · Depth-projected 3D blood/oil surface conformance & side-edge drips
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.4.1`.
+- `Hidden/ZeroEngine/Blood/Pixel16` adds `kind == 6` URP scene-depth projection (`FragDepthProjected`, supporting both orthographic and perspective cameras without RT Y-flip issues) so floor, lower-step, and wall splatters conform to real 3D rubble/mesh geometry with deterministic vertical step-edge dripping (`_ProjParams`) and calibrated oil/blood pigment shading.
+- Focused verification: `ZeroEngine.Render.Tests.BloodFluidTracksTests`.
+
 ## 1.4.0 · Global additive Volume preset host
 
 - **`GlobalVolumePresetHost` (`ZeroEngine.Render.Urp`)**: self-managed persistent additive global URP `Volume` host for player-selectable visual style / color-grading presets. Uses `Volume.sharedProfile` and `HideFlags.DontSave` so serialized assets are never mutated, defers `GameObject` creation while inactive, self-heals on external host destruction, and disposes cleanly across Domain Reloads.

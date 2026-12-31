@@ -10,7 +10,7 @@ namespace ZeroEngine.Render
     public sealed class BloodResidueStore : MonoBehaviour
     {
         public const int Limit = 60;
-        private const float RetirementSeconds = 1.4f;
+        private const float RetirementSeconds = 1.6f;
         private static readonly int BloodArtStyleId = Shader.PropertyToID("_BloodArtStyle");
         private static readonly ProfilerMarker Marker = new(ProfilerCategory.Scripts, "ZeroEngine.DeathBlood.Residue");
         private BloodVisualContext context;
@@ -20,6 +20,7 @@ namespace ZeroEngine.Render
         private MaterialPropertyBlock properties;
         private int ownerTransition;
         private int recycled;
+        private float elapsed;
         public static int RetainedCount(BloodVisualContext value) => value.Residue ? value.Residue.retained.Count : 0;
         public static int RetiringCount(BloodVisualContext value) => value.Residue ? value.Residue.retiring.Count : 0;
         public static int PooledCount(BloodVisualContext value) => value.Residue ? value.Residue.pool.Count : 0;
@@ -34,9 +35,9 @@ namespace ZeroEngine.Render
         {
             public Pair Visual;
             public Color RawTint, Shadow;
-            public Vector3 Position;
+            public Vector3 Position, BaseScale;
             public bool Bone;
-            public float Age, Sink;
+            public float RetainedAt, Age, Sink;
         }
 
         public static bool TryTake(BloodVisualContext context, out Transform body, out MeshRenderer renderer, out Transform rim, out MeshRenderer rimRenderer)
@@ -78,7 +79,7 @@ namespace ZeroEngine.Render
             body.SetParent(current.transform, true); rim.SetParent(current.transform, true);
             rimRenderer.GetPropertyBlock(current.properties);
             var entry = new Entry { Visual = new Pair { Body = body, BodyRenderer = renderer, Rim = rim, RimRenderer = rimRenderer },
-                RawTint = rawTint, Bone = bone, Position = body.position,
+                RawTint = rawTint, Bone = bone, Position = body.position, BaseScale = body.localScale, RetainedAt = current.elapsed,
                 Sink = Mathf.Max(.06f, renderer.bounds.size.y * 1.15f), Shadow = current.properties.GetColor("_BaseColor") };
             current.retained.Enqueue(entry);
             while (current.retained.Count > Limit)
@@ -125,14 +126,31 @@ namespace ZeroEngine.Render
             using var scope = Marker.Auto();
             if(context==null)return;
             if (!context.WorldEnabled || ownerTransition != context.ScopeVersion) { Clear(context); return; }
-            float delta = context.DeltaTime();
-            if (delta <= 0f || retiring.Count == 0) return;
+            Advance(context.DeltaTime());
+        }
+
+        public void Advance(float delta)
+        {
+            if (context == null || !float.IsFinite(delta) || delta <= 0f) return;
+            elapsed += delta;
             for (int i = retiring.Count - 1; i >= 0; i--)
             {
                 var entry = retiring[i]; entry.Age += delta;
                 if (entry.Age >= RetirementSeconds || !entry.Visual.Body)
                 { Recycle(entry); retiring.RemoveAt(i); continue; }
                 Apply(entry);
+            }
+            float hold = context.ResidueHoldSeconds;
+            if (float.IsFinite(hold) && hold > 0f)
+            {
+                while (retained.Count > 0 && elapsed - retained.Peek().RetainedAt >= hold)
+                {
+                    var entry = retained.Dequeue();
+                    entry.Age = Mathf.Max(0f, (elapsed - entry.RetainedAt) - hold);
+                    if (entry.Age >= RetirementSeconds || !entry.Visual.Body) { Recycle(entry); continue; }
+                    Apply(entry);
+                    retiring.Add(entry);
+                }
             }
         }
 
@@ -146,8 +164,10 @@ namespace ZeroEngine.Render
         {
             if (!entry.Visual.Body) return;
             float t = Mathf.Clamp01(entry.Age / RetirementSeconds);
-            float fade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.25f, 1f, t));
-            entry.Visual.Body.position = entry.Position + Vector3.down * (entry.Sink * Mathf.SmoothStep(0f, 1f, t));
+            float sinkT = Mathf.SmoothStep(0f, 1f, t);
+            float fade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.15f, 1f, t));
+            entry.Visual.Body.position = entry.Position + Vector3.down * (entry.Sink * sinkT);
+            entry.Visual.Body.localScale = entry.BaseScale * Mathf.Lerp(1f, .72f, t * t);
             var color = entry.Bone ? entry.RawTint : context.RemapBlood(entry.RawTint);
             color.a = fade;
             float artStyle = (int)context.ArtDirection;
@@ -167,6 +187,7 @@ namespace ZeroEngine.Render
             recycled++;
             var pair = entry.Visual;
             if (!pair.Body || !pair.Rim) return;
+            pair.Body.localScale = entry.BaseScale;
             pair.Body.gameObject.SetActive(false); pair.Rim.gameObject.SetActive(false);
             if (pool.Count < Limit) pool.Push(pair);
             else { Destroy(pair.Body.gameObject); Destroy(pair.Rim.gameObject); }
