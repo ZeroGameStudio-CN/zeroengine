@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.19.0] - 2026-12-31
+### Added
+- **ZeroEngine.Multiplayer.Core** (engine-free):
+  - `RoomSnapshot.WithConnectionAddress(string)` additive helper preserving password access and snapshot metadata.
+  - Additive 4-parameter `HostConnectionOptions(RoomId, SessionId, long, string connectionAddress)` constructor and `ConnectionAddress` property (preserving legacy 3-parameter constructor); `MultiplayerSessionCoordinator.CreateRoomAsync` now forwards `_room.ConnectionAddress`.
+- **ZeroEngine.Multiplayer.FishNet**:
+  - `FishNetIdentityBridge.SetRelayUserIdResolver(Func<NetworkConnection, string>)` for explicit fail-closed `TransportMode.Relay` identity resolution, plus `IsPlatformAuthenticated` returning `true` for `TransportMode.Relay` (preserving `SteamP2P`, `LocalDirect`, and `IFishNetRemoteIdentityResolver` override semantics).
+  - `FishNetConnectionDriver.UpdateConnectionEndpoint(string address, ushort? selectedPort = null)` for clean endpoint updates across `relocate` without re-wiring component references.
+- **ZeroEngine.Multiplayer.Editor**:
+  - `MultiplayerSetupValidator` accepts any loaded `FishNet.Transporting.Transport` subclass for `TransportMode.Relay` instead of falsely requiring `Tugboat` or `SteamRuntimeOwner`.
+### Fixed
+- **ZeroEngine.Multiplayer.Core**: Adopt updated non-empty `RoomSnapshot.ConnectionAddress` in `MultiplayerSessionCoordinator.ReconnectClientAsync` (including lagging-generation refreshes) and preserve active `ConnectionAddress` across partial room snapshots in `MergeConnectionPhases`, enabling seamless Relay `relocate` node failover during client reconnect.
+- **ZeroEngine.Multiplayer.FishNet**:
+  - Fail closed with `MultiplayerErrorCode.IdentityRejected` when `TransportMode.Relay` has no resolver or resolver returns blank/throws (never falling back to untrusted `LocalDirect` identities), and clear stale resolvers on `FishNetIdentityBridge.Configure(...)` route switches.
+  - Filter `FishNetConnectionDriver` `Multipass` connection state callbacks by selected `TransportIndex`, synchronize `Multipass.SetClientTransport` on start/stop, forward `HostConnectionOptions.ConnectionAddress` in `TransportMode.Relay`, and clear all transient client/server state on `Configure`/`Start*`/`Stop*` so dual-track `Multipass` route switches and disconnect/relocate/reconnect cycles leave zero state residue.
+
 ## [0.18.0] - 2026-12-29
 ### Added
 - **ZeroEngine.Multiplayer.Presence** (new engine-free assembly; references ONLY `Core` and `Replication`):

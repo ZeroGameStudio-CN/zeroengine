@@ -449,6 +449,9 @@ namespace ZeroEngine.Multiplayer
                 mergedTopology,
                 incoming.Metadata.BotCount,
                 incoming.Metadata.GraceReservedCount);
+            string mergedConnectionAddress = !string.IsNullOrWhiteSpace(incoming.ConnectionAddress)
+                ? incoming.ConnectionAddress
+                : current.ConnectionAddress;
 
             return new RoomSnapshot(
                 incoming.Id,
@@ -467,7 +470,7 @@ namespace ZeroEngine.Multiplayer
                 incoming.SessionGeneration,
                 incoming.Phase,
                 incoming.HasStarted,
-                incoming.ConnectionAddress,
+                mergedConnectionAddress,
                 passwordAccess,
                 mergedMetadata);
         }

@@ -235,10 +235,9 @@ namespace ZeroEngine.Multiplayer
                     return await FailAfterCleanupAsync(transition);
                 }
 
+                HostConnectionOptions hostOptions = new HostConnectionOptions(_room.Id, _room.SessionId, _room.SessionGeneration, _room.ConnectionAddress);
                 OperationResult start = await RunWithTimeout(
-                    token => _driver.StartHostAsync(
-                        new HostConnectionOptions(_room.Id, _room.SessionId, _room.SessionGeneration),
-                        token),
+                    token => _driver.StartHostAsync(hostOptions, token),
                     _config.ConnectionTimeout,
                     cancellationToken,
                     MultiplayerErrorCode.TransportFailed,

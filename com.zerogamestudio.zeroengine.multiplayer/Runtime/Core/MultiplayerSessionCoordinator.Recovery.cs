@@ -149,18 +149,7 @@ namespace ZeroEngine.Multiplayer
                             "multiplayer.error.reconnect_session_replaced"));
                     }
 
-                    if (refreshedRoom.SessionGeneration == reconnectRoom.SessionGeneration)
-                    {
-                        _room = MergeConnectionPhases(reconnectRoom, refreshedRoom).WithSession(
-                            reconnectRoom.SessionGeneration,
-                            reconnectRoom.Phase,
-                            reconnectRoom.HasStarted,
-                            reconnectRoom.IsJoinable);
-                    }
-                    else
-                    {
-                        _room = reconnectRoom;
-                    }
+                    _room = ResolveReconnectedRoomSnapshot(reconnectRoom, refreshedRoom);
 
                     MultiplayerSessionContext context = new MultiplayerSessionContext(
                         _room,
@@ -289,6 +278,24 @@ namespace ZeroEngine.Multiplayer
                 reconnectCancellation.Dispose();
                 EndOperation();
             }
+        }
+
+        private static RoomSnapshot ResolveReconnectedRoomSnapshot(
+            RoomSnapshot reconnectRoom,
+            RoomSnapshot refreshedRoom)
+        {
+            if (refreshedRoom.SessionGeneration == reconnectRoom.SessionGeneration)
+            {
+                return MergeConnectionPhases(reconnectRoom, refreshedRoom).WithSession(
+                    reconnectRoom.SessionGeneration,
+                    reconnectRoom.Phase,
+                    reconnectRoom.HasStarted,
+                    reconnectRoom.IsJoinable);
+            }
+
+            return !string.IsNullOrWhiteSpace(refreshedRoom.ConnectionAddress)
+                ? reconnectRoom.WithConnectionAddress(refreshedRoom.ConnectionAddress)
+                : reconnectRoom;
         }
 
         public Task<OperationResult<RoomSnapshot>> RetryAsync(CancellationToken cancellationToken)

@@ -41,9 +41,11 @@ namespace ZeroEngine.Multiplayer.Tests
         public OperationResult PublishResult { get; set; } = OperationResult.Success();
         public Func<RoomCreateOptions, CancellationToken, Task<OperationResult<RoomSnapshot>>> CreateHandler { get; set; }
         public Func<RoomId, CancellationToken, Task<OperationResult<RoomSnapshot>>> JoinHandler { get; set; }
+        public Func<CancellationToken, Task<OperationResult<RoomSnapshot>>> RefreshHandler { get; set; }
         public int CreateCalls { get; private set; }
         public int JoinCalls { get; private set; }
         public int LeaveCalls { get; private set; }
+        public int RefreshCalls { get; private set; }
         public int DisposeCalls { get; private set; }
         public int PublishCalls { get; private set; }
         public List<RoomSnapshot> PublishedRooms { get; } = new List<RoomSnapshot>();
@@ -95,13 +97,25 @@ namespace ZeroEngine.Multiplayer.Tests
             return InviteResult;
         }
 
-        public Task<OperationResult<RoomSnapshot>> RefreshAsync(CancellationToken cancellationToken)
+        public async Task<OperationResult<RoomSnapshot>> RefreshAsync(CancellationToken cancellationToken)
         {
+            RefreshCalls++;
+            if (RefreshHandler != null)
+            {
+                OperationResult<RoomSnapshot> custom = await RefreshHandler(cancellationToken);
+                if (custom.Succeeded && custom.Value != null)
+                {
+                    CurrentRoom = custom.Value;
+                }
+
+                return custom;
+            }
+
             return CurrentRoom == null
-                ? Task.FromResult(OperationResult<RoomSnapshot>.Failure(
+                ? OperationResult<RoomSnapshot>.Failure(
                     MultiplayerErrorCode.InvalidState,
-                    "test.no_room"))
-                : Task.FromResult(OperationResult<RoomSnapshot>.Success(CurrentRoom));
+                    "test.no_room")
+                : OperationResult<RoomSnapshot>.Success(CurrentRoom);
         }
 
         public OperationResult PublishRoomState(RoomSnapshot room)
@@ -159,6 +173,9 @@ namespace ZeroEngine.Multiplayer.Tests
         public int StartHostCalls { get; private set; }
         public int StartClientCalls { get; private set; }
         public int StopCalls { get; private set; }
+        public List<HostConnectionOptions> StartHostOptionsHistory { get; } = new List<HostConnectionOptions>();
+        public List<ClientConnectionOptions> StartClientOptionsHistory { get; } = new List<ClientConnectionOptions>();
+        public Func<ClientConnectionOptions, CancellationToken, Task<OperationResult>> StartClientHandler { get; set; }
 
         public event Action<ConnectionEvent> ConnectionEvent;
 
@@ -167,6 +184,7 @@ namespace ZeroEngine.Multiplayer.Tests
             CancellationToken cancellationToken)
         {
             StartHostCalls++;
+            StartHostOptionsHistory.Add(options);
             if (StartHostResult.Succeeded)
             {
                 Phase = ConnectionPhase.Hosting;
@@ -182,12 +200,16 @@ namespace ZeroEngine.Multiplayer.Tests
             return Task.FromResult(StartHostResult);
         }
 
-        public Task<OperationResult> StartClientAsync(
+        public async Task<OperationResult> StartClientAsync(
             ClientConnectionOptions options,
             CancellationToken cancellationToken)
         {
             StartClientCalls++;
-            if (StartClientResult.Succeeded)
+            StartClientOptionsHistory.Add(options);
+            OperationResult result = StartClientHandler != null
+                ? await StartClientHandler(options, cancellationToken)
+                : StartClientResult;
+            if (result.Succeeded)
             {
                 Phase = ConnectionPhase.Connected;
                 IsClient = true;
@@ -198,7 +220,7 @@ namespace ZeroEngine.Multiplayer.Tests
                 Phase = ConnectionPhase.Failed;
             }
 
-            return Task.FromResult(StartClientResult);
+            return result;
         }
 
         public Task<OperationResult> StopAsync(
@@ -253,6 +275,7 @@ namespace ZeroEngine.Multiplayer.Tests
         public OperationResult RestoreResult { get; set; } = OperationResult.Success();
         public Func<MultiplayerPeer, CancellationToken, Task<OperationResult>> RestoreHandler { get; set; }
         public int PrepareCalls { get; private set; }
+        public List<MultiplayerSessionContext> PreparedContexts { get; } = new List<MultiplayerSessionContext>();
         public int LocalSynchronizeCalls { get; private set; }
         public int SynchronizeCalls { get; private set; }
         public int RestoreCalls { get; private set; }
@@ -275,6 +298,7 @@ namespace ZeroEngine.Multiplayer.Tests
             CancellationToken cancellationToken)
         {
             PrepareCalls++;
+            PreparedContexts.Add(context);
             return Task.FromResult(_prepareResults.Count > 0
                 ? _prepareResults.Dequeue()
                 : DefaultPrepareResult);

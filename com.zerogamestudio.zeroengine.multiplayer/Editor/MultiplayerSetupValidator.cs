@@ -35,6 +35,7 @@ namespace ZeroEngine.Multiplayer.Editor
         private const string SteamOwnerType = "ZeroEngine.Multiplayer.Steam.SteamRuntimeOwner";
         private const string FishNetManagerType = "FishNet.Managing.NetworkManager";
         private const string FishNetDriverType = "ZeroEngine.Multiplayer.FishNet.FishNetConnectionDriver";
+        private const string FishNetTransportType = "FishNet.Transporting.Transport";
         private const string FishySteamworksType = "FishySteamworks.FishySteamworks";
         private const string TugboatType = "FishNet.Transporting.Tugboat.Tugboat";
 
@@ -69,6 +70,10 @@ namespace ZeroEngine.Multiplayer.Editor
                 {
                     ValidateSteamLifecycleSources(issues);
                 }
+            }
+            else if (transportMode == TransportMode.Relay)
+            {
+                RequireAtLeastOne(typeCounts, FishNetTransportType, "FishNet relay transport", issues);
             }
             else
             {
@@ -155,6 +160,15 @@ namespace ZeroEngine.Multiplayer.Editor
                 Type type = behaviour.GetType();
                 Increment(counts, type.FullName ?? type.Name);
                 Increment(counts, type.Name);
+                for (Type baseType = type.BaseType;
+                     baseType != null && baseType != typeof(MonoBehaviour) && baseType != typeof(object);
+                     baseType = baseType.BaseType)
+                {
+                    if (!string.IsNullOrEmpty(baseType.FullName))
+                    {
+                        Increment(counts, baseType.FullName);
+                    }
+                }
             }
 
             return counts;

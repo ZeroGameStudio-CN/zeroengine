@@ -39,6 +39,8 @@ namespace ZeroEngine.Multiplayer.Tests
             // Verify tail-append enum stability (no existing value shifted).
             Assert.That((int)TransportMode.SteamP2P, Is.EqualTo(0));
             Assert.That((int)TransportMode.LocalDirect, Is.EqualTo(1));
+            Assert.That((int)TransportMode.LanDirect, Is.EqualTo(2));
+            Assert.That((int)TransportMode.Relay, Is.EqualTo(3));
             Assert.That((int)DisconnectIntent.Failure, Is.EqualTo(4));
             Assert.That((int)SessionEndReason.Shutdown, Is.EqualTo(4));
             Assert.That((int)MultiplayerErrorCode.Unknown, Is.EqualTo(32));

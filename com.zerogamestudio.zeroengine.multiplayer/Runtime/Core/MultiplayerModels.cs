@@ -601,26 +601,11 @@ namespace ZeroEngine.Multiplayer
 
         public RoomSnapshot WithSession(long generation, SessionPhase phase, bool hasStarted, bool isJoinable)
         {
-            return new RoomSnapshot(
-                Id,
-                HostId,
-                _members,
-                MaxMembers,
-                Visibility,
-                isJoinable,
-                ProductId,
-                ProtocolVersion,
-                GameProtocolVersion,
-                ContentRevision,
-                BuildVersion,
-                GameRoomId,
-                SessionId,
-                generation,
-                phase,
-                hasStarted,
-                ConnectionAddress,
-                PasswordAccess,
-                Metadata);
+            return Clone(
+                isJoinable: isJoinable,
+                sessionGeneration: generation,
+                phase: phase,
+                hasStarted: hasStarted);
         }
 
         public RoomSnapshot WithMemberPhase(PlatformUserId userId, MemberConnectionPhase phase)
@@ -632,53 +617,13 @@ namespace ZeroEngine.Multiplayer
                 members.Add(member.User.Id == userId ? member.WithConnectionPhase(phase) : member);
             }
 
-            RoomSnapshotMetadata nextMetadata = ComputeUpdatedMetadata(members);
-            return new RoomSnapshot(
-                Id,
-                HostId,
-                members,
-                MaxMembers,
-                Visibility,
-                IsJoinable,
-                ProductId,
-                ProtocolVersion,
-                GameProtocolVersion,
-                ContentRevision,
-                BuildVersion,
-                GameRoomId,
-                SessionId,
-                SessionGeneration,
-                Phase,
-                HasStarted,
-                ConnectionAddress,
-                PasswordAccess,
-                nextMetadata);
+            return Clone(members: members, metadata: ComputeUpdatedMetadata(members));
         }
 
         public RoomSnapshot WithMembers(IEnumerable<RoomMember> members)
         {
             List<RoomMember> nextMembers = new List<RoomMember>(members ?? Array.Empty<RoomMember>());
-            RoomSnapshotMetadata nextMetadata = ComputeUpdatedMetadata(nextMembers);
-            return new RoomSnapshot(
-                Id,
-                HostId,
-                nextMembers,
-                MaxMembers,
-                Visibility,
-                IsJoinable,
-                ProductId,
-                ProtocolVersion,
-                GameProtocolVersion,
-                ContentRevision,
-                BuildVersion,
-                GameRoomId,
-                SessionId,
-                SessionGeneration,
-                Phase,
-                HasStarted,
-                ConnectionAddress,
-                PasswordAccess,
-                nextMetadata);
+            return Clone(members: nextMembers, metadata: ComputeUpdatedMetadata(nextMembers));
         }
 
         private RoomSnapshotMetadata ComputeUpdatedMetadata(IReadOnlyList<RoomMember> nextMembers)
@@ -718,26 +663,7 @@ namespace ZeroEngine.Multiplayer
 
         public RoomSnapshot WithMetadata(RoomSnapshotMetadata metadata)
         {
-            return new RoomSnapshot(
-                Id,
-                HostId,
-                _members,
-                MaxMembers,
-                Visibility,
-                IsJoinable,
-                ProductId,
-                ProtocolVersion,
-                GameProtocolVersion,
-                ContentRevision,
-                BuildVersion,
-                GameRoomId,
-                SessionId,
-                SessionGeneration,
-                Phase,
-                HasStarted,
-                ConnectionAddress,
-                PasswordAccess,
-                metadata);
+            return Clone(metadata: metadata);
         }
 
         public RoomSnapshot WithRoomCode(string roomCode)
@@ -745,19 +671,39 @@ namespace ZeroEngine.Multiplayer
             return WithMetadata(Metadata.WithRoomCode(roomCode));
         }
 
+        public RoomSnapshot WithConnectionAddress(string connectionAddress)
+        {
+            return Clone(connectionAddress: connectionAddress ?? string.Empty);
+        }
+
         public RoomSnapshot WithClosed(
             RoomClosedReason closedReason,
             long? nextGeneration = null,
             bool clearRoomCode = true)
         {
-            RoomSnapshotMetadata nextMetadata = Metadata.WithClosedReason(closedReason, clearRoomCode);
+            return Clone(
+                isJoinable: false,
+                sessionGeneration: nextGeneration ?? SessionGeneration,
+                phase: SessionPhase.Recovery,
+                metadata: Metadata.WithClosedReason(closedReason, clearRoomCode));
+        }
+
+        private RoomSnapshot Clone(
+            IEnumerable<RoomMember> members = null,
+            bool? isJoinable = null,
+            long? sessionGeneration = null,
+            SessionPhase? phase = null,
+            bool? hasStarted = null,
+            string connectionAddress = null,
+            RoomSnapshotMetadata? metadata = null)
+        {
             return new RoomSnapshot(
                 Id,
                 HostId,
-                _members,
+                members ?? _members,
                 MaxMembers,
                 Visibility,
-                false,
+                isJoinable ?? IsJoinable,
                 ProductId,
                 ProtocolVersion,
                 GameProtocolVersion,
@@ -765,12 +711,12 @@ namespace ZeroEngine.Multiplayer
                 BuildVersion,
                 GameRoomId,
                 SessionId,
-                nextGeneration ?? SessionGeneration,
-                SessionPhase.Recovery,
-                HasStarted,
-                ConnectionAddress,
+                sessionGeneration ?? SessionGeneration,
+                phase ?? Phase,
+                hasStarted ?? HasStarted,
+                connectionAddress ?? ConnectionAddress,
                 PasswordAccess,
-                nextMetadata);
+                metadata ?? Metadata);
         }
     }
 
@@ -811,16 +757,29 @@ namespace ZeroEngine.Multiplayer
 
     public readonly struct HostConnectionOptions
     {
+        private readonly string _connectionAddress;
+
         public HostConnectionOptions(RoomId roomId, SessionId sessionId, long sessionGeneration)
+            : this(roomId, sessionId, sessionGeneration, string.Empty)
+        {
+        }
+
+        public HostConnectionOptions(
+            RoomId roomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            string connectionAddress)
         {
             RoomId = roomId;
             SessionId = sessionId;
             SessionGeneration = sessionGeneration;
+            _connectionAddress = connectionAddress ?? string.Empty;
         }
 
         public RoomId RoomId { get; }
         public SessionId SessionId { get; }
         public long SessionGeneration { get; }
+        public string ConnectionAddress => _connectionAddress ?? string.Empty;
     }
 
     public readonly struct ClientConnectionOptions

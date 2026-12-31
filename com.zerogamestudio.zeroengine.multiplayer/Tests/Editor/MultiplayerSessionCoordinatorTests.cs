@@ -820,6 +820,152 @@ namespace ZeroEngine.Multiplayer.Tests
                 _coordinator.CurrentRoom.Members[0].ConnectionPhase);
         }
 
+        [Test]
+        public void CreateRoom_ForwardsRoomConnectionAddressInHostConnectionOptions()
+        {
+            const string relayAddress = "relay://game-direct.zerogamestudio.com:17770?alloc=100&epoch=1&node=cn-shanghai-01";
+            _platform.CreateResult = OperationResult<RoomSnapshot>.Success(
+                TestData.CreateRoom(TestData.Host).WithConnectionAddress(relayAddress));
+            Assert.IsTrue(Complete(_coordinator.InitializeAsync(CancellationToken.None)).Succeeded);
+
+            OperationResult<RoomSnapshot> result = Complete(_coordinator.CreateRoomAsync(CancellationToken.None));
+
+            Assert.IsTrue(result.Succeeded);
+            Assert.AreEqual(1, _driver.StartHostOptionsHistory.Count);
+            Assert.AreEqual(relayAddress, _driver.StartHostOptionsHistory[0].ConnectionAddress);
+            Assert.AreEqual(string.Empty, default(HostConnectionOptions).ConnectionAddress);
+            Assert.AreEqual(
+                string.Empty,
+                new HostConnectionOptions(new RoomId("r"), new SessionId("s"), 1).ConnectionAddress);
+        }
+
+        [Test]
+        public void ClientReconnect_AdoptsRelocatedConnectionAddressFromRefresh()
+        {
+            const string initialRelay = "relay://game-direct.zerogamestudio.com:17770?alloc=100&epoch=1&node=cn-shanghai-01";
+            const string relocatedRelay = "relay://43.162.109.71:17770?alloc=101&epoch=2&node=us-siliconvalley-01";
+            _platform.JoinResult = OperationResult<RoomSnapshot>.Success(
+                TestData.CreateRoom(TestData.Guest).WithConnectionAddress(initialRelay));
+
+            ReachInGameGuest();
+            Assert.AreEqual(initialRelay, _driver.StartClientOptionsHistory[0].ConnectionAddress);
+
+            RoomSnapshot relocatedSnapshot = _coordinator.CurrentRoom.WithConnectionAddress(relocatedRelay);
+            _platform.RefreshHandler = _ => Task.FromResult(OperationResult<RoomSnapshot>.Success(relocatedSnapshot));
+
+            _driver.Emit(new ConnectionEvent(
+                ConnectionEventType.LocalDisconnected,
+                TestData.Guest.Id,
+                MultiplayerErrorCode.TransportFailed,
+                "test.relay_node_lost"));
+
+            OperationResult result = Complete(_coordinator.ReconnectClientAsync(CancellationToken.None));
+
+            Assert.IsTrue(result.Succeeded);
+            Assert.AreEqual(SessionPhase.InGame, _coordinator.Phase);
+            Assert.AreEqual(2, _driver.StartClientOptionsHistory.Count);
+            Assert.AreEqual(relocatedRelay, _driver.StartClientOptionsHistory[1].ConnectionAddress);
+            Assert.AreEqual(relocatedRelay, _game.PreparedContexts[_game.PreparedContexts.Count - 1].Room.ConnectionAddress);
+            Assert.AreEqual(relocatedRelay, _coordinator.CurrentRoom.ConnectionAddress);
+        }
+
+        [Test]
+        public void ClientReconnect_AdoptsRelocatedConnectionAddressAcrossRetriesAndLaggingGeneration()
+        {
+            const string nodeA = "relay://node-a:17770?alloc=10&epoch=1";
+            const string nodeB = "relay://node-b:17770?alloc=11&epoch=2";
+            const string nodeC = "relay://node-c:17770?alloc=12&epoch=3";
+            _platform.JoinResult = OperationResult<RoomSnapshot>.Success(
+                TestData.CreateRoom(TestData.Guest).WithConnectionAddress(nodeA));
+
+            ReachReadyGuest();
+            RoomSnapshot ready = _coordinator.CurrentRoom;
+            Assert.IsTrue(_coordinator.ConfirmRemoteSessionStarted(
+                ready.SessionId,
+                ready.SessionGeneration + 1).Succeeded);
+            Assert.Less(_platform.CurrentRoom.SessionGeneration, _coordinator.CurrentRoom.SessionGeneration);
+
+            int refreshAttempt = 0;
+            _platform.RefreshHandler = _ =>
+            {
+                refreshAttempt++;
+                string nextAddress = refreshAttempt == 1 ? nodeB : nodeC;
+                // Platform snapshot still has lagging SessionGeneration (1 < 2), but carries updated relocated address.
+                return Task.FromResult(OperationResult<RoomSnapshot>.Success(
+                    ready.WithConnectionAddress(nextAddress)));
+            };
+
+            int clientAttempt = 0;
+            _driver.StartClientHandler = (options, _) =>
+            {
+                clientAttempt++;
+                return Task.FromResult(clientAttempt == 1
+                    ? OperationResult.Failure(MultiplayerErrorCode.TransportFailed, "test.node_b_unreachable")
+                    : OperationResult.Success());
+            };
+
+            _driver.Emit(new ConnectionEvent(
+                ConnectionEventType.LocalDisconnected,
+                TestData.Guest.Id,
+                MultiplayerErrorCode.TransportFailed,
+                "test.relay_node_lost"));
+
+            OperationResult result = Complete(_coordinator.ReconnectClientAsync(CancellationToken.None));
+
+            Assert.IsTrue(result.Succeeded);
+            Assert.AreEqual(SessionPhase.InGame, _coordinator.Phase);
+            Assert.AreEqual(ready.SessionGeneration + 1, _coordinator.CurrentRoom.SessionGeneration);
+            Assert.AreEqual(3, _driver.StartClientOptionsHistory.Count);
+            Assert.AreEqual(nodeA, _driver.StartClientOptionsHistory[0].ConnectionAddress);
+            Assert.AreEqual(nodeB, _driver.StartClientOptionsHistory[1].ConnectionAddress);
+            Assert.AreEqual(nodeC, _driver.StartClientOptionsHistory[2].ConnectionAddress);
+            Assert.AreEqual(nodeC, _coordinator.CurrentRoom.ConnectionAddress);
+        }
+
+        [Test]
+        public void RoomSnapshot_WithConnectionAddress_PreservesMetadataAndMergeRetainsNonEmptyAddress()
+        {
+            const string initialRelay = "relay://node-a:17770?alloc=1&epoch=1";
+            const string relocatedRelay = "relay://node-b:17770?alloc=2&epoch=2";
+            Assert.IsTrue(RoomPasswordAccess.TryCreate("pass123", out RoomPasswordAccess access, out _));
+            RoomSnapshot seeded = TestData.CreateRoom(TestData.Guest)
+                .WithRoomCode("K9M4P2")
+                .WithConnectionAddress(initialRelay);
+            seeded = new RoomSnapshot(
+                seeded.Id, seeded.HostId, seeded.Members, seeded.MaxMembers, seeded.Visibility, seeded.IsJoinable,
+                seeded.ProductId, seeded.ProtocolVersion, seeded.GameProtocolVersion, seeded.ContentRevision,
+                seeded.BuildVersion, seeded.GameRoomId, seeded.SessionId, seeded.SessionGeneration, seeded.Phase,
+                seeded.HasStarted, seeded.ConnectionAddress, access, seeded.Metadata);
+
+            RoomSnapshot updated = seeded.WithConnectionAddress(relocatedRelay);
+            Assert.AreEqual(relocatedRelay, updated.ConnectionAddress);
+            Assert.AreEqual("K9M4P2", updated.RoomCode);
+            Assert.IsTrue(updated.PasswordAccess.Matches("pass123"));
+
+            _platform.JoinResult = OperationResult<RoomSnapshot>.Success(seeded);
+            ReachReadyGuest();
+
+            // Partial room update omitting ConnectionAddress preserves the active address.
+            RoomSnapshot blankAddressUpdate = _coordinator.CurrentRoom.WithConnectionAddress(string.Empty);
+            _platform.EmitRoomEvent(new PlatformRoomEvent(
+                RoomEventType.RoomUpdated,
+                blankAddressUpdate.Id,
+                blankAddressUpdate.SessionGeneration,
+                blankAddressUpdate,
+                default(PlatformUserId)));
+            Assert.AreEqual(initialRelay, _coordinator.CurrentRoom.ConnectionAddress);
+
+            // Explicit relocated address replaces it.
+            RoomSnapshot relocatedUpdate = _coordinator.CurrentRoom.WithConnectionAddress(relocatedRelay);
+            _platform.EmitRoomEvent(new PlatformRoomEvent(
+                RoomEventType.RoomUpdated,
+                relocatedUpdate.Id,
+                relocatedUpdate.SessionGeneration,
+                relocatedUpdate,
+                default(PlatformUserId)));
+            Assert.AreEqual(relocatedRelay, _coordinator.CurrentRoom.ConnectionAddress);
+        }
+
         private void ReachReadyHost()
         {
             Assert.IsTrue(Complete(_coordinator.InitializeAsync(CancellationToken.None)).Succeeded);
