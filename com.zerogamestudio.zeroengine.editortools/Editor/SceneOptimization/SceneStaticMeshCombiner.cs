@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.EditorTools.SceneOptimization
@@ -52,6 +53,7 @@ namespace ZeroEngine.EditorTools.SceneOptimization
         public int ExcludedRendererCount { get; internal set; }
         public int CombinedSourceRendererCount { get; internal set; }
         public int CombinedBatchCount { get; internal set; }
+        public int ClearedSourceMeshFilterCount { get; internal set; }
         public int FallbackRendererCount { get; internal set; }
         public int SkippedInvalidMeshCount { get; internal set; }
         public int SourceTriangles { get; internal set; }
@@ -62,9 +64,30 @@ namespace ZeroEngine.EditorTools.SceneOptimization
         public int ShadowProxySourceTriangles { get; internal set; }
         public int ShadowProxyTriangles { get; internal set; }
 
+        public void AccumulateFrom(SceneStaticMeshCombineReport other)
+        {
+            if (other == null)
+                return;
+            SourceRendererCount += other.SourceRendererCount;
+            ExcludedRendererCount += other.ExcludedRendererCount;
+            CombinedSourceRendererCount += other.CombinedSourceRendererCount;
+            CombinedBatchCount += other.CombinedBatchCount;
+            ClearedSourceMeshFilterCount += other.ClearedSourceMeshFilterCount;
+            FallbackRendererCount += other.FallbackRendererCount;
+            SkippedInvalidMeshCount += other.SkippedInvalidMeshCount;
+            SourceTriangles += other.SourceTriangles;
+            LodGroupCount += other.LodGroupCount;
+            Lod1Triangles += other.Lod1Triangles;
+            Lod2Triangles += other.Lod2Triangles;
+            ShadowProxyCount += other.ShadowProxyCount;
+            ShadowProxySourceTriangles += other.ShadowProxySourceTriangles;
+            ShadowProxyTriangles += other.ShadowProxyTriangles;
+        }
+
         public string ToSummaryString() =>
             $"sources={SourceRendererCount}, excluded={ExcludedRendererCount}, combined={CombinedSourceRendererCount}->{CombinedBatchCount}, " +
-            $"fallback={FallbackRendererCount}, lodGroups={LodGroupCount} (tris {SourceTriangles}->L1:{Lod1Triangles}/L2:{Lod2Triangles}), " +
+            $"clearedFilters={ClearedSourceMeshFilterCount}, fallback={FallbackRendererCount}, " +
+            $"lodGroups={LodGroupCount} (tris {SourceTriangles}->L1:{Lod1Triangles}/L2:{Lod2Triangles}), " +
             $"shadowProxies={ShadowProxyCount} (tris {ShadowProxySourceTriangles}->{ShadowProxyTriangles})";
     }
 
@@ -87,6 +110,19 @@ namespace ZeroEngine.EditorTools.SceneOptimization
 
         /// <summary>Disable source MeshRenderers after combining while preserving Transforms and Colliders.</summary>
         public bool DisableSourceRenderers { get; set; } = true;
+
+        /// <summary>
+        /// When <c>true</c> alongside <see cref="DisableSourceRenderers"/>, clears <c>MeshFilter.sharedMesh</c>
+        /// on combined pure-visual source GameObjects (no <see cref="MonoBehaviour"/> attached) so built bundles
+        /// do not serialize duplicate unused source meshes. 100% lossless; Colliders remain untouched.
+        /// </summary>
+        public bool ClearSourceMeshFilters { get; set; } = true;
+
+        /// <summary>
+        /// Runs Unity's lossless <see cref="Mesh.Optimize"/> (vertex/index cache reordering) on generated
+        /// combined, LOD, and shadow-proxy meshes for better GPU throughput and tighter bundle compression.
+        /// </summary>
+        public bool OptimizeGeneratedMeshes { get; set; } = true;
 
         /// <summary>Mark uncombined fallback renderers with <see cref="StaticEditorFlags.BatchingStatic"/>.</summary>
         public bool MarkFallbackRenderersBatchingStatic { get; set; } = true;
@@ -254,6 +290,66 @@ namespace ZeroEngine.EditorTools.SceneOptimization
             public readonly List<(MeshRenderer Renderer, bool AllowShadowProxy)> Fallbacks = new();
             public readonly Dictionary<Mesh, Mesh> ReadableCache = new();
             public readonly List<Mesh> TempClones = new();
+        }
+
+        /// <summary>
+        /// Combines eligible <see cref="StaticEditorFlags.BatchingStatic"/> pure-visual <see cref="MeshRenderer"/>
+        /// components across an entire <paramref name="scene"/> (grouped per active root GameObject), skipping any
+        /// GameObject with attached <see cref="MonoBehaviour"/>, <see cref="Animator"/>, or <see cref="LODGroup"/>.
+        /// Designed as a zero-config lossless build-time optimizer for any present or future scene.
+        /// </summary>
+        public static SceneStaticMeshCombineReport CombineStaticScene(Scene scene, SceneStaticMeshCombineOptions options = null)
+        {
+            var aggregate = new SceneStaticMeshCombineReport();
+            if (!scene.IsValid())
+                return aggregate;
+
+            options ??= new SceneStaticMeshCombineOptions();
+            GameObject[] roots = scene.GetRootGameObjects();
+            for (int i = 0; i < roots.Length; i++)
+            {
+                GameObject root = roots[i];
+                if (root == null || !root.activeInHierarchy)
+                    continue;
+
+                List<MeshRenderer> candidates = CollectStaticSceneCandidates(root.transform);
+                if (candidates.Count < Mathf.Max(2, options.MinRenderersPerBatch))
+                    continue;
+
+                SceneStaticMeshCombineReport part = CombineRenderers(root.transform, candidates, options);
+                aggregate.AccumulateFrom(part);
+            }
+
+            return aggregate;
+        }
+
+        private static List<MeshRenderer> CollectStaticSceneCandidates(Transform root)
+        {
+            var candidates = new List<MeshRenderer>();
+            foreach (MeshRenderer renderer in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (!IsGenericStaticSceneCandidate(renderer))
+                    continue;
+                candidates.Add(renderer);
+            }
+            return candidates;
+        }
+
+        private static bool IsGenericStaticSceneCandidate(MeshRenderer renderer)
+        {
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
+                return false;
+
+            StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(renderer.gameObject);
+            if ((flags & StaticEditorFlags.BatchingStatic) == 0)
+                return false;
+
+            if (renderer.GetComponent<MonoBehaviour>() != null)
+                return false;
+            if (renderer.GetComponentInParent<LODGroup>() != null)
+                return false;
+
+            return true;
         }
 
         /// <summary>
@@ -431,6 +527,8 @@ namespace ZeroEngine.EditorTools.SceneOptimization
                 indexFormat = chunkVerts > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16
             };
             combinedMesh.CombineMeshes(instances, mergeSubMeshes: true, useMatrices: true, hasLightmapData: false);
+            if (ctx.Options.OptimizeGeneratedMeshes)
+                combinedMesh.Optimize();
             combinedMesh.RecalculateBounds();
             if (combinedMesh.vertexCount <= 0)
             {
@@ -470,8 +568,7 @@ namespace ZeroEngine.EditorTools.SceneOptimization
 
             if (ctx.Options.DisableSourceRenderers)
             {
-                for (int i = 0; i < count; i++)
-                    entries[start + i].Renderer.enabled = false;
+                DisableAndOptionallyClearSources(entries, start, count, ctx);
             }
 
             ctx.Report.CombinedSourceRendererCount += count;
@@ -480,6 +577,25 @@ namespace ZeroEngine.EditorTools.SceneOptimization
                 batchGo,
                 mr,
                 new SceneStaticMeshBatchInfo(key.GroupKey, key.BucketTag, count, sourceTriangles, lod1Tris, lod2Tris, hasShadowProxy, shadowProxyTris));
+        }
+
+        private static void DisableAndOptionallyClearSources(List<CombineEntry> entries, int start, int count, CombineContext ctx)
+        {
+            bool clearFilters = ctx.Options.ClearSourceMeshFilters;
+            for (int i = 0; i < count; i++)
+            {
+                MeshRenderer sourceRenderer = entries[start + i].Renderer;
+                sourceRenderer.enabled = false;
+                if (!clearFilters || sourceRenderer.GetComponent<MonoBehaviour>() != null)
+                    continue;
+
+                MeshFilter mf = sourceRenderer.GetComponent<MeshFilter>();
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    mf.sharedMesh = null;
+                    ctx.Report.ClearedSourceMeshFilterCount++;
+                }
+            }
         }
 
         private static bool TrySetupBatchShadowProxy(
@@ -648,6 +764,8 @@ namespace ZeroEngine.EditorTools.SceneOptimization
                 return false;
             }
 
+            if (options.OptimizeGeneratedMeshes)
+                proxyMesh.Optimize();
             proxyMesh.name = baseName + "_ShadowProxyMesh";
             var proxyGo = new GameObject(baseName + "_ShadowProxy");
             proxyGo.transform.SetParent(parent, false);
@@ -696,6 +814,11 @@ namespace ZeroEngine.EditorTools.SceneOptimization
             Mesh lod2Mesh = sourceTriangles >= options.MinTrianglesForLod * 2
                 ? TrySimplifyChecked(lod0Mesh, options.Lod2TriangleRatio, visualOpts, lod1Triangles * 0.80f, out lod2Triangles)
                 : null;
+
+            if (options.OptimizeGeneratedMeshes)
+                lod1Mesh.Optimize();
+            if (lod2Mesh != null && options.OptimizeGeneratedMeshes)
+                lod2Mesh.Optimize();
 
             float h0 = Mathf.Clamp(options.Lod0ScreenRelativeHeight, 0.02f, 0.90f);
             float h1 = Mathf.Clamp(options.Lod1ScreenRelativeHeight, 0.005f, h0 - 0.005f);

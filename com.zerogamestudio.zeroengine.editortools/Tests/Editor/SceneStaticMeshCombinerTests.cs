@@ -237,6 +237,68 @@ namespace ZeroEngine.EditorTools.Tests
             Assert.That(fgProxy.GetComponent<MeshRenderer>().shadowCastingMode, Is.EqualTo(ShadowCastingMode.ShadowsOnly));
         }
 
+        private sealed class DummyMarkerBehaviour : MonoBehaviour { }
+
+        [Test]
+        public void Combiner_ClearsPureVisualSourceMeshFilters_PreservingCollidersAndScriptedObjects()
+        {
+            GameObject root = CreateRoot("LosslessStripRoot");
+            Material mat = CreateMaterial("MatStrip");
+            Mesh mesh = CreateGridMesh("StripTile", 3, 3, size: 3f);
+
+            GameObject pureVisual = CreateChildRenderer(root.transform, "PureVisual", Vector3.zero, Vector3.one, mesh, mat);
+            var mc = pureVisual.AddComponent<MeshCollider>();
+            mc.sharedMesh = mesh;
+
+            GameObject scripted = CreateChildRenderer(root.transform, "ScriptedProp", new Vector3(4f, 0f, 0f), Vector3.one, mesh, mat);
+            scripted.AddComponent<DummyMarkerBehaviour>();
+
+            SceneStaticMeshCombineReport report = SceneStaticMeshCombiner.CombineHierarchy(root.transform, new SceneStaticMeshCombineOptions
+            {
+                SpatialCellSize = 32f,
+                ClearSourceMeshFilters = true,
+                OptimizeGeneratedMeshes = true
+            });
+
+            Assert.That(report.CombinedSourceRendererCount, Is.EqualTo(2));
+            Assert.That(report.ClearedSourceMeshFilterCount, Is.EqualTo(1));
+            Assert.That(pureVisual.GetComponent<MeshFilter>().sharedMesh, Is.Null, "Pure visual source MeshFilter should be cleared to avoid duplicate bundle serialization.");
+            Assert.That(mc.sharedMesh, Is.EqualTo(mesh), "MeshCollider reference must remain intact.");
+            Assert.That(scripted.GetComponent<MeshFilter>().sharedMesh, Is.EqualTo(mesh), "Scripted GameObject MeshFilter must remain intact.");
+        }
+
+        [Test]
+        public void CombineStaticScene_AutoCombinesOnlyBatchingStaticPureVisualObjects()
+        {
+            GameObject root = CreateRoot("AutoSceneRoot");
+            Material mat = CreateMaterial("MatAuto");
+            Mesh mesh = CreateGridMesh("AutoTile", 2, 2, size: 2f);
+
+            GameObject staticA = CreateChildRenderer(root.transform, "StaticA", Vector3.zero, Vector3.one, mesh, mat);
+            GameObject staticB = CreateChildRenderer(root.transform, "StaticB", new Vector3(3f, 0f, 0f), Vector3.one, mesh, mat);
+            GameObject dynamicC = CreateChildRenderer(root.transform, "DynamicC", new Vector3(6f, 0f, 0f), Vector3.one, mesh, mat);
+            GameObject scriptedStatic = CreateChildRenderer(root.transform, "ScriptedStatic", new Vector3(9f, 0f, 0f), Vector3.one, mesh, mat);
+            scriptedStatic.AddComponent<DummyMarkerBehaviour>();
+
+            GameObjectUtility.SetStaticEditorFlags(staticA, StaticEditorFlags.BatchingStatic);
+            GameObjectUtility.SetStaticEditorFlags(staticB, StaticEditorFlags.BatchingStatic);
+            GameObjectUtility.SetStaticEditorFlags(scriptedStatic, StaticEditorFlags.BatchingStatic);
+
+            SceneStaticMeshCombineReport report = SceneStaticMeshCombiner.CombineStaticScene(root.scene, new SceneStaticMeshCombineOptions
+            {
+                SpatialCellSize = 24f,
+                ClearSourceMeshFilters = true,
+                OptimizeGeneratedMeshes = true
+            });
+
+            Assert.That(report.CombinedSourceRendererCount, Is.GreaterThanOrEqualTo(2));
+            Assert.That(staticA.GetComponent<MeshRenderer>().enabled, Is.False);
+            Assert.That(staticB.GetComponent<MeshRenderer>().enabled, Is.False);
+            Assert.That(staticA.GetComponent<MeshFilter>().sharedMesh, Is.Null);
+            Assert.That(dynamicC.GetComponent<MeshRenderer>().enabled, Is.True);
+            Assert.That(scriptedStatic.GetComponent<MeshRenderer>().enabled, Is.True);
+        }
+
         private static GameObject CreateChildRenderer(Transform parent, string name, Vector3 pos, Vector3 scale, Mesh mesh, Material mat)
         {
             var go = new GameObject(name);
