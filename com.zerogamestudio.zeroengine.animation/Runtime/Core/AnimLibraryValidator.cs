@@ -115,8 +115,9 @@ namespace ZeroEngine.Animation.Core
             {
                 ref AnimTrackBlob tr = ref lib.Tracks[t];
                 string tp = $"{cp}.tracks[{t - clip.TrackStart}]";
-                if (!Enum.IsDefined(typeof(AnimDirection8), tr.Direction)) { Err(issues, "INVALID_DIRECTION", tp, "方向枚举越界。"); continue; }
+                if ((uint)tr.Direction > (uint)AnimDirection8.NorthWest) { Err(issues, "INVALID_DIRECTION", tp, "方向枚举越界。"); continue; }
                 if (!seenDir.Add(tr.Direction)) Err(issues, "DUPLICATE_DIRECTION", tp, $"重复方向轨：{tr.Direction}");
+                if (!Finite(tr.MetersPerCycle) || tr.MetersPerCycle < 0d) Err(issues, "INVALID_TRACK_STRIDE", tp + ".metersPerCycle", "轨道 metersPerCycle 必须为非负有限值。");
                 if (clip.DirectionMode == AnimDirectionMode.Four && tr.Direction is not (AnimDirection8.North or AnimDirection8.East or AnimDirection8.South or AnimDirection8.West))
                     Err(issues, "NON_CARDINAL_IN_FOUR_MODE", tp, $"Four 模式不允许斜向轨道：{tr.Direction}");
                 if (tr.FrameCount <= 0) { Err(issues, "FRAMES_EMPTY", tp + ".frames", "帧序列为空。"); continue; }
@@ -125,48 +126,87 @@ namespace ZeroEngine.Animation.Core
 
                 bool hasAtlas = lib.TryGetAtlas(tr.AtlasIndex, out AnimAtlasBlob atlas);
                 if (!hasAtlas) Err(issues, "ATLAS_INDEX_OUT_OF_RANGE", tp + ".atlasIndex", $"图集索引越界：{tr.AtlasIndex}");
-
-                int fEnd = Math.Min(lib.Frames.Length, tr.FrameStart + tr.FrameCount);
-                for (int f = Math.Max(0, tr.FrameStart); f < fEnd; f++)
-                {
-                    ref AnimFrameBlob fr = ref lib.Frames[f];
-                    string fp = $"{tp}.frames[{f - tr.FrameStart}]";
-                    if (fr.DurationMs <= 0) Err(issues, "NON_POSITIVE_DURATION", fp + ".durationMs", "帧时长必须 > 0 ms。");
-                    if (fr.HasCustomRect)
-                    {
-                        if (fr.PixelX < 0 || fr.PixelY < 0 || fr.PixelW <= 0 || fr.PixelH <= 0)
-                            Err(issues, "INVALID_CUSTOM_RECT", fp + ".rect", "紧密裁剪像素区域非法。");
-                        else if (hasAtlas && atlas.CanvasWidth > 0 && atlas.CanvasHeight > 0 && atlas.Columns > 0 && atlas.Rows > 0
-                            && (fr.PixelX + fr.PixelW > atlas.CanvasWidth * atlas.Columns || fr.PixelY + fr.PixelH > atlas.CanvasHeight * atlas.Rows))
-                            Err(issues, "CUSTOM_RECT_OUT_OF_BOUNDS", fp + ".rect", "紧密裁剪像素区域超出图集尺寸。");
-                        if (opt?.RequireGpuLutCompatible == true)
-                            Err(issues, "GPU_LUT_CUSTOM_RECT_UNSUPPORTED", fp + ".rect", "GPU Frame-LUT 模式不支持自定义裁剪 rect。");
-                    }
-                    else if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
-                    else if (hasAtlas && atlas.Columns > 0 && atlas.Rows > 0 && (fr.CellCol >= atlas.Columns || fr.CellRow >= atlas.Rows))
-                        Err(issues, "CELL_OUT_OF_BOUNDS", fp, $"坐标 ({fr.CellCol},{fr.CellRow}) 超出网格 {atlas.Columns}x{atlas.Rows}。");
-                    if (!Finite(fr.RootDeltaX) || !Finite(fr.RootDeltaY)) Err(issues, "INVALID_ROOT_DELTA", fp, "根运动增量必须为有限值。");
-
-                    int sEnd = Math.Min(lib.Sockets.Length, fr.SocketStart + fr.SocketCount);
-                    for (int s = Math.Max(0, fr.SocketStart); s < sEnd; s++)
-                    {
-                        ref AnimSocketBlob sk = ref lib.Sockets[s];
-                        string sp = $"{fp}.sockets[{s - fr.SocketStart}]";
-                        if (!ValidId(sk.SocketId)) Err(issues, "INVALID_SOCKET_ID", sp, $"无效挂点 ID：{sk.SocketId.Raw}");
-                        if (!Finite(sk.X) || !Finite(sk.Y) || !Finite(sk.RotationDeg)) Err(issues, "INVALID_SOCKET", sp, "挂点坐标与角度必须为有限值。");
-                    }
-
-                    int bEnd = Math.Min(lib.Boxes.Length, fr.BoxStart + fr.BoxCount);
-                    for (int b = Math.Max(0, fr.BoxStart); b < bEnd; b++)
-                    {
-                        ref AnimBoxBlob bx = ref lib.Boxes[b];
-                        string bp = $"{fp}.boxes[{b - fr.BoxStart}]";
-                        if (!ValidId(bx.BoxId)) Err(issues, "INVALID_BOX_ID", bp, $"无效判定盒 ID：{bx.BoxId.Raw}");
-                        if (!Finite(bx.X) || !Finite(bx.Y) || !Finite(bx.Width) || !Finite(bx.Height) || bx.Width <= 0f || bx.Height <= 0f)
-                            Err(issues, "INVALID_BOX_BOUNDS", bp, $"判定盒坐标非有限值或宽高非正：({bx.X},{bx.Y},{bx.Width},{bx.Height})。");
-                    }
-                }
+                ValidateTrackFrames(lib, in tr, tp, hasAtlas, in atlas, opt, issues);
             }
+
+            if (opt?.RequireProductionReady == true)
+                ValidateRequiredDirections(clip.DirectionMode, seenDir, cp + ".tracks", issues);
+        }
+
+        private static void ValidateTrackFrames(AnimLibraryBlob lib, in AnimTrackBlob tr, string tp, bool hasAtlas, in AnimAtlasBlob atlas, AnimValidationOptions opt, List<AnimValidationIssue> issues)
+        {
+            int fEnd = Math.Min(lib.Frames.Length, tr.FrameStart + tr.FrameCount);
+            for (int f = Math.Max(0, tr.FrameStart); f < fEnd; f++)
+            {
+                ref AnimFrameBlob fr = ref lib.Frames[f];
+                string fp = $"{tp}.frames[{f - tr.FrameStart}]";
+                if (fr.DurationMs <= 0) Err(issues, "NON_POSITIVE_DURATION", fp + ".durationMs", "帧时长必须 > 0 ms。");
+                ValidateFrameGeometry(in fr, fp, hasAtlas, in atlas, opt, issues);
+                if (!Finite(fr.RootDeltaX) || !Finite(fr.RootDeltaY)) Err(issues, "INVALID_ROOT_DELTA", fp, "根运动增量必须为有限值。");
+                ValidateFrameAttachments(lib, in fr, fp, issues);
+            }
+        }
+
+        private static void ValidateFrameGeometry(in AnimFrameBlob fr, string fp, bool hasAtlas, in AnimAtlasBlob atlas, AnimValidationOptions opt, List<AnimValidationIssue> issues)
+        {
+            if (fr.HasCustomRect)
+            {
+                if (fr.PixelX < 0 || fr.PixelY < 0 || fr.PixelW <= 0 || fr.PixelH <= 0)
+                    Err(issues, "INVALID_CUSTOM_RECT", fp + ".rect", "紧密裁剪像素区域非法。");
+                else if (HasValidAtlasDimensions(hasAtlas, in atlas)
+                    && (fr.PixelX + fr.PixelW > atlas.CanvasWidth * atlas.Columns || fr.PixelY + fr.PixelH > atlas.CanvasHeight * atlas.Rows))
+                    Err(issues, "CUSTOM_RECT_OUT_OF_BOUNDS", fp + ".rect", "紧密裁剪像素区域超出图集尺寸。");
+                if (opt?.RequireGpuLutCompatible == true)
+                    Err(issues, "GPU_LUT_CUSTOM_RECT_UNSUPPORTED", fp + ".rect", "GPU Frame-LUT 模式不支持自定义裁剪 rect。");
+                return;
+            }
+            if (fr.CellCol < 0 || fr.CellRow < 0) Err(issues, "NEGATIVE_CELL", fp, "格子坐标不能为负。");
+            else if (hasAtlas && atlas.Columns > 0 && atlas.Rows > 0 && (fr.CellCol >= atlas.Columns || fr.CellRow >= atlas.Rows))
+                Err(issues, "CELL_OUT_OF_BOUNDS", fp, $"坐标 ({fr.CellCol},{fr.CellRow}) 超出网格 {atlas.Columns}x{atlas.Rows}。");
+        }
+
+        private static bool HasValidAtlasDimensions(bool hasAtlas, in AnimAtlasBlob atlas)
+            => hasAtlas && atlas.CanvasWidth > 0 && atlas.CanvasHeight > 0 && atlas.Columns > 0 && atlas.Rows > 0;
+
+        private static void ValidateFrameAttachments(AnimLibraryBlob lib, in AnimFrameBlob fr, string fp, List<AnimValidationIssue> issues)
+        {
+            int sEnd = Math.Min(lib.Sockets.Length, fr.SocketStart + fr.SocketCount);
+            for (int s = Math.Max(0, fr.SocketStart); s < sEnd; s++)
+            {
+                ref AnimSocketBlob sk = ref lib.Sockets[s];
+                string sp = $"{fp}.sockets[{s - fr.SocketStart}]";
+                if (!ValidId(sk.SocketId)) Err(issues, "INVALID_SOCKET_ID", sp, $"无效挂点 ID：{sk.SocketId.Raw}");
+                if (!Finite(sk.X) || !Finite(sk.Y) || !Finite(sk.RotationDeg)) Err(issues, "INVALID_SOCKET", sp, "挂点坐标与角度必须为有限值。");
+            }
+            int bEnd = Math.Min(lib.Boxes.Length, fr.BoxStart + fr.BoxCount);
+            for (int b = Math.Max(0, fr.BoxStart); b < bEnd; b++)
+            {
+                ref AnimBoxBlob bx = ref lib.Boxes[b];
+                string bp = $"{fp}.boxes[{b - fr.BoxStart}]";
+                if (!ValidId(bx.BoxId)) Err(issues, "INVALID_BOX_ID", bp, $"无效判定盒 ID：{bx.BoxId.Raw}");
+                if (!Finite(bx.X) || !Finite(bx.Y) || !Finite(bx.Width) || !Finite(bx.Height) || bx.Width <= 0f || bx.Height <= 0f)
+                    Err(issues, "INVALID_BOX_BOUNDS", bp, $"判定盒坐标非有限值或宽高非正：({bx.X},{bx.Y},{bx.Width},{bx.Height})。");
+            }
+        }
+
+        private static void ValidateRequiredDirections(AnimDirectionMode mode, HashSet<AnimDirection8> seenDir, string path, List<AnimValidationIssue> issues)
+        {
+            if (mode == AnimDirectionMode.Four)
+            {
+                CheckDirection(seenDir, AnimDirection8.North, path, "Four", issues);
+                CheckDirection(seenDir, AnimDirection8.East, path, "Four", issues);
+                CheckDirection(seenDir, AnimDirection8.South, path, "Four", issues);
+                CheckDirection(seenDir, AnimDirection8.West, path, "Four", issues);
+            }
+            else if (mode == AnimDirectionMode.Eight)
+            {
+                for (int d = 0; d < 8; d++) CheckDirection(seenDir, (AnimDirection8)d, path, "Eight", issues);
+            }
+        }
+
+        private static void CheckDirection(HashSet<AnimDirection8> seenDir, AnimDirection8 dir, string path, string modeName, List<AnimValidationIssue> issues)
+        {
+            if (!seenDir.Contains(dir)) Err(issues, "MISSING_REQUIRED_DIRECTION", path, $"{modeName} 模式正式门禁缺少 {dir} 方向轨。");
         }
 
         private static void ValidateMetadata(AnimLibraryBlob lib, in AnimClipBlob clip, string cp, List<AnimValidationIssue> issues)

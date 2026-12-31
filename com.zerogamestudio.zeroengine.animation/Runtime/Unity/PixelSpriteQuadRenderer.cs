@@ -52,9 +52,15 @@ namespace ZeroEngine.Animation
             float ppu = Mathf.Max(1f, pose.PixelsPerUnit);
             float sx = pose.Juice.ScaleMultiplier.x > 0.01f ? pose.Juice.ScaleMultiplier.x : 1f;
             float sy = pose.Juice.ScaleMultiplier.y > 0.01f ? pose.Juice.ScaleMultiplier.y : 1f;
-            transform.localScale = new Vector3((pose.NativePixelSize.x / ppu) * sx, (pose.NativePixelSize.y / ppu) * sy, 1f);
+            float worldW = (pose.NativePixelSize.x / ppu) * sx;
+            float worldH = (pose.NativePixelSize.y / ppu) * sy;
+            transform.localScale = new Vector3(worldW, worldH, 1f);
 
-            Vector2 nextOffset = pose.Juice.PixelOffset.sqrMagnitude > 1e-6f ? pose.Juice.PixelOffset / ppu : Vector2.zero;
+            Vector2 pivotOffset = new Vector2(
+                (0.5f - Mathf.Clamp01(pose.PivotNormalized.x)) * worldW,
+                -Mathf.Clamp01(pose.PivotNormalized.y) * worldH);
+            Vector2 juiceOffset = pose.Juice.PixelOffset.sqrMagnitude > 1e-6f ? pose.Juice.PixelOffset / ppu : Vector2.zero;
+            Vector2 nextOffset = pivotOffset + juiceOffset;
             if ((nextOffset - _appliedJuiceOffset).sqrMagnitude > 1e-8f)
             {
                 Vector3 lp = transform.localPosition;

@@ -28,8 +28,9 @@ namespace ZeroEngine.Animation
 
         private readonly AnimMarkerHit[] _markerScratch = new AnimMarkerHit[64];
         private readonly AnimActionEndedNotice[] _endedScratch = new AnimActionEndedNotice[16];
+        private readonly bool[] _endedDispatched = new bool[16];
         private int _markerCursor, _endedCursor;
-        private uint _lifecycleGen;
+        private uint _lifecycleGen, _libraryBindVersion;
         private LayeredAnimPlayer _player;
         private AtlasResidencyLease[] _diffuseLeases, _normalLeases;
         private bool? _externalFlipXOverride;
@@ -46,6 +47,8 @@ namespace ZeroEngine.Animation
         public AnimSampleResult CurrentSample => EnsurePlayer().CurrentSample;
         public AnimDirection8 Direction => EnsurePlayer().Direction;
         public bool HasActiveAction => EnsurePlayer().HasActiveAction;
+        public AnimActionHandle ActiveActionHandle => EnsurePlayer().ActiveActionHandle;
+        public bool CanPlayAction(AnimStableId clipId) => EnsurePlayer().CanPlayAction(clipId);
         public bool HasExternalOverride => EnsurePlayer().HasExternalOverride;
         public bool AutoAdvanceInUpdate { get => _autoAdvanceInUpdate; set => _autoAdvanceInUpdate = value; }
         public bool AutoApplyJuiceMarkers { get => _autoApplyJuiceMarkers; set => _autoApplyJuiceMarkers = value; }
@@ -60,6 +63,7 @@ namespace ZeroEngine.Animation
         private void OnDisable() => ReleaseLeases();
         private void OnDestroy()
         {
+            FlushPendingEndedNotices(0, _endedCursor);
             unchecked { _lifecycleGen++; }
             ClearJuiceAndHitstop();
             ReleaseLeases();
@@ -75,11 +79,20 @@ namespace ZeroEngine.Animation
 
         public void SetLibraryAsset(AnimLibraryAsset asset, bool resetState = true)
         {
+            if (resetState)
+            {
+                uint genBefore = _lifecycleGen, bindBefore = _libraryBindVersion;
+                FlushPendingEndedNotices(0, _endedCursor);
+                if (_lifecycleGen != genBefore || _libraryBindVersion != bindBefore) return;
+                unchecked { _lifecycleGen++; }
+                ClearJuiceAndHitstop();
+            }
+            uint expectedBind = unchecked(++_libraryBindVersion);
             if (!ReferenceEquals(_libraryAsset, asset)) ReleaseLeases();
             _libraryAsset = asset;
-            if (resetState) { unchecked { _lifecycleGen++; } ClearJuiceAndHitstop(); }
             AnimLibraryBlob blob = asset != null ? asset.GetCompiled() : null;
             EnsurePlayer().SetLibrary(blob, resetState);
+            if (_libraryBindVersion != expectedBind) return;
             if (resetState && blob != null && !string.IsNullOrWhiteSpace(_initialBaseClipId))
                 EnsurePlayer().SetBaseClip(AnimStableId.From(_initialBaseClipId));
             ApplyMirrorFlip();
@@ -87,10 +100,19 @@ namespace ZeroEngine.Animation
 
         public void SetLibraryRuntime(AnimLibraryBlob blob, bool resetState = true)
         {
+            if (resetState)
+            {
+                uint genBefore = _lifecycleGen, bindBefore = _libraryBindVersion;
+                FlushPendingEndedNotices(0, _endedCursor);
+                if (_lifecycleGen != genBefore || _libraryBindVersion != bindBefore) return;
+                unchecked { _lifecycleGen++; }
+                ClearJuiceAndHitstop();
+            }
+            uint expectedBind = unchecked(++_libraryBindVersion);
             if (_libraryAsset != null || !ReferenceEquals(EnsurePlayer().Library, blob)) ReleaseLeases();
             _libraryAsset = null;
-            if (resetState) { unchecked { _lifecycleGen++; } ClearJuiceAndHitstop(); }
             EnsurePlayer().SetLibrary(blob, resetState);
+            if (_libraryBindVersion != expectedBind) return;
             ApplyMirrorFlip();
         }
 
@@ -183,26 +205,51 @@ namespace ZeroEngine.Animation
                 if (!(rem > 0d)) return;
                 dt = rem;
             }
-            AdvanceCommon(dt, 0d, false);
+            AdvanceCommon(dt, 0d, false, allowHitstop: true);
         }
 
-        public void AdvanceDistance(double meters) => AdvanceDistance(meters, 0d);
+        public void AdvanceDistance(double meters) => AdvanceDistanceInternal(meters, 0d, hasFallbackTime: false);
 
-        public void AdvanceDistance(double meters, double fallbackDeltaSeconds)
+        public void AdvanceDistance(double meters, double fallbackDeltaSeconds) => AdvanceDistanceInternal(meters, fallbackDeltaSeconds, hasFallbackTime: true);
+
+        private void AdvanceDistanceInternal(double meters, double fallbackDeltaSeconds, bool hasFallbackTime)
         {
             LayeredAnimPlayer p = EnsurePlayer();
-            bool validFb = !double.IsNaN(fallbackDeltaSeconds) && !double.IsInfinity(fallbackDeltaSeconds) && fallbackDeltaSeconds > 0d;
+            bool validFb = hasFallbackTime && !double.IsNaN(fallbackDeltaSeconds) && !double.IsInfinity(fallbackDeltaSeconds) && fallbackDeltaSeconds > 0d;
             double clampedFb = validFb ? Math.Min(fallbackDeltaSeconds, p.MaxStepSeconds) : 0d;
             if (clampedFb > 0d) TickJuice((float)clampedFb);
             if (_hitstopTime > 0f)
             {
-                if (!validFb || p.GetEffectiveSpeed() <= 0d) return;
-                double rem = ConsumeHitstop(clampedFb);
+                if (p.GetEffectiveSpeed() <= 0d) return;
+                double hitDt = hasFallbackTime ? clampedFb : ComputeDistanceHitstopFallbackDt(p, meters);
+                if (!(hitDt > 0d)) return;
+                double rem = ConsumeHitstop(hitDt);
                 if (!(rem > 0d)) return;
-                meters *= rem / clampedFb;
-                fallbackDeltaSeconds = rem;
+                meters *= rem / hitDt;
+                if (validFb) fallbackDeltaSeconds = rem;
             }
-            AdvanceCommon(fallbackDeltaSeconds, meters, true);
+            AdvanceCommon(fallbackDeltaSeconds, meters, true, allowHitstop: validFb);
+        }
+
+        private double ComputeDistanceHitstopFallbackDt(LayeredAnimPlayer p, double meters)
+        {
+            if (DeltaTimeProvider != null)
+            {
+                float d = DeltaTimeProvider();
+                if (float.IsFinite(d) && d > 0f) return Math.Min(d, p.MaxStepSeconds);
+            }
+            if (double.IsNaN(meters) || double.IsInfinity(meters) || meters <= 0d) return 0d;
+            AnimLibraryBlob lib = p.Library;
+            AnimSampleResult cur = p.CurrentSample;
+            if (lib != null && cur.IsValidFrame && (uint)cur.ClipIndex < (uint)lib.ClipCount && (uint)cur.TrackIndex < (uint)lib.Tracks.Length)
+            {
+                ref AnimClipBlob clip = ref lib.Clips[cur.ClipIndex];
+                ref AnimTrackBlob tr = ref lib.Tracks[cur.TrackIndex];
+                double stride = tr.MetersPerCycle > 0d ? tr.MetersPerCycle : clip.MetersPerCycle;
+                if (stride > 0d && tr.TotalDurationSeconds > 0d)
+                    return Math.Min((meters / stride) * tr.TotalDurationSeconds, p.MaxStepSeconds);
+            }
+            return Math.Min(meters, p.MaxStepSeconds);
         }
 
         public void DispatchExternalMarkers(ReadOnlySpan<AnimMarkerHit> markers)
@@ -218,11 +265,16 @@ namespace ZeroEngine.Animation
 
         public void ResetForPool()
         {
+            uint genBefore = _lifecycleGen, bindBefore = _libraryBindVersion;
+            FlushPendingEndedNotices(0, _endedCursor);
+            if (_lifecycleGen != genBefore || _libraryBindVersion != bindBefore) return;
             unchecked { _lifecycleGen++; }
+            uint expectedBind = unchecked(++_libraryBindVersion);
             _externalFlipXOverride = null;
             ClearJuiceAndHitstop();
             ReleaseLeases();
             EnsurePlayer().ResetForPool();
+            if (_libraryBindVersion != expectedBind) return;
             if (_mirrorSpriteRenderer != null) _mirrorSpriteRenderer.flipX = false;
             ApplyMirrorFlip();
         }
@@ -279,7 +331,7 @@ namespace ZeroEngine.Animation
             return true;
         }
 
-        private void AdvanceCommon(double dt, double dist, bool byDist)
+        private void AdvanceCommon(double dt, double dist, bool byDist, bool allowHitstop)
         {
             uint gen = _lifecycleGen;
             int mStart = _markerCursor, eStart = _endedCursor;
@@ -289,6 +341,7 @@ namespace ZeroEngine.Animation
             if (byDist) EnsurePlayer().AdvanceDistanceDeferred(dist, dt, mSlice, out mCount, eSlice, out eCount);
             else EnsurePlayer().AdvanceDeferred(dt, mSlice, out mCount, eSlice, out eCount);
 
+            for (int i = 0; i < eCount; i++) _endedDispatched[eStart + i] = false;
             _markerCursor = mStart + mCount; _endedCursor = eStart + eCount;
             try
             {
@@ -296,15 +349,23 @@ namespace ZeroEngine.Animation
                 for (int i = 0; i < mCount; i++)
                 {
                     if (_lifecycleGen != gen) return;
-                    DispatchMarker(in _markerScratch[mStart + i], allowHitstop: true);
+                    DispatchMarker(in _markerScratch[mStart + i], allowHitstop: allowHitstop);
                 }
-                for (int i = 0; i < eCount; i++)
-                {
-                    if (_lifecycleGen != gen) return;
-                    ActionEnded?.Invoke(_endedScratch[eStart + i].Handle, _endedScratch[eStart + i].Reason);
-                }
+                if (_lifecycleGen != gen) return;
+                FlushPendingEndedNotices(eStart, eStart + eCount);
             }
             finally { _markerCursor = mStart; _endedCursor = eStart; }
+        }
+
+        private void FlushPendingEndedNotices(int start, int end)
+        {
+            int limit = Math.Min(end, _endedScratch.Length);
+            for (int i = Math.Max(0, start); i < limit; i++)
+            {
+                if (_endedDispatched[i]) continue;
+                _endedDispatched[i] = true;
+                ActionEnded?.Invoke(_endedScratch[i].Handle, _endedScratch[i].Reason);
+            }
         }
 
         private void DispatchMarker(in AnimMarkerHit hit, bool allowHitstop)

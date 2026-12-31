@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.2] - 2026-12-31
+
+### Dual-Review (Astra + Neon API) Core & Unity Hardening
+- **Deterministic Loop Boundaries, Cancel Windows & Marker Ordering (`AnimMath`, `AnimLibraryJsonCodec`, `AnimBlob`, `LayeredAnimPlayer`)**:
+  - Unified `AnimMath.WrapTime` and `AnimMath.CollectMarkers` on the same `TimeEpsilon` wrap boundary, eliminating duplicate `t=0` markers on 60Hz/float-step loop boundaries.
+  - Fixed `[0, 0]` loop-boundary cancel windows (`AnimMath.TryGetWindowOverlapTime`) and forwarded remaining `dt` across cancel-window transitions in `LayeredAnimPlayer.StepSlot` so single-step and multi-step execution match bit-for-bit.
+  - Stable-sorted clip markers chronologically on import and in `AnimLibraryBlob.EnsureIndices`, and aligned `AnimMath` clip-end tolerance with `AnimLibraryValidator`'s `1e-6` tolerance so `(double)0.1f` final-frame markers never drop.
+  - Enforced full direction coverage in `AnimLibraryValidator` (`RequireProductionReady`: `MISSING_REQUIRED_DIRECTION`), rejected actions missing playable tracks in `PlayAction`/`TryQueueCancelAction`, and aborted mid-action missing tracks with `AnimEndReason.Interrupted` instead of `Completed`.
+  - Added optional per-track `MetersPerCycle` (`AnimTrackBlob`), switched `AdvanceDistance` to current direction track duration with phase preservation across direction switches, and re-sampled active `ExternalOverride` on `SetLibrary(..., resetState: false)`.
+  - Eliminated per-frame `Enum.IsDefined` boxing in `LayeredAnimPlayer.SetDirection` and `RestoreSnapshot` (0 B/frame hot path).
+- **Unity Host, GPU Crowd & Standalone Quad Fixes (`PixelAnimationPlayerBehaviour`, `CrowdGpuAnimBatcher`, `PixelSpriteQuadRenderer`, `ZeroCrowdGpuInstanced.shader`)**:
+  - Prevented permanent hitstop freeze in single-arg `AdvanceDistance(meters)` (`allowHitstop: validFb` + distance-derived hitstop fallback decay).
+  - Flushed pending `ActionEnded` notices before `_lifecycleGen` increment so re-entrant `ResetForPool()`/`SetLibraryRuntime(resetState:true)` inside final-frame markers never drops completion callbacks.
+  - Added `AnimLibraryBlob.IsGpuLutCompatible` + `CrowdGpuAnimBatcher.TryBindGpuFrameLut` fail-closed guards against custom-rect or `>256`-frame libraries, bumped GPU LUT binary search to 10 steps, and added URP 17 `_SHADOWS_SOFT_LOW/MEDIUM/HIGH` + `_ADDITIONAL_LIGHT_SHADOWS` pragmas to `ZeroCrowdGpuInstanced.shader`.
+  - Honored authored `PivotNormalized` (`FootRow`) in `PixelSpriteQuadRenderer` with clean offset cleanup.
+
 ## [2.2.1] - 2026-12-30
 
 ### Deep-Review Closure & Zero-GC / Edge-Case Hardening

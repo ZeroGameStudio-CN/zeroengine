@@ -34,12 +34,13 @@ namespace ZeroEngine.Animation
         private Vector3 _cullOrigin;
         private float _maxDistanceSqr;
         private int _capacity, _count, _culledCount;
-        private bool _hasFrustumCull, _hasGpuLut, _disposed;
+        private bool _hasFrustumCull, _hasGpuLut, _hasGpuLutInstances, _disposed;
 
         public int Capacity => _capacity;
         public int Count => _count;
         public int CulledCount => _culledCount;
         public bool HasGpuFrameLut => _hasGpuLut;
+        public int LastSubmittedCount { get; private set; }
         public static int InstanceStrideBytes => Marshal.SizeOf<CrowdGpuInstanceData>();
 
         public CrowdGpuAnimBatcher(int initialCapacity = 256)
@@ -48,26 +49,32 @@ namespace ZeroEngine.Animation
             _quadMesh = CreateFootPivotedQuad("ZeroCrowdFootQuad");
         }
 
-        public void BindGpuFrameLut(AnimLibraryBlob library)
+        public void BindGpuFrameLut(AnimLibraryBlob library) => TryBindGpuFrameLut(library, out _);
+
+        public bool TryBindGpuFrameLut(AnimLibraryBlob library, out string failureReason)
         {
-            if (_disposed) return;
+            failureReason = string.Empty;
+            if (_disposed) { failureReason = "CrowdGpuAnimBatcher 已释放。"; return false; }
             ReleaseLutBuffers();
-            if (library == null) return;
+            if (library == null) { failureReason = "动画库为空。"; return false; }
+            if (!library.IsGpuLutCompatible(out failureReason)) return false;
             library.BuildGpuFrameLut(out AnimGpuTrackDesc[] tracks, out AnimGpuFrameEntry[] frames);
-            if (tracks.Length == 0 || frames.Length == 0) return;
+            if (tracks.Length == 0 || frames.Length == 0) { failureReason = "GPU Frame-LUT 轨道或帧数据为空。"; return false; }
             _gpuTracksBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tracks.Length, Marshal.SizeOf<AnimGpuTrackDesc>());
             _gpuTracksBuffer.SetData(tracks);
             _gpuFramesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, frames.Length, Marshal.SizeOf<AnimGpuFrameEntry>());
             _gpuFramesBuffer.SetData(frames);
             _hasGpuLut = true;
+            return true;
         }
 
         public void BindAtlasTextureArray(Texture2DArray atlasArray) => _atlasArray = atlasArray;
-        public void BeginFrame() { _count = _culledCount = 0; _hasFrustumCull = false; _maxDistanceSqr = 0f; }
+        public void BeginFrame() { _count = _culledCount = 0; _hasGpuLutInstances = false; _hasFrustumCull = false; _maxDistanceSqr = 0f; }
 
         public void BeginFrame(Camera cullCamera, float maxDistance = 0f)
         {
             _count = _culledCount = 0;
+            _hasGpuLutInstances = false;
             _hasFrustumCull = cullCamera != null;
             if (_hasFrustumCull) { GeometryUtility.CalculateFrustumPlanes(cullCamera, _frustumPlanes); _cullOrigin = cullCamera.transform.position; }
             _maxDistanceSqr = maxDistance > 0f ? maxDistance * maxDistance : 0f;
@@ -95,22 +102,28 @@ namespace ZeroEngine.Animation
 
         public void AddGpuLutInstance(Vector3 footWorldPos, float worldHeight, float aspectWidthOverHeight, int trackIndex, float phaseSeconds,
             int atlasCols, int atlasRows, bool flipX, float yawRad, Color tint, float alpha = 1f, float paletteRow = -1f)
-            => AddInstance(new CrowdGpuInstanceData
+        {
+            _hasGpuLutInstances = true;
+            AddInstance(new CrowdGpuInstanceData
             {
                 PosAndScale = new Vector4(footWorldPos.x, footWorldPos.y, footWorldPos.z, worldHeight),
                 UvRect = new Vector4(trackIndex, phaseSeconds, Mathf.Max(1, atlasCols), Mathf.Max(1, atlasRows)),
                 ColorAndFade = new Vector4(tint.r, tint.g, tint.b, Mathf.Clamp01(alpha)),
                 FlipAndMeta = new Vector4(flipX ? 1f : 0f, yawRad, aspectWidthOverHeight, paletteRow)
             });
+        }
 
         public void Submit(Material material, Bounds worldBounds, Camera targetCamera = null, int layer = 0,
             ShadowCastingMode castShadows = ShadowCastingMode.On, bool receiveShadows = true, bool useGpuFrameLut = false)
         {
+            LastSubmittedCount = 0;
             if (_disposed || _count <= 0 || material == null || _quadMesh == null) return;
+            bool lutReady = _hasGpuLut && _gpuTracksBuffer != null && _gpuFramesBuffer != null;
+            if ((useGpuFrameLut || _hasGpuLutInstances) && !lutReady) return;
             _instanceBuffer.SetData(_cpuStaging, 0, 0, _count);
             _mpb.Clear();
             _mpb.SetBuffer(InstancesId, _instanceBuffer);
-            bool lutOn = useGpuFrameLut && _hasGpuLut && _gpuTracksBuffer != null && _gpuFramesBuffer != null;
+            bool lutOn = (useGpuFrameLut || _hasGpuLutInstances) && lutReady;
             _mpb.SetFloat(UseGpuLutId, lutOn ? 1f : 0f);
             if (lutOn) { _mpb.SetBuffer(TracksId, _gpuTracksBuffer); _mpb.SetBuffer(FramesId, _gpuFramesBuffer); }
             else
@@ -121,6 +134,7 @@ namespace ZeroEngine.Animation
             }
             if (_atlasArray != null) { _mpb.SetTexture(BaseMapArrayId, _atlasArray); _mpb.SetFloat(UseTexArrayId, 1f); }
             Graphics.DrawMeshInstancedProcedural(_quadMesh, 0, material, worldBounds, _count, _mpb, castShadows, receiveShadows, layer, targetCamera);
+            LastSubmittedCount = _count;
         }
 
         public void Dispose()

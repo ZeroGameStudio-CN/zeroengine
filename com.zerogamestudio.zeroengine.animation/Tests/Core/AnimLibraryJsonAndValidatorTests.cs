@@ -316,6 +316,20 @@ namespace ZeroEngine.Animation.Tests.Core
             AnimValidationResult gpuCheck = AnimLibraryValidator.Validate(vrLib, new AnimValidationOptions { RequireGpuLutCompatible = true });
             Assert.That(gpuCheck.IsValid, Is.False);
             Assert.That(gpuCheck.Issues, Has.Some.Matches<AnimValidationIssue>(i => i.Code == "GPU_LUT_CUSTOM_RECT_UNSUPPORTED"));
+            Assert.That(vrLib.IsGpuLutCompatible(out _), Is.False);
+
+            // I05: RequireProductionReady enforces full Four/Eight direction coverage
+            const string missingDirJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""test.missing.dir"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 1, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""attack.basic"", ""directionMode"": ""Four"", ""isOffensive"": true,
+    ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.08, ""frameIndex"": 0 } ],
+    ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100 } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(missingDirJson, out AnimLibraryBlob mdLib, out _), Is.True);
+            AnimValidationResult prodRes = AnimLibraryValidator.Validate(mdLib, new AnimValidationOptions { RequireProductionReady = true, RequireOffensiveContactMarker = true });
+            Assert.That(prodRes.IsValid, Is.False);
+            Assert.That(prodRes.Issues, Has.Some.Matches<AnimValidationIssue>(i => i.Code == "MISSING_REQUIRED_DIRECTION"));
         }
     }
 }

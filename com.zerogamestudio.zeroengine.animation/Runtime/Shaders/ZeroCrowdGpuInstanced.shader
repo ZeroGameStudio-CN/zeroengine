@@ -60,7 +60,7 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
                 float dur = max(0.0001, tr.TotalDurationSeconds);
                 float t = ((tr.Flags & 1u) != 0u ? (rect.y - floor(rect.y / dur) * dur) : clamp(rect.y, 0.0, dur)) + 1e-4;
                 uint lo = 0u, hi = max(1u, tr.FrameCount) - 1u;
-                [unroll] for (int step = 0; step < 8; step++) { uint mid = (lo + hi) >> 1; if (t < _ZeroAnimFrames[tr.FrameStart + mid].EndTimeSeconds) hi = mid; else lo = min(hi, mid + 1u); }
+                [unroll] for (int step = 0; step < 10; step++) { uint mid = (lo + hi) >> 1; if (t < _ZeroAnimFrames[tr.FrameStart + mid].EndTimeSeconds) hi = mid; else lo = min(hi, mid + 1u); }
                 AnimGpuFrameEntry fr = _ZeroAnimFrames[tr.FrameStart + lo];
                 atlasIdx = fr.AtlasIndex;
                 float cols = max(1.0, rect.z), rows = max(1.0, rect.w), invC = 1.0 / cols, invR = 1.0 / rows;
@@ -147,8 +147,9 @@ Shader "ZeroEngine/Animation/CrowdGpuInstanced"
             #pragma fragment Frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
+            #pragma multi_compile _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile_fog
 
             struct Varyings

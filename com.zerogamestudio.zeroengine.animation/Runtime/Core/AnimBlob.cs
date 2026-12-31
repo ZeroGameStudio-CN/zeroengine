@@ -250,6 +250,7 @@ namespace ZeroEngine.Animation.Core
         public AnimDirection8 Direction;
         public bool MirrorX, InvertNormalTangentX;
         public int AtlasIndex, FrameStart, FrameCount, TotalDurationMs;
+        public double MetersPerCycle;
         public double TotalDurationSeconds => TotalDurationMs / 1000d;
     }
 
@@ -294,6 +295,7 @@ namespace ZeroEngine.Animation.Core
 
         [NonSerialized] private int[] _buckets, _dirLut;
         [NonSerialized] private int _bucketMask;
+        [NonSerialized] private object _initLock;
 
         public int AtlasCount => Atlases?.Length ?? 0;
         public int ClipCount => Clips?.Length ?? 0;
@@ -307,6 +309,16 @@ namespace ZeroEngine.Animation.Core
         public void EnsureIndices()
         {
             if (Volatile.Read(ref _buckets) != null && _dirLut != null) return;
+            object gate = Volatile.Read(ref _initLock) ?? Interlocked.CompareExchange(ref _initLock, new object(), null) ?? _initLock;
+            lock (gate)
+            {
+                if (Volatile.Read(ref _buckets) != null && _dirLut != null) return;
+                BuildIndicesLocked();
+            }
+        }
+
+        private void BuildIndicesLocked()
+        {
             int n = ClipCount, cap = 8;
             while (cap < n * 2) cap <<= 1;
             int[] buckets = new int[cap], dirLut = new int[n * 8];
@@ -326,11 +338,19 @@ namespace ZeroEngine.Animation.Core
                     }
                 }
                 int tEnd = Math.Min(Tracks.Length, c.TrackStart + c.TrackCount);
+                double minDurSec = double.PositiveInfinity;
                 for (int t = Math.Max(0, c.TrackStart); t < tEnd; t++)
                 {
                     int d = (int)Tracks[t].Direction;
                     if ((uint)d < 8u && dirLut[i * 8 + d] < 0) dirLut[i * 8 + d] = t;
+                    if (Tracks[t].TotalDurationMs > 0)
+                    {
+                        double dur = Tracks[t].TotalDurationMs / 1000d;
+                        if (dur < minDurSec) minDurSec = dur;
+                    }
                 }
+                if (double.IsFinite(minDurSec) && minDurSec > 0d) NormalizeClipMetadataEndTimes(in c, minDurSec);
+                SortClipMarkersInPlace(in c);
             }
             for (int i = 0; i < n; i++)
             {
@@ -339,6 +359,48 @@ namespace ZeroEngine.Animation.Core
             }
             _bucketMask = mask; _dirLut = dirLut;
             Volatile.Write(ref _buckets, buckets);
+        }
+
+        private void NormalizeClipMetadataEndTimes(in AnimClipBlob clip, double minDurSec)
+        {
+            if (Markers != null && clip.MarkerCount > 0)
+            {
+                int mStart = Math.Max(0, clip.MarkerStart), mEnd = Math.Min(Markers.Length, mStart + clip.MarkerCount);
+                for (int i = mStart; i < mEnd; i++)
+                {
+                    double t = Markers[i].TimeSeconds;
+                    if (t > minDurSec && t <= minDurSec + AnimMath.EndTimeTolerance) Markers[i].TimeSeconds = minDurSec;
+                }
+            }
+            if (Windows != null && clip.WindowCount > 0)
+            {
+                int wStart = Math.Max(0, clip.WindowStart), wEnd = Math.Min(Windows.Length, wStart + clip.WindowCount);
+                for (int i = wStart; i < wEnd; i++)
+                {
+                    double s = Windows[i].StartSeconds, e = Windows[i].EndSeconds;
+                    if (s > e) continue;
+                    if (s > minDurSec && s <= minDurSec + AnimMath.EndTimeTolerance) Windows[i].StartSeconds = minDurSec;
+                    if (e > minDurSec && e <= minDurSec + AnimMath.EndTimeTolerance) Windows[i].EndSeconds = minDurSec;
+                }
+            }
+        }
+
+        private void SortClipMarkersInPlace(in AnimClipBlob clip)
+        {
+            if (Markers == null || clip.MarkerCount <= 1) return;
+            int start = Math.Max(0, clip.MarkerStart);
+            int end = Math.Min(Markers.Length, start + clip.MarkerCount);
+            for (int i = start + 1; i < end; i++)
+            {
+                AnimMarkerBlob key = Markers[i];
+                int j = i - 1;
+                while (j >= start && Markers[j].TimeSeconds > key.TimeSeconds)
+                {
+                    Markers[j + 1] = Markers[j];
+                    j--;
+                }
+                Markers[j + 1] = key;
+            }
         }
 
         public void InvalidateIndices() { Volatile.Write(ref _buckets, null); _dirLut = null; }
@@ -436,6 +498,33 @@ namespace ZeroEngine.Animation.Core
             socket = default; return false;
         }
 
+        public bool IsGpuLutCompatible(out string reason)
+        {
+            int tc = Tracks?.Length ?? 0, fc = Frames?.Length ?? 0;
+            if (tc == 0 || fc == 0) { reason = "GPU Frame-LUT 需要至少 1 条有效轨道和 1 帧。"; return false; }
+            for (int t = 0; t < tc; t++)
+            {
+                ref AnimTrackBlob tr = ref Tracks[t];
+                if (tr.FrameCount <= 0) { reason = $"轨道 {t} 帧序列为空。"; return false; }
+                if (tr.FrameCount > MaxGpuLutFramesPerTrack)
+                {
+                    reason = $"轨道 {t} 帧数 {tr.FrameCount} 超过 GPU Frame-LUT 上限 {MaxGpuLutFramesPerTrack}。";
+                    return false;
+                }
+                int fEnd = Math.Min(fc, tr.FrameStart + tr.FrameCount);
+                for (int f = Math.Max(0, tr.FrameStart); f < fEnd; f++)
+                {
+                    if (Frames[f].HasCustomRect)
+                    {
+                        reason = $"帧 {f} 使用自定义裁剪 rect，与固定网格 GPU Frame-LUT 不兼容。";
+                        return false;
+                    }
+                }
+            }
+            reason = string.Empty;
+            return true;
+        }
+
         public void BuildGpuFrameLut(out AnimGpuTrackDesc[] gpuTracks, out AnimGpuFrameEntry[] gpuFrames)
         {
             int tc = Tracks?.Length ?? 0, fc = Frames?.Length ?? 0;
@@ -469,9 +558,9 @@ namespace ZeroEngine.Animation.Core
 
     public readonly struct AnimMarkerHit
     {
-        public readonly AnimStableId MarkerId, ClipId; public readonly double TimeSeconds; public readonly int FrameIndex; public readonly string Payload;
-        public AnimMarkerHit(AnimStableId markerId, AnimStableId clipId, double timeSeconds, int frameIndex, string payload)
-        { MarkerId = markerId; ClipId = clipId; TimeSeconds = timeSeconds; FrameIndex = frameIndex; Payload = payload ?? string.Empty; }
+        public readonly AnimStableId MarkerId, ClipId; public readonly double TimeSeconds; public readonly int FrameIndex; public readonly string Payload; public readonly uint ActionGeneration;
+        public AnimMarkerHit(AnimStableId markerId, AnimStableId clipId, double timeSeconds, int frameIndex, string payload, uint actionGeneration = 0u)
+        { MarkerId = markerId; ClipId = clipId; TimeSeconds = timeSeconds; FrameIndex = frameIndex; Payload = payload ?? string.Empty; ActionGeneration = actionGeneration; }
         public bool TryParseDirective(out AnimMarkerDirective directive) => AnimMarkerDirective.TryParse(MarkerId, Payload, out directive);
     }
 

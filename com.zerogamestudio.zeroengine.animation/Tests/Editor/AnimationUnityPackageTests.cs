@@ -233,5 +233,141 @@ namespace ZeroEngine.Animation.Tests.Editor
             Assert.That(report, Is.Not.Null);
             Assert.That(report.InvalidCount, Is.EqualTo(0));
         }
+
+        [Test]
+        public void DualReviewR1UnityRegressions_DistanceHitstop_ReentrantResetEnded_GpuLutReject_AndQuadFootPivot()
+        {
+            // I06: Single-arg AdvanceDistance(meters) must NEVER permanently freeze on hitstop marker or explicit TriggerHitstop
+            const string hitstopJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""ze.r1.hitstop"",
+  ""atlas"": { ""pixelsPerUnit"": 64, ""canvasWidth"": 192, ""canvasHeight"": 192, ""footRow"": 48, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [
+    { ""clipId"": ""walk"", ""loopMode"": ""Loop"", ""metersPerCycle"": 1.0,
+      ""markers"": [ { ""markerId"": ""hitstop"", ""timeSeconds"": 0.1, ""frameIndex"": 0, ""payload"": ""0.06"" } ],
+      ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 500 }, { ""col"": 1, ""row"": 0, ""durationMs"": 500 } ] } ] },
+    { ""clipId"": ""atk"", ""loopMode"": ""Once"",
+      ""markers"": [ { ""markerId"": ""contact"", ""timeSeconds"": 0.1, ""frameIndex"": 0 } ],
+      ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100 } ] } ] }
+  ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(hitstopJson, out AnimLibraryBlob hsBlob, out string err), Is.True, err);
+            var tex = new Texture2D(384, 192) { hideFlags = HideFlags.HideAndDontSave };
+            var asset = ScriptableObject.CreateInstance<AnimLibraryAsset>();
+            asset.hideFlags = HideFlags.HideAndDontSave;
+            asset.InitializeImportedData(hsBlob, new[] { tex }, Array.Empty<AnimLibraryAsset.SecondaryTextureBinding>());
+            var go = new GameObject("DualReviewUnityFixture") { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                var player = go.AddComponent<PixelAnimationPlayerBehaviour>();
+                player.AutoAdvanceInUpdate = false;
+                player.SetLibraryAsset(asset);
+                player.SetBaseClip(AnimKnownIds.ClipWalk);
+                player.AdvanceDistance(0.12d);
+                Assert.That(player.IsHitstopActive, Is.False); // time-less AdvanceDistance must not trap auto-hitstop
+                player.TriggerHitstop(0.06f);
+                for (int i = 0; i < 20; i++) player.AdvanceDistance(0.02d);
+                Assert.That(player.IsHitstopActive, Is.False);
+                Assert.That(player.CurrentSample.ClipTimeSeconds, Is.GreaterThan(0.20d));
+
+                // I10: Re-entrant ResetForPool inside final-frame marker must NOT drop ActionEnded
+                int markers = 0, ended = 0;
+                player.MarkerTriggered += _ => { markers++; player.ResetForPool(); };
+                player.ActionEnded += (_, _) => ended++;
+                player.PlayAction(AnimStableId.From("atk"), 10);
+                player.Advance(0.125d);
+                Assert.That(markers, Is.EqualTo(1));
+                Assert.That(ended, Is.EqualTo(1));
+
+                // M02: PixelSpriteQuadRenderer must honor authored FootRow pivot (FootRow=48, H=192, PPU=64 -> localPosition.y = -0.75)
+                player.SetLibraryAsset(asset);
+                player.SetBaseClip(AnimKnownIds.ClipWalk);
+                var quad = go.AddComponent<PixelSpriteQuadRenderer>();
+                quad.SetPoseSource(player);
+                go.transform.localPosition = Vector3.zero;
+                Assert.That(quad.SyncVisual(), Is.True);
+                Assert.That(go.transform.localPosition.y, Is.EqualTo(-0.75f).Within(1e-4f));
+                quad.SetPoseSource(null);
+                player.SetLibraryAsset(null);
+                Assert.That(quad.SyncVisual(), Is.False);
+                Assert.That(go.transform.localPosition.y, Is.EqualTo(0f).Within(1e-4f));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(asset);
+                UnityEngine.Object.DestroyImmediate(tex);
+            }
+
+            // I14: CrowdGpuAnimBatcher must fail closed on custom-rect or >256-frame libraries
+            const string customRectJson = @"{
+  ""schemaVersion"": 1, ""libraryId"": ""ze.r1.customrect"",
+  ""atlas"": { ""pixelsPerUnit"": 32, ""canvasWidth"": 32, ""canvasHeight"": 32, ""footRow"": 0, ""columns"": 2, ""rows"": 1 },
+  ""clips"": [ { ""clipId"": ""idle"", ""tracks"": [ { ""direction"": ""South"", ""frames"": [ { ""col"": 0, ""row"": 0, ""durationMs"": 100, ""rect"": { ""x"": 16, ""y"": 0, ""w"": 16, ""h"": 16 } } ] } ] } ]
+}";
+            Assert.That(AnimLibraryJsonCodec.TryParse(customRectJson, out AnimLibraryBlob crBlob, out _), Is.True);
+            using var batcher = new CrowdGpuAnimBatcher(16);
+            Assert.That(batcher.TryBindGpuFrameLut(crBlob, out string failReason), Is.False);
+            Assert.That(batcher.HasGpuFrameLut, Is.False);
+            Assert.That(failReason, Is.Not.Empty);
+
+            // Astra-R2-I8: legacy void BindGpuFrameLut + AddGpuLutInstance + Submit(useGpuFrameLut:true) must fail closed (0 submitted)
+            batcher.BindGpuFrameLut(crBlob);
+            batcher.BeginFrame();
+            batcher.AddGpuLutInstance(Vector3.zero, 2f, 1f, 0, 0.02f, 2, 1, false, 0f, Color.white);
+            var dummyMat = new Material(Shader.Find("Hidden/InternalErrorShader") ?? Shader.Find("Sprites/Default"));
+            try
+            {
+                batcher.Submit(dummyMat, new Bounds(Vector3.zero, Vector3.one * 10f), useGpuFrameLut: true);
+                Assert.That(batcher.LastSubmittedCount, Is.EqualTo(0));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(dummyMat); }
+
+            // Astra-R2-I7: double re-entrant SetLibraryAsset(B) inside Marker -> SetLibraryAsset(C) inside ActionEnded keeps Asset & Core atomic (C)
+            var assetA = ScriptableObject.CreateInstance<AnimLibraryAsset>();
+            var assetB = ScriptableObject.CreateInstance<AnimLibraryAsset>();
+            var assetC = ScriptableObject.CreateInstance<AnimLibraryAsset>();
+            var go2 = new GameObject("Ze222DoubleSwap") { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                Assert.That(AnimLibraryJsonCodec.TryParse(hitstopJson.Replace("ze.r1.hitstop", "ze.r1.asset.c"), out AnimLibraryBlob cBlob, out _), Is.True);
+                assetA.InitializeImportedData(hsBlob, null, null);
+                assetB.InitializeImportedData(crBlob, null, null);
+                assetC.InitializeImportedData(cBlob, null, null);
+                var p2 = go2.AddComponent<PixelAnimationPlayerBehaviour>();
+                p2.AutoAdvanceInUpdate = false;
+                p2.SetLibraryAsset(assetA);
+                int endedCount2 = 0;
+                p2.MarkerTriggered += _ => p2.SetLibraryAsset(assetB, resetState: true);
+                p2.ActionEnded += (_, _) => { endedCount2++; p2.SetLibraryAsset(assetC, resetState: false); };
+                p2.PlayAction(AnimStableId.From("atk"), 10);
+                p2.Advance(0.125d);
+                Assert.That(endedCount2, Is.EqualTo(1));
+                Assert.That(p2.LibraryAsset, Is.SameAs(assetC));
+                Assert.That(p2.ActiveLibrary, Is.SameAs(assetC.GetCompiled()));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go2);
+                UnityEngine.Object.DestroyImmediate(assetC);
+                UnityEngine.Object.DestroyImmediate(assetB);
+                UnityEngine.Object.DestroyImmediate(assetA);
+            }
+
+            // M01 / Neon-I3: Unity Mono zero-GC SetDirection (same & changing directions) + RestoreSnapshot check
+            var dirPlayer = new LayeredAnimPlayer(hsBlob);
+            dirPlayer.SetBaseClip(AnimKnownIds.ClipWalk);
+            dirPlayer.SetDirection(AnimDirection8.South);
+            var snap = dirPlayer.CaptureSnapshot();
+            Assert.That(() => new object(), UnityEngine.TestTools.Constraints.Is.AllocatingGCMemory());
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 64; i++)
+                {
+                    dirPlayer.SetDirection(AnimDirection8.South);
+                    dirPlayer.SetDirection(AnimDirection8.East);
+                    dirPlayer.RestoreSnapshot(in snap);
+                }
+            }, Is.Not.AllocatingGCMemory());
+        }
     }
 }

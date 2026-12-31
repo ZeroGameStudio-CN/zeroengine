@@ -6,7 +6,8 @@ namespace ZeroEngine.Animation.Core
     public static class AnimMath
     {
         public const int MaxLoopsPerAdvance = 16;
-        private const double TimeEpsilon = 1e-9d;
+        internal const double TimeEpsilon = 1e-9d;
+        internal const double EndTimeTolerance = 1e-6d;
 
         public static AnimDirection8 CollapseToCardinal(AnimDirection8 d) => d switch
         {
@@ -43,14 +44,16 @@ namespace ZeroEngine.Animation.Core
         {
             if (durationSeconds <= 0d || double.IsNaN(timeSeconds) || double.IsInfinity(timeSeconds)) return 0d;
             double m = timeSeconds % durationSeconds;
-            return m < 0d ? m + durationSeconds : m;
+            if (m < 0d) m += durationSeconds;
+            return m >= durationSeconds - TimeEpsilon ? 0d : m;
         }
 
         public static int CollectMarkers(
             AnimLibraryBlob lib, int clipIndex, double prevTime, double nextTime, double duration,
-            bool includeStart, Span<AnimMarkerHit> output, int writeOffset = 0)
+            bool includeStart, Span<AnimMarkerHit> output, int writeOffset = 0, uint actionGeneration = 0u)
         {
-            if (lib == null || duration <= 0d || output.IsEmpty || writeOffset >= output.Length) return 0;
+            if (lib == null || duration <= 0d || output.IsEmpty || writeOffset >= output.Length || (uint)clipIndex >= (uint)lib.ClipCount) return 0;
+            lib.EnsureIndices();
             ref AnimClipBlob clip = ref lib.Clips[clipIndex];
             double delta = nextTime - prevTime;
             if (clip.MarkerCount <= 0 || double.IsNaN(delta) || double.IsInfinity(delta) || delta < 0d) return 0;
@@ -59,22 +62,22 @@ namespace ZeroEngine.Animation.Core
             if (clip.LoopMode != AnimLoopMode.Loop)
             {
                 if (delta == 0d && !includeStart) return 0;
-                CollectSegment(lib, in clip, Math.Clamp(prevTime, 0d, duration), Math.Clamp(nextTime, 0d, duration), includeStart, output, writeOffset, ref written);
+                CollectSegment(lib, in clip, Math.Clamp(prevTime, 0d, duration), Math.Clamp(nextTime, 0d, duration), duration, includeStart, output, writeOffset, ref written, actionGeneration);
                 return written;
             }
 
             double startWrap = WrapTime(prevTime, duration);
-            if (includeStart) CollectSegment(lib, in clip, startWrap, startWrap, true, output, writeOffset, ref written);
+            if (includeStart) CollectSegment(lib, in clip, startWrap, startWrap, duration, true, output, writeOffset, ref written, actionGeneration);
             if (delta == 0d) return written;
 
             double cursor = startWrap, remaining = delta;
             for (int loops = 0; remaining > TimeEpsilon && loops < MaxLoopsPerAdvance && writeOffset + written < output.Length; loops++)
             {
                 double toEnd = duration - cursor;
-                if (remaining < toEnd - TimeEpsilon) { CollectSegment(lib, in clip, cursor, cursor + remaining, false, output, writeOffset, ref written); break; }
-                CollectSegment(lib, in clip, cursor, duration, false, output, writeOffset, ref written);
+                if (remaining < toEnd - TimeEpsilon) { CollectSegment(lib, in clip, cursor, cursor + remaining, duration, false, output, writeOffset, ref written, actionGeneration); break; }
+                CollectSegment(lib, in clip, cursor, duration, duration, false, output, writeOffset, ref written, actionGeneration);
                 remaining -= toEnd; cursor = 0d;
-                if (remaining >= -TimeEpsilon) CollectSegment(lib, in clip, 0d, 0d, true, output, writeOffset, ref written);
+                if (remaining >= -TimeEpsilon) CollectSegment(lib, in clip, 0d, 0d, duration, true, output, writeOffset, ref written, actionGeneration);
             }
             return written;
         }
@@ -86,31 +89,33 @@ namespace ZeroEngine.Animation.Core
             AnimLibraryBlob lib, int clipIndex, AnimStableId windowId, double prevTime, double nextTime, double duration, bool includeStart, out double triggerTime)
         {
             triggerTime = nextTime;
-            if (lib == null || !windowId.IsValid || duration <= 0d) return false;
+            if (lib == null || !windowId.IsValid || duration <= 0d || (uint)clipIndex >= (uint)lib.ClipCount) return false;
+            lib.EnsureIndices();
             ref AnimClipBlob clip = ref lib.Clips[clipIndex];
             double delta = nextTime - prevTime;
             if (clip.WindowCount <= 0 || double.IsNaN(delta) || double.IsInfinity(delta) || delta < 0d) return false;
 
             if (clip.LoopMode != AnimLoopMode.Loop)
-                return TryOverlapsSegment(lib, in clip, windowId, Math.Clamp(prevTime, 0d, duration), Math.Clamp(nextTime, 0d, duration), includeStart, out triggerTime);
+                return TryOverlapsSegment(lib, in clip, windowId, Math.Clamp(prevTime, 0d, duration), Math.Clamp(nextTime, 0d, duration), duration, includeStart, out triggerTime);
 
             double startW = WrapTime(prevTime, duration);
             double firstEnd = Math.Min(duration, startW + delta);
-            if (TryOverlapsSegment(lib, in clip, windowId, startW, firstEnd, includeStart, out double t0))
+            if (TryOverlapsSegment(lib, in clip, windowId, startW, firstEnd, duration, includeStart, out double t0))
             { triggerTime = prevTime + (t0 - startW); return true; }
 
-            if (delta >= duration - TimeEpsilon || startW + delta > duration + TimeEpsilon)
+            if (delta >= duration - TimeEpsilon || startW + delta >= duration - TimeEpsilon)
             {
-                double secondEnd = delta >= duration - TimeEpsilon ? duration : WrapTime(startW + delta, duration);
-                if (TryOverlapsSegment(lib, in clip, windowId, 0d, secondEnd, true, out double t1))
-                { triggerTime = prevTime + (duration - startW) + t1; return true; }
+                double secondEnd = delta >= duration - TimeEpsilon ? duration : Math.Max(0d, startW + delta - duration);
+                if (TryOverlapsSegment(lib, in clip, windowId, 0d, secondEnd, duration, true, out double t1))
+                { triggerTime = prevTime + Math.Max(0d, duration - startW) + t1; return true; }
             }
             return false;
         }
 
         public static bool IsWindowActiveAt(AnimLibraryBlob lib, int clipIndex, AnimStableId windowId, double localTime)
         {
-            if (lib == null || !windowId.IsValid) return false;
+            if (lib == null || !windowId.IsValid || (uint)clipIndex >= (uint)lib.ClipCount) return false;
+            lib.EnsureIndices();
             ref AnimClipBlob clip = ref lib.Clips[clipIndex];
             int end = Math.Min(lib.Windows.Length, clip.WindowStart + clip.WindowCount);
             for (int i = Math.Max(0, clip.WindowStart); i < end; i++)
@@ -118,32 +123,36 @@ namespace ZeroEngine.Animation.Core
             return false;
         }
 
-        private static bool TryOverlapsSegment(AnimLibraryBlob lib, in AnimClipBlob clip, AnimStableId id, double a, double b, bool includeA, out double earliest)
+        private static bool TryOverlapsSegment(AnimLibraryBlob lib, in AnimClipBlob clip, AnimStableId id, double a, double b, double duration, bool includeA, out double earliest)
         {
             earliest = b;
             bool found = false;
+            double upper = b + TimeEpsilon;
             int end = Math.Min(lib.Windows.Length, clip.WindowStart + clip.WindowCount);
             for (int i = Math.Max(0, clip.WindowStart); i < end; i++)
             {
                 ref AnimWindowBlob w = ref lib.Windows[i];
                 if (w.WindowId != id) continue;
-                bool ok = includeA ? (w.EndSeconds >= a - TimeEpsilon && w.StartSeconds <= b + TimeEpsilon) : (w.EndSeconds > a + TimeEpsilon && w.StartSeconds <= b + TimeEpsilon);
+                double wStart = (w.StartSeconds > duration && w.StartSeconds <= duration + EndTimeTolerance) ? duration : w.StartSeconds;
+                double wEnd = (w.EndSeconds > duration && w.EndSeconds <= duration + EndTimeTolerance) ? duration : w.EndSeconds;
+                bool ok = includeA ? (wEnd >= a - TimeEpsilon && wStart <= upper) : (wEnd > a + TimeEpsilon && wStart <= upper);
                 if (!ok) continue;
-                double enter = Math.Max(a, w.StartSeconds);
+                double enter = Math.Clamp(Math.Max(a, wStart), a, b);
                 if (!found || enter < earliest) { earliest = enter; found = true; }
             }
             return found;
         }
 
-        private static void CollectSegment(AnimLibraryBlob lib, in AnimClipBlob clip, double a, double b, bool includeA, Span<AnimMarkerHit> output, int baseOff, ref int written)
+        private static void CollectSegment(AnimLibraryBlob lib, in AnimClipBlob clip, double a, double b, double duration, bool includeA, Span<AnimMarkerHit> output, int baseOff, ref int written, uint actionGeneration)
         {
+            double upper = b + TimeEpsilon;
             int end = Math.Min(lib.Markers.Length, clip.MarkerStart + clip.MarkerCount);
             for (int i = Math.Max(0, clip.MarkerStart); i < end && baseOff + written < output.Length; i++)
             {
                 ref AnimMarkerBlob m = ref lib.Markers[i];
-                double t = m.TimeSeconds;
-                bool hit = includeA ? (t >= a - TimeEpsilon && t <= b + TimeEpsilon) : (t > a + TimeEpsilon && t <= b + TimeEpsilon);
-                if (hit) output[baseOff + written++] = new AnimMarkerHit(m.MarkerId, clip.ClipId, t, m.FrameIndex, m.Payload);
+                double t = (m.TimeSeconds > duration && m.TimeSeconds <= duration + EndTimeTolerance) ? duration : m.TimeSeconds;
+                bool hit = includeA ? (t >= a - TimeEpsilon && t <= upper) : (t > a + TimeEpsilon && t <= upper);
+                if (hit) output[baseOff + written++] = new AnimMarkerHit(m.MarkerId, clip.ClipId, t, m.FrameIndex, m.Payload, actionGeneration);
             }
         }
     }

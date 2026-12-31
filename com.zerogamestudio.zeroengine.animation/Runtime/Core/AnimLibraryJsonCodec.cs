@@ -219,13 +219,11 @@ namespace ZeroEngine.Animation.Core
                             }
                         if (t == 0) primaryMs = sumMs;
                         if (sumMs < minMs) minMs = sumMs;
-                        tracks.Add(new AnimTrackBlob { Direction = REnum(to, "direction", AnimDirection8.South, tp + ".direction"), MirrorX = mirrorX, InvertNormalTangentX = to.ContainsKey("invertNormalTangentX") ? RBool(to, "invertNormalTangentX", mirrorX) : mirrorX, AtlasIndex = RInt(to, "atlasIndex", 0), FrameStart = fStart, FrameCount = frames.Count - fStart, TotalDurationMs = sumMs });
+                        tracks.Add(new AnimTrackBlob { Direction = REnum(to, "direction", AnimDirection8.South, tp + ".direction"), MirrorX = mirrorX, InvertNormalTangentX = to.ContainsKey("invertNormalTangentX") ? RBool(to, "invertNormalTangentX", mirrorX) : mirrorX, AtlasIndex = RInt(to, "atlasIndex", 0), FrameStart = fStart, FrameCount = frames.Count - fStart, TotalDurationMs = sumMs, MetersPerCycle = RDbl(to, "metersPerCycle", 0d) });
                     }
 
-                if (co.TryGetValue("markers", out object mr) && mr is List<object> ml)
-                    for (int m = 0; m < ml.Count; m++) { var mo = Obj(ml[m], $"{cp}.markers[{m}]"); markers.Add(new AnimMarkerBlob { MarkerId = AnimStableId.From(RStr(mo, "markerId")), TimeSeconds = mo.ContainsKey("timeSeconds") ? RDbl(mo, "timeSeconds", 0d) : RDbl(mo, "timeMs", 0d) / 1000d, FrameIndex = RInt(mo, "frameIndex", 0), Payload = RStr(mo, "payload") }); }
-                if (co.TryGetValue("windows", out object wr) && wr is List<object> wl)
-                    for (int w = 0; w < wl.Count; w++) { var wo = Obj(wl[w], $"{cp}.windows[{w}]"); windows.Add(new AnimWindowBlob { WindowId = AnimStableId.From(RStr(wo, "windowId")), StartSeconds = wo.ContainsKey("startSeconds") ? RDbl(wo, "startSeconds", 0d) : RDbl(wo, "startMs", 0d) / 1000d, EndSeconds = wo.ContainsKey("endSeconds") ? RDbl(wo, "endSeconds", 0d) : RDbl(wo, "endMs", 0d) / 1000d }); }
+                double minDurSec = minMs == int.MaxValue ? 0d : minMs / 1000d;
+                ParseClipMarkersAndWindows(co, cp, minDurSec, markers, windows);
                 if (co.TryGetValue("curves", out object cvr) && cvr is List<object> cvl)
                     for (int cv = 0; cv < cvl.Count; cv++)
                     {
@@ -248,6 +246,43 @@ namespace ZeroEngine.Animation.Core
             }
             blob.Clips = clips; blob.Tracks = tracks.ToArray(); blob.Frames = frames.ToArray(); blob.Sockets = sockets.ToArray();
             blob.Markers = markers.ToArray(); blob.Windows = windows.ToArray(); blob.Boxes = boxes.ToArray(); blob.Curves = curves.ToArray(); blob.CurveKeys = keys.ToArray();
+        }
+
+        private static void ParseClipMarkersAndWindows(Dictionary<string, object> co, string cp, double minDurSec, List<AnimMarkerBlob> markers, List<AnimWindowBlob> windows)
+        {
+            int mStart = markers.Count;
+            if (co.TryGetValue("markers", out object mr) && mr is List<object> ml)
+            {
+                for (int m = 0; m < ml.Count; m++)
+                {
+                    var mo = Obj(ml[m], $"{cp}.markers[{m}]");
+                    double tSec = mo.ContainsKey("timeSeconds") ? RDbl(mo, "timeSeconds", 0d) : RDbl(mo, "timeMs", 0d) / 1000d;
+                    if (minDurSec > 0d && tSec > minDurSec && tSec <= minDurSec + AnimMath.EndTimeTolerance) tSec = minDurSec;
+                    markers.Add(new AnimMarkerBlob { MarkerId = AnimStableId.From(RStr(mo, "markerId")), TimeSeconds = tSec, FrameIndex = RInt(mo, "frameIndex", 0), Payload = RStr(mo, "payload") });
+                }
+                for (int mi = mStart + 1; mi < markers.Count; mi++)
+                {
+                    AnimMarkerBlob key = markers[mi];
+                    int mj = mi - 1;
+                    while (mj >= mStart && markers[mj].TimeSeconds > key.TimeSeconds) { markers[mj + 1] = markers[mj]; mj--; }
+                    markers[mj + 1] = key;
+                }
+            }
+            if (co.TryGetValue("windows", out object wr) && wr is List<object> wl)
+            {
+                for (int w = 0; w < wl.Count; w++)
+                {
+                    var wo = Obj(wl[w], $"{cp}.windows[{w}]");
+                    double sSec = wo.ContainsKey("startSeconds") ? RDbl(wo, "startSeconds", 0d) : RDbl(wo, "startMs", 0d) / 1000d;
+                    double eSec = wo.ContainsKey("endSeconds") ? RDbl(wo, "endSeconds", 0d) : RDbl(wo, "endMs", 0d) / 1000d;
+                    if (minDurSec > 0d && sSec <= eSec)
+                    {
+                        if (sSec > minDurSec && sSec <= minDurSec + AnimMath.EndTimeTolerance) sSec = minDurSec;
+                        if (eSec > minDurSec && eSec <= minDurSec + AnimMath.EndTimeTolerance) eSec = minDurSec;
+                    }
+                    windows.Add(new AnimWindowBlob { WindowId = AnimStableId.From(RStr(wo, "windowId")), StartSeconds = sSec, EndSeconds = eSec });
+                }
+            }
         }
 
         private static void WriteAtlas(StringBuilder sb, in AnimAtlasBlob a, string ind)
@@ -312,6 +347,7 @@ namespace ZeroEngine.Animation.Core
                 sb.AppendLine("        {").AppendLine($"          \"direction\": \"{tr.Direction}\",").AppendLine($"          \"mirrorX\": {(tr.MirrorX ? "true" : "false")},");
                 if (tr.InvertNormalTangentX != tr.MirrorX) sb.AppendLine($"          \"invertNormalTangentX\": {(tr.InvertNormalTangentX ? "true" : "false")},");
                 if (tr.AtlasIndex != 0) sb.AppendLine($"          \"atlasIndex\": {tr.AtlasIndex},");
+                if (tr.MetersPerCycle > 0d) sb.AppendLine($"          \"metersPerCycle\": {F(tr.MetersPerCycle)},");
                 sb.AppendLine("          \"frames\": [");
                 for (int f = 0; f < tr.FrameCount; f++)
                 {
