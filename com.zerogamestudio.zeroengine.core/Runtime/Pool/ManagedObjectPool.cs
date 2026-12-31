@@ -305,6 +305,7 @@ namespace ZeroEngine.Pool
         private int CreateColdSlot<T>(T original, int prefabKey, int bucketId, int ownerId,
             Vector3 position, Quaternion rotation, Transform initialParent, bool knownTweenFree) where T : Object
         {
+            int bucketVersion = _buckets.GetVersion(bucketId);
             Object created = Object.Instantiate(original, position, rotation, GetOrCreateStaging().transform);
             GameObject go = created is T ? ResolveGameObject(created) : null;
             if (!go) { if (created) DestroyObjectSafe(ResolveGameObject(created) ?? created); return -1; }
@@ -317,6 +318,8 @@ namespace ZeroEngine.Pool
                 go.transform.SetPositionAndRotation(position, rotation);
             }
             catch { if (go) DestroyObjectSafe(go); throw; }
+            if (_disposed || !go || !_buckets.IsLive(bucketId) || _buckets.GetVersion(bucketId) != bucketVersion)
+            { if (go) DestroyObjectSafe(go); return -1; }
             int slotIndex = _slots.Allocate(go, prefabKey, bucketId, ownerId, typedReturnObject: created);
             if (knownTweenFree) _slots[slotIndex].Flags |= PoolSlotFlags.KnownTweenFree;
             MapSlot(slotIndex, go);
@@ -502,7 +505,7 @@ namespace ZeroEngine.Pool
             var typedReturnObj = _slots[slotIndex].TypedReturnObject as Object ?? go;
             EndActiveCheckout(slotIndex);
             InvokeBeforeReturnNotifyOrAbort(slotIndex, go, expectedVersion, typedReturnObj);
-            _slots.InvokeAndClearReturnListeners(slotIndex, go, _handleCallbackException);
+            if (IsUnpooledSameGeneration(slotIndex, go, expectedVersion)) _slots.InvokeAndClearReturnListeners(slotIndex, go, _handleCallbackException);
             InvokeBroadcastListeners(go);
 
             if (!IsUnpooledSameGeneration(slotIndex, go, expectedVersion)) return false;
@@ -516,15 +519,24 @@ namespace ZeroEngine.Pool
             invalidated |= (_slots[slotIndex].Flags & PoolSlotFlags.Invalidated) != 0 || rejected;
             if (invalidated || !_buckets.IsLive(bucketId)) { DestroyInvalidatedReturn(slotIndex, go, knownTweenFree); return false; }
 
-            if (setParentToPool)
-            {
-                var container = GetCategoryContainer(_buckets.GetCategory(bucketId));
-                if (container && go.transform.parent != container) go.transform.SetParent(container, false);
-            }
+            if (setParentToPool && !TryReparentToPoolForReturn(slotIndex, go, expectedVersion, ref bucketId, knownTweenFree)) return false;
             _slots[slotIndex].Flags |= PoolSlotFlags.Idle;
             _buckets.EnqueueIdle(bucketId, slotIndex, GetTime(), touch: TouchBucketOnReturn);
             OnAfterReturnEnqueued?.Invoke(bucketId, go, typedReturnObj);
             returnedBucketId = bucketId;
+            return true;
+        }
+
+        private bool TryReparentToPoolForReturn(int slotIndex, GameObject go, long expectedVersion, ref int bucketId, bool knownTweenFree)
+        {
+            var container = GetCategoryContainer(_buckets.GetCategory(bucketId));
+            if (!container || go.transform.parent == container) return true;
+            go.transform.SetParent(container, false);
+            if (!IsUnpooledSameGeneration(slotIndex, go, expectedVersion)) return false;
+            if (!go || go.activeSelf) { ReleaseSlotMapping(slotIndex, go); return false; }
+            bucketId = _slots[slotIndex].BucketId;
+            if ((_slots[slotIndex].Flags & PoolSlotFlags.Invalidated) != 0 || !_buckets.IsLive(bucketId))
+            { DestroyInvalidatedReturn(slotIndex, go, knownTweenFree); return false; }
             return true;
         }
 
@@ -594,16 +606,30 @@ namespace ZeroEngine.Pool
             wasDestroyed = false;
             if (_disposed || ReferenceEquals(instance, null) || !TryGetSlotIndex(instance, out int s)) return false;
             var flags = _slots[s].Flags;
+            long slotVersion = _slots[s].CheckoutVersion;
             if ((flags & PoolSlotFlags.Active) == 0 || (flags & (PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0
-                || (expectedVersion.HasValue && _slots[s].CheckoutVersion != unchecked((long)expectedVersion.Value))) return false;
+                || (expectedVersion.HasValue && slotVersion != unchecked((long)expectedVersion.Value))) return false;
             int bucketId = EndActiveCheckout(s);
             if (instance == null) { wasDestroyed = true; ReleaseSlotMapping(s, instance); return true; }
             if ((_slots[s].Flags & PoolSlotFlags.Invalidated) != 0 || !_buckets.IsLive(bucketId))
             { wasDestroyed = true; ReleaseSlotMapping(s, instance); DestroyObjectSafe(instance); return true; }
             var container = GetCategoryContainer(_buckets.GetCategory(bucketId));
-            if (container && instance.transform.parent != container) instance.transform.SetParent(container, false);
+            if (container && instance.transform.parent != container && !TryReparentForLegacyDespawn(s, instance, slotVersion, container, ref bucketId, out wasDestroyed))
+                return true;
             _slots[s].Flags |= PoolSlotFlags.Idle;
             _buckets.EnqueueIdle(bucketId, s, GetTime());
+            return true;
+        }
+
+        private bool TryReparentForLegacyDespawn(int s, GameObject instance, long slotVersion, Transform container, ref int bucketId, out bool wasDestroyed)
+        {
+            wasDestroyed = false;
+            instance.transform.SetParent(container, false);
+            if (!IsUnpooledSameGeneration(s, instance, slotVersion)) { wasDestroyed = true; return false; }
+            if (instance == null) { wasDestroyed = true; ReleaseSlotMapping(s, instance); return false; }
+            bucketId = _slots[s].BucketId;
+            if ((_slots[s].Flags & PoolSlotFlags.Invalidated) != 0 || !_buckets.IsLive(bucketId))
+            { wasDestroyed = true; ReleaseSlotMapping(s, instance); DestroyObjectSafe(instance); return false; }
             return true;
         }
 
@@ -729,14 +755,15 @@ namespace ZeroEngine.Pool
                 for (int i = 0; i < bucketIdle.Count; i++) entries.Add((bucketIdle[i], container, valid));
                 owned = _buckets.GetOwnerBuckets(ownerId);
             }
+            for (int i = 0; i < entries.Count; i++) if (_slots.IsAllocated(entries[i].slotIndex)) _slots[entries[i].slotIndex].Flags &= ~PoolSlotFlags.Idle;
             int destroyed = 0, epoch = _clearEpoch; bool isPlaying = Application.isPlaying; var beforeDestroy = OnBeforeDestroyInstance;
             for (int i = 0; i < entries.Count && _clearEpoch == epoch; i++)
             {
                 var (s, container, valid) = entries[i];
                 if (!_slots.IsAllocated(s)) continue;
                 var go = _slots[s].Instance;
-                if (!destroyIdleClones) { _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(s, go); }
-                else if (!valid) { _slots[s].Flags &= ~PoolSlotFlags.Idle; ReleaseIfDetachedAndUnowned(s, go); }
+                if (!destroyIdleClones) ReleaseSlotMapping(s, go);
+                else if (!valid) ReleaseIfDetachedAndUnowned(s, go);
                 else if (DestroyDetachedSlot(s, root, container, containerVerified: beforeDestroy == null, isPlaying, beforeDestroy))
                 { destroyed++; if (destroyedOut != null && !ReferenceEquals(go, null)) destroyedOut.Add(go); }
             }
@@ -884,7 +911,7 @@ namespace ZeroEngine.Pool
                     int bId = _slots[s].BucketId;
                     Transform eff = requireParentOwnership ? (container ?? (bId >= 0 && _buckets.GetState(bId) != PoolBucketState.Free ? GetCategoryContainer(_buckets.GetCategory(bId)) : root)) : null;
                     if (!CanEvictInactiveObject(go, root, eff)) continue;
-                    if ((_slots[s].Flags & PoolSlotFlags.Idle) != 0 && bId >= 0) _buckets.RemoveIdleSlot(bId, s);
+                    if ((_slots[s].Flags & PoolSlotFlags.Idle) != 0) { if (bId >= 0) _buckets.RemoveIdleSlot(bId, s); _slots[s].Flags &= ~PoolSlotFlags.Idle; }
                     if (DestroyDetachedSlot(s, root, eff)) destroyed++;
                 }
                 else if (CanEvictInactiveObject(go, root, requireParentOwnership ? container : null))
@@ -994,9 +1021,10 @@ namespace ZeroEngine.Pool
         {
             int count = detached.Count;
             if (count == 0) return 0;
+            for (int i = 0; i < count; i++) if (_slots.IsAllocated(detached[i])) _slots[detached[i]].Flags &= ~PoolSlotFlags.Idle;
             if (ownerRoot && container && !container.IsChildOf(ownerRoot))
             {
-                for (int i = 0; i < count; i++) if (_slots.IsAllocated(detached[i])) { _slots[detached[i]].Flags &= ~PoolSlotFlags.Idle; ReleaseIfDetachedAndUnowned(detached[i], _slots[detached[i]].Instance); }
+                for (int i = 0; i < count; i++) if (_slots.IsAllocated(detached[i])) ReleaseIfDetachedAndUnowned(detached[i], _slots[detached[i]].Instance);
                 return 0;
             }
             int destroyed = 0, epoch = _clearEpoch; bool isPlaying = Application.isPlaying; var beforeDestroy = OnBeforeDestroyInstance;
@@ -1019,9 +1047,8 @@ namespace ZeroEngine.Pool
             if (!_slots.IsAllocated(slotIndex)) return false;
             ref var slot = ref _slots[slotIndex];
             var go = slot.Instance; bool knownTweenFree = (slot.Flags & PoolSlotFlags.KnownTweenFree) != 0;
-            slot.Flags &= ~PoolSlotFlags.Idle;
-            if (!go) { ReleaseSlotMapping(slotIndex, go); return false; }
-            if (go.activeSelf || (slot.Flags & ActiveOrBusyFlags) != 0 || !IsTransformOwned(go, ownerRoot, container, containerVerified))
+            if (!go) return ReleaseIfDetachedAndUnowned(slotIndex, go);
+            if (go.activeSelf || (slot.Flags & (ActiveOrBusyFlags | PoolSlotFlags.Idle)) != 0 || !IsTransformOwned(go, ownerRoot, container, containerVerified))
                 return ReleaseIfDetachedAndUnowned(slotIndex, go);
             if (beforeDestroy != null)
             {

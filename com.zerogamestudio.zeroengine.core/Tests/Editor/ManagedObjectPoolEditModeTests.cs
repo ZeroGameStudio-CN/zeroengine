@@ -518,5 +518,69 @@ namespace ZeroEngine.Tests.Editor
             Assert.That(reused, Is.SameAs(inst));
             Assert.That(reportedCategory, Is.EqualTo(2), "OnAfterPrepareSpawn must receive post-migration bucket category.");
         }
+
+        [Test]
+        public void Return_OnBeforeReturnNotifyClearReuse_DoesNotFireOrClearRecycledSlotListeners()
+        {
+            // R2-I2a: OnBeforeReturnNotify clears & spawns go2 into the same slot with listener L2; L2 must NOT fire with go1 or be cleared.
+            var go1 = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            GameObject go2 = null;
+            int l1Fired = 0, l2Fired = 0;
+            _pool.AddReturnListener(go1, _ => l1Fired++);
+            _pool.OnBeforeReturnNotify = (g, _) =>
+            {
+                if (g != go1) return;
+                _pool.Clear(destroyActive: false);
+                go2 = _pool.Spawn(_prefabB, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+                _pool.AddReturnListener(go2, _ => l2Fired++);
+            };
+            Assert.That(_pool.Return(go1, setParentToPool: true), Is.False);
+            Assert.That(l1Fired, Is.Zero);
+            Assert.That(l2Fired, Is.Zero, "Recycled slot listener L2 must not fire during go1 return.");
+            _pool.OnBeforeReturnNotify = null;
+            Assert.That(_pool.Return(go2, setParentToPool: true), Is.True);
+            Assert.That(l2Fired, Is.EqualTo(1), "Recycled slot listener L2 must survive go1 return and fire on go2 return.");
+            Object.DestroyImmediate(go1);
+        }
+
+        [Test]
+        public void DestroyDetachedBatch_PreservesRePooledIdleSlot_AndCreateColdSlotGuardsRetiredBucket()
+        {
+            // R2-I3a: beforeDestroy(go0) re-pools go1 into another live bucket via EnqueueExternalIdle (without Clear);
+            // iteration i=1 must NOT clear Idle or destroy live idle go1.
+            var go0 = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            var go1 = _pool.Spawn(_prefabA, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            Assert.That(_pool.Return(go0, setParentToPool: true), Is.True);
+            Assert.That(_pool.Return(go1, setParentToPool: true), Is.True);
+            int safeBucket = _pool.EnsureNamedBucket("SafeKeepBucket", category: 2, now: _now);
+
+            _pool.OnBeforeDestroyInstance = (go, _) =>
+            {
+                if (go == go0 && go1) _pool.EnqueueExternalIdle(safeBucket, go1, go1, _now);
+            };
+            int destroyed = _pool.DestroyBucketsByName(_prefabA.name, ownerRoot: _rootGo.transform);
+            _pool.OnBeforeDestroyInstance = null;
+
+            Assert.That(destroyed, Is.EqualTo(1));
+            Assert.That(go0 == null, Is.True);
+            Assert.That(go1 != null, Is.True, "Re-pooled live idle go1 must NOT be destroyed by pre-re-pool detached batch.");
+            Assert.That(_pool.Buckets.GetIdleCount(safeBucket), Is.EqualTo(1));
+            Assert.That(_pool.Slots.Count, Is.EqualTo(1));
+            Assert.That(_pool.Buckets.ValidateInvariants(out var err), Is.True, err);
+
+            // R2-I3b: OnColdCreate retires the target bucket -> CreateColdSlot aborts cleanly without IncrementActive on freed bucket.
+            _pool.Clear(destroyActive: true);
+            _pool.OnColdCreate = (_, __) =>
+            {
+                int b = _pool.Buckets.Find(_pool.TryGetPrefabKey(_prefabB), 0, 0);
+                if (b >= 0) _pool.RetireBucket(b, _rootGo.transform);
+            };
+            var spawned = _pool.Spawn(_prefabB, Vector3.zero, Quaternion.identity, _catEvictableGo.transform, category: 1);
+            _pool.OnColdCreate = null;
+            Assert.That(spawned, Is.Null);
+            Assert.That(_pool.Slots.Count, Is.Zero);
+            Assert.That(_pool.Buckets.TotalActiveCount, Is.Zero);
+            Assert.That(_pool.Buckets.ValidateInvariants(out err), Is.True, err);
+        }
     }
 }

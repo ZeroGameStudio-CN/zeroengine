@@ -12,6 +12,12 @@ namespace ZeroEngine.Pool.Tests
 {
     public sealed class ManagedObjectPoolPlayModeTests
     {
+        private sealed class ChildrenChangedProbe : MonoBehaviour
+        {
+            public Action Callback;
+            private void OnTransformChildrenChanged() => Callback?.Invoke();
+        }
+
         private GameObject _rootGo;
         private GameObject _containerGo;
         private GameObject _prefab;
@@ -239,6 +245,48 @@ namespace ZeroEngine.Pool.Tests
             {
                 _pool.OnBeforeDestroyInstance = null;
                 if (prefab2) Object.DestroyImmediate(prefab2);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Return_SetParentCallbackRetiringBucketOrReactivating_IsGuardedInPlayMode()
+        {
+            // R2-I2b: In PlayMode, SetParent(container) synchronously fires container's OnTransformChildrenChanged.
+            var foreign = new GameObject("PlayModeForeignRoot");
+            var probe = _containerGo.AddComponent<ChildrenChangedProbe>();
+            try
+            {
+                var inst = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, foreign.transform, category: 1);
+                int cbFired = 0;
+                probe.Callback = () => { cbFired++; _pool.DestroyBucketsByName(_prefab.name, _rootGo.transform); };
+                bool returned = false;
+                Assert.DoesNotThrow(() => returned = _pool.Return(inst, setParentToPool: true));
+                probe.Callback = null;
+                Assert.That(cbFired, Is.EqualTo(1), "PlayMode SetParent must synchronously invoke OnTransformChildrenChanged.");
+                Assert.That(returned, Is.False);
+                Assert.That(_pool.Slots.Count, Is.Zero);
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.Zero);
+                Assert.That(_pool.Buckets.ValidateInvariants(out var err), Is.True, err);
+
+                // Re-activating inside SetParent callback releases slot without enqueuing an active object.
+                var inst2 = _pool.Spawn(_prefab, Vector3.zero, Quaternion.identity, foreign.transform, category: 1);
+                cbFired = 0;
+                probe.Callback = () => { cbFired++; inst2.SetActive(true); };
+                Assert.That(_pool.Return(inst2, setParentToPool: true), Is.False);
+                probe.Callback = null;
+                Assert.That(cbFired, Is.EqualTo(1));
+                Assert.That(inst2 != null && inst2.activeSelf, Is.True);
+                Assert.That(_pool.Slots.Count, Is.Zero);
+                Assert.That(_pool.Buckets.TotalIdleCount, Is.Zero);
+
+                yield return null;
+                Assert.That(inst == null, Is.True, "Retired-during-SetParent clone must be destroyed after frame ends.");
+                if (inst2) Object.DestroyImmediate(inst2);
+            }
+            finally
+            {
+                if (probe) Object.DestroyImmediate(probe);
+                if (foreign) Object.DestroyImmediate(foreign);
             }
         }
     }

@@ -27,7 +27,7 @@ namespace ZeroEngine.Pool.Addressables
 
         private static readonly List<Action> UpdateTicks = new(8);
         private static readonly List<PendingPostLateItem> PostLateItems = new(16);
-        private static readonly List<PendingPostLateItem> PostLateReadyScratch = new(16);
+        private static List<PendingPostLateItem> _postLateReadyScratch = new(16);
         private static bool _installed, _quitting, _hooksRegistered;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -56,10 +56,10 @@ namespace ZeroEngine.Pool.Addressables
 
         private static void CancelPendingPostLateWaiters()
         {
-            PostLateReadyScratch.Clear();
             if (PostLateItems.Count == 0) return;
             var snapshot = PostLateItems.ToArray(); PostLateItems.Clear();
-            for (int i = 0; i < snapshot.Length; i++) snapshot[i].Waiter?.TrySetResult(false);
+            for (int i = 0; i < snapshot.Length; i++)
+                if (snapshot[i].Waiter != null) { try { snapshot[i].Waiter.TrySetResult(false); } catch (Exception ex) { Debug.LogException(ex); } }
         }
 
         public static void EnsureInstalled()
@@ -97,19 +97,21 @@ namespace ZeroEngine.Pool.Addressables
         {
             if (PostLateItems.Count == 0) return;
             int frame = Time.frameCount, write = 0;
-            var ready = PostLateReadyScratch; ready.Clear();
-            for (int i = 0; i < PostLateItems.Count; i++)
-                if (frame >= PostLateItems[i].MinFrame) ready.Add(PostLateItems[i]); else PostLateItems[write++] = PostLateItems[i];
-            if (write < PostLateItems.Count) PostLateItems.RemoveRange(write, PostLateItems.Count - write);
+            var ready = _postLateReadyScratch ?? new List<PendingPostLateItem>(16);
+            _postLateReadyScratch = null;
+            ready.Clear();
             try
             {
+                for (int i = 0; i < PostLateItems.Count; i++)
+                    if (frame >= PostLateItems[i].MinFrame) ready.Add(PostLateItems[i]); else PostLateItems[write++] = PostLateItems[i];
+                if (write < PostLateItems.Count) PostLateItems.RemoveRange(write, PostLateItems.Count - write);
                 for (int i = 0; i < ready.Count; i++)
                 {
                     if (ready[i].Callback != null) { try { ready[i].Callback(); } catch (Exception ex) { Debug.LogException(ex); } }
-                    ready[i].Waiter?.TrySetResult(!_quitting);
+                    if (ready[i].Waiter != null) { try { ready[i].Waiter.TrySetResult(!_quitting); } catch (Exception ex) { Debug.LogException(ex); } }
                 }
             }
-            finally { ready.Clear(); }
+            finally { ready.Clear(); if (_postLateReadyScratch == null) _postLateReadyScratch = ready; }
         }
 
         private static void InjectIntoPhase(ref PlayerLoopSystem root, Type phaseType, Type markerType, PlayerLoopSystem.UpdateFunction callback, bool appendAtEnd)

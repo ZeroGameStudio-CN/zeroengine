@@ -449,5 +449,58 @@ namespace ZeroEngine.Pool.Addressables.Tests
                 Object.DestroyImmediate(mgrGo);
             }
         }
+
+        [UnityTest]
+        public IEnumerator PlayerLoop_QuitDuringPostLateUpdate_StillResolvesRemainingWaiters()
+        {
+            // R2-I1: Two ReloadDestroyedAsync waiters due on the same PostLateUpdate frame;
+            // waiter 0's synchronous continuation triggers quit -> waiter 1 must STILL resolve with false (never orphaned/hung).
+            var prefabA = new GameObject("R2I1_PrefabA");
+            prefabA.AddComponent<ProbeBehaviour>();
+            var prefabA2 = new GameObject("R2I1_PrefabA2");
+            prefabA2.AddComponent<ProbeBehaviour>();
+            var prefabB = new GameObject("R2I1_PrefabB");
+            prefabB.AddComponent<ProbeBehaviour>();
+            _toDestroy.Add(prefabA); _toDestroy.Add(prefabA2); _toDestroy.Add(prefabB);
+
+            var cacheA = new PlayModeTestCache(maxSize: 4, destroyPoolOnUnload: true);
+            var cacheB = new PlayModeTestCache(maxSize: 4, destroyPoolOnUnload: true);
+            int loadA = 0;
+            cacheA.Loaders["a"] = () =>
+            {
+                loadA++;
+                if (loadA == 2) AddressableCacheSessionRegistry.SimulatePlayerLoopQuittingForTests(true);
+                return UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(loadA == 1 ? prefabA : prefabA2, null);
+            };
+            cacheB.Loaders["b"] = () => UnityAddressables.ResourceManager.CreateCompletedOperation<Object>(prefabB, null);
+
+            var initA = cacheA.LoadAsync("a");
+            var initB = cacheB.LoadAsync("b");
+            while (!initA.IsCompleted || !initB.IsCompleted) yield return null;
+
+            Object.DestroyImmediate(prefabA);
+            Object.DestroyImmediate(prefabB);
+            try
+            {
+                var reloadA = cacheA.LoadAsync("a");
+                var reloadB = cacheB.LoadAsync("b");
+                var waitB = cacheB.WaitForPendingLoadsAsync();
+
+                int safety = 0;
+                while ((!reloadA.IsCompleted || !reloadB.IsCompleted || !waitB.IsCompleted) && safety < 6)
+                { safety++; yield return null; }
+
+                Assert.That(loadA, Is.EqualTo(2), "Waiter 0 continuation must have executed during PostLateUpdate.");
+                Assert.That(reloadB.IsCompleted, Is.True, "Waiter 1 must NOT be orphaned when waiter 0 triggers quit during OnPostLateUpdate.");
+                Assert.That(reloadB.Result, Is.Null, "Waiter 1 must resolve with false/null after quit.");
+                Assert.That(waitB.IsCompleted, Is.True, "WaitForPendingLoadsAsync on cacheB must not hang.");
+            }
+            finally
+            {
+                AddressableCacheSessionRegistry.SimulatePlayerLoopQuittingForTests(false);
+                cacheA.ResetSession();
+                cacheB.ResetSession();
+            }
+        }
     }
 }
