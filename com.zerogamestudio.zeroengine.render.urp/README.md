@@ -2,9 +2,9 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
-## 1.4.1 · Depth-projected 3D blood/oil surface conformance & side-edge drips
+## 1.5.0 · Depth-projected 3D blood/oil surface conformance & side-edge drips
 
-- Requires `com.zerogamestudio.zeroengine.render` `1.4.1`.
+- Requires `com.zerogamestudio.zeroengine.render` `1.5.0`.
 - `Hidden/ZeroEngine/Blood/Pixel16` adds `kind == 6` URP scene-depth projection (`FragDepthProjected`, supporting both orthographic and perspective cameras without RT Y-flip issues) so floor, lower-step, and wall splatters conform to real 3D rubble/mesh geometry with deterministic vertical step-edge dripping (`_ProjParams`) and calibrated oil/blood pigment shading.
 - Focused verification: `ZeroEngine.Render.Tests.BloodFluidTracksTests`.
 

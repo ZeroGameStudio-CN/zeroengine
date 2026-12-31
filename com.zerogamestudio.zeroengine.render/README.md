@@ -2,7 +2,7 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
-## 1.4.1 · Wide-Z 3D blood/oil projection, oil sub-emitter guard, and debris physics/TTL
+## 1.5.0 · Wide-Z 3D blood/oil projection, oil sub-emitter guard, and debris physics/TTL
 
 - `BloodFluidTracks` / `BloodFloorImpacts` / `BloodGeometryProbe` upgrade floor & wall impact receivers to unified 3D depth-projected volumes (`kind == 6`) spanning real 3D floor decks and lower step tiers across both blood and oil fluids, with `BloodFluidContacts.Mute2DPuddleSubEmitters` reversibly suppressing legacy delayed 2D collision/death puddle sub-emitters without retiring host particles.
 - `BloodBurstView` spreads grounded authored particles and debris across the full 3D deck Z span, separates flesh vs bone bounce restitution/rolling/settle interpolation, and `BloodVisualContext.ResidueHoldSeconds` (default `7.5s`) + `BloodResidueStore.Advance(float)` sink and pixel-dissolve settled chunks cleanly.
