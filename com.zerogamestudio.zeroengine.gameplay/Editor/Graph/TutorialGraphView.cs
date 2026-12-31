@@ -12,6 +12,11 @@ namespace ZeroEngine.Tutorial.Editor
     internal sealed class TutorialGraphView : GraphView
     {
         private TutorialSequenceSO sequence;
+        private bool readOnly;
+        private TutorialStepNode active;
+        private bool CanEdit => !readOnly && sequence && !EditorApplication.isPlayingOrWillChangePlaymode;
+        internal readonly StyleSheet Sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(
+            "Packages/com.zerogamestudio.zeroengine.gameplay/Editor/Graph/TutorialGraphStyles.uss");
         internal Action<int> Pick;
         internal Action AddStep;
         internal Action<int> Remove, Duplicate;
@@ -26,17 +31,18 @@ namespace ZeroEngine.Tutorial.Editor
             var grid = new GridBackground();
             Insert(0, grid);
             grid.StretchToParentSize();
-            var sheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(
-                "Packages/com.zerogamestudio.zeroengine.gameplay/Editor/Graph/TutorialGraphStyles.uss");
-            if (sheet != null) styleSheets.Add(sheet);
-            nodeCreationRequest = _ => AddStep?.Invoke();
+            if (Sheet) styleSheets.Add(Sheet);
+            nodeCreationRequest = _ => { if (CanEdit) AddStep?.Invoke(); };
             graphViewChanged = Changed;
             RegisterCallback<KeyDownEvent>(OnKeyDown);
+            RegisterCallback<GeometryChangedEvent>(_ => Reveal(false));
         }
 
-        internal void LoadSequence(TutorialSequenceSO asset, int selected = -1)
+        internal void LoadSequence(TutorialSequenceSO asset, int selected = -1, bool locked = false)
         {
             sequence = asset;
+            readOnly = locked;
+            active = null;
             ClearSelection();
             foreach (var edge in edges.ToList()) RemoveElement(edge);
             foreach (var node in nodes.ToList()) RemoveElement(node);
@@ -61,17 +67,41 @@ namespace ZeroEngine.Tutorial.Editor
                 var node = new TutorialStepNode(step, i);
                 var position = step?.EditorPosition ?? Vector2.zero;
                 Append(node, position == Vector2.zero ? DefaultPosition(i) : position);
-                node.RegisterCallback<MouseDownEvent>(e => { if (e.button == 0) Pick?.Invoke(node.StepIndex); });
-                if (i == selected) AddToSelection(node);
+                if (!CanEdit) node.capabilities &= ~Capabilities.Movable;
+                node.RegisterCallback<MouseDownEvent>(e => { if (CanEdit && e.button == 0) Pick?.Invoke(node.StepIndex); });
+                if (CanEdit && i == selected) AddToSelection(node);
             }
             Append(TutorialGraphNode.End(), DefaultPosition(sequence.StepCount));
         }
 
         internal static Vector2 DefaultPosition(int index) => new(275 + 270 * index, 100);
 
+        internal void Highlight(int index)
+        {
+            active?.RemoveFromClassList("tutorial-current");
+            ClearSelection();
+            active = nodes.OfType<TutorialStepNode>().FirstOrDefault(n => n.StepIndex == index);
+            if (active == null) return;
+            active.AddToClassList("tutorial-current");
+            Reveal(false);
+            schedule.Execute(() => Reveal(false));
+        }
+
+        internal void Locate() => Reveal(true);
+
+        private void Reveal(bool center)
+        {
+            if (active == null || panel == null) return;
+            var view = worldBound;
+            var node = active.worldBound;
+            if (!(view.width > 0 && view.height > 0 && node.width > 0 && node.height > 0)) return;
+            if (!center && view.Contains(node.min) && view.Contains(node.max)) return;
+            UpdateViewTransform(viewTransform.position + (Vector3)(view.center - node.center), viewTransform.scale);
+        }
+
         private GraphViewChange Changed(GraphViewChange change)
         {
-            if (!sequence || EditorApplication.isPlayingOrWillChangePlaymode || change.movedElements == null)
+            if (!CanEdit || change.movedElements == null)
                 return change;
             var moved = change.movedElements.OfType<TutorialStepNode>().ToList();
             if (moved.Count == 0) return change;
@@ -87,7 +117,7 @@ namespace ZeroEngine.Tutorial.Editor
 
         public override void BuildContextualMenu(ContextualMenuPopulateEvent evt)
         {
-            if (!sequence || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (!CanEdit) return;
             evt.menu.AppendAction("添加步骤", _ => AddStep?.Invoke());
             var element = evt.target as VisualElement;
             var node = element as TutorialStepNode ?? element?.GetFirstAncestorOfType<TutorialStepNode>();
@@ -98,7 +128,7 @@ namespace ZeroEngine.Tutorial.Editor
 
         private void OnKeyDown(KeyDownEvent evt)
         {
-            if (selection.Count != 1 || selection[0] is not TutorialStepNode node) return;
+            if (!CanEdit || selection.Count != 1 || selection[0] is not TutorialStepNode node) return;
             if (evt.keyCode == KeyCode.Delete) Remove?.Invoke(node.StepIndex);
             else if (evt.keyCode == KeyCode.D && evt.actionKey) Duplicate?.Invoke(node.StepIndex);
             else return;

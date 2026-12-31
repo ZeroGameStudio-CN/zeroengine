@@ -63,6 +63,7 @@ namespace ZeroEngine.Tutorial.Editor
             : base($"{index + 1:00}    {Title(step)}", ColorFor(step))
         {
             StepIndex = index;
+            extensionContainer.Add(new Label("当前步骤") { name = "tutorial-marker" });
             if (step is GuidedActionStep action && action.Action)
             {
                 AddContentField("完成", action.Action.EventKey);

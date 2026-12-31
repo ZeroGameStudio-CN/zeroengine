@@ -21,13 +21,16 @@ GridBackground {
     background-color: #3a3a3a;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 8px 10px;
+    height: 34px;
+    padding: 4px 10px;
     font-size: 12px;
-    -unity-font-style: bold;
+    -unity-font-style: normal;
 }
 
 .node #title-label {
     color: #ffffff;
+    -unity-font-style: normal;
+    min-height: 20px;
 }
 
 .node #contents {
@@ -50,12 +53,14 @@ GridBackground {
 }
 
 .tutorial-field > #key {
-    width: 60px;
-    -unity-font-style: bold;
+    width: 38px;
+    -unity-font-style: normal;
+    color: #9fb8ca;
 }
 
 .tutorial-field > #value {
     white-space: normal;
+    color: #f0f0f0;
     max-width: 150px;
     flex-grow: 1;
 }
@@ -74,4 +79,70 @@ GridBackground {
     padding: 2px 4px;
     background-color: rgba(0, 0, 0, 0.2);
     border-radius: 3px;
+}
+
+#tutorial-marker {
+    display: none;
+}
+
+.tutorial-current #tutorial-marker {
+    display: flex;
+    -unity-text-align: middle-center;
+    -unity-font-style: normal;
+    background-color: #f7cb77;
+    color: #221d15;
+    padding: 3px;
+}
+
+.tutorial-current #contents {
+    border-width: 2px;
+    border-color: #f7cb77;
+}
+
+.tutorial-run > Label {
+    white-space: normal;
+    margin: 3px 3px;
+}
+
+.tutorial-run .run-heading {
+    -unity-font-style: normal;
+    font-size: 14px;
+    margin-top: 12px;
+    margin-bottom: 5px;
+    border-left-width: 3px;
+    border-left-color: #4ba89e;
+    padding-left: 7px;
+}
+
+.tutorial-run .run-row {
+    flex-direction: row;
+    margin-top: 5px;
+}
+
+.tutorial-run .run-row > Button {
+    flex-grow: 1;
+    min-height: 25px;
+}
+
+.tutorial-run .run-primary {
+    background-color: #1d665a;
+    color: #ffffff;
+    -unity-font-style: normal;
+}
+
+.tutorial-run #run-problem {
+    padding: 7px;
+    border-left-width: 3px;
+    border-left-color: #e0a442;
+    background-color: rgba(224, 164, 66, 0.12);
+}
+
+.tutorial-run #run-history {
+    background-color: rgba(0, 0, 0, 0.14);
+    padding: 7px;
+    white-space: normal;
+}
+
+.tutorial-panel {
+    background-color: var(--unity-colors-default-background);
 }

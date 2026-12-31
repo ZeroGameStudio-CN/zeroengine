@@ -6,6 +6,10 @@ using ZeroEngine.Save;
 using ZeroEngine.Tutorial.Guidance;
 using ZeroEngine.Tutorial.Presentation;
 
+#if UNITY_EDITOR
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ZeroEngine.Gameplay.Editor")]
+#endif
+
 namespace ZeroEngine.Tutorial
 {
     /// <summary>
@@ -169,6 +173,14 @@ namespace ZeroEngine.Tutorial
         #endregion
 
         #region Events
+
+#if UNITY_EDITOR
+        // A transient manager can start and finish between two editor updates.
+        internal static event Action<TutorialManager> EditorSequenceStarting;
+        // Instance would create a manager when the user is only inspecting an asset.
+        internal static TutorialManager EditorRun =>
+            FindFirstObjectByType<TutorialManager>() is { IsRunning: true } owner ? owner : null;
+#endif
 
         /// <summary>教程序列开始</summary>
         public event Action<TutorialSequenceSO> OnSequenceStarted;
@@ -445,6 +457,9 @@ namespace ZeroEngine.Tutorial
             // 初始化上下文
             _context.Initialize(sequence, IsTransient ? null : FindPlayer());
 
+#if UNITY_EDITOR
+            EditorSequenceStarting?.Invoke(this);
+#endif
             // 触发事件
             OnSequenceStarted?.Invoke(sequence);
             if (!_isRunning || _currentSequence != sequence) return;

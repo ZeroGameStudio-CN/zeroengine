@@ -18,6 +18,11 @@ namespace ZeroEngine.Tutorial.Editor
         private HelpBox status;
         private Toolbar tools;
         private SerializedObject stepOwner, actionOwner;
+        [SerializeField] private bool monitor;
+        private ToolbarButton simulate, debug;
+        private TutorialGraphSession session;
+        private TutorialGraphRunPanel runPanel;
+        private bool Editable => sequence && session == null && !EditorApplication.isPlayingOrWillChangePlaymode;
 
         public static void Open(TutorialSequenceSO asset)
         {
@@ -38,18 +43,49 @@ namespace ZeroEngine.Tutorial.Editor
         {
             titleContent = new GUIContent("教学节点");
             minSize = new Vector2(820, 460);
-            Undo.undoRedoPerformed += Rebuild;
+            Undo.undoRedoPerformed += UndoChanged;
             EditorApplication.playModeStateChanged += PlayModeChanged;
         }
 
         private void OnDisable()
         {
-            Undo.undoRedoPerformed -= Rebuild;
+            Undo.undoRedoPerformed -= UndoChanged;
             EditorApplication.playModeStateChanged -= PlayModeChanged;
+            StopSession();
             Unbind();
         }
 
-        private void PlayModeChanged(PlayModeStateChange state) => Rebuild();
+        private void UndoChanged()
+        {
+            if (!monitor) StopSession();
+            Rebuild();
+        }
+
+        private void PlayModeChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.ExitingPlayMode) monitor = false;
+            if (!monitor) StopSession();
+            Rebuild();
+        }
+
+        private void OnInspectorUpdate() => runPanel?.Refresh();
+
+        private void StopSession()
+        {
+            session?.Dispose();
+            session = null;
+            runPanel = null;
+        }
+
+        internal void ToggleRun(bool live)
+        {
+            if (!sequence || (!live && EditorApplication.isPlayingOrWillChangePlaymode)) return;
+            bool stop = session != null && session.Live == live;
+            StopSession();
+            monitor = live && !stop;
+            if (!stop && !live) session = new TutorialGraphSession(sequence, false);
+            Rebuild();
+        }
 
         public void CreateGUI()
         {
@@ -62,6 +98,10 @@ namespace ZeroEngine.Tutorial.Editor
             bar.Add(field);
             bar.Add(new ToolbarButton(() => graph.FrameAll()) { text = "全览" });
             bar.Add(new ToolbarButton(() => { if (sequence) TutorialSequenceEditing.Validate(sequence, status); }) { text = "校验" });
+            simulate = new ToolbarButton(() => ToggleRun(false)) { name = "tutorial-simulate" };
+            debug = new ToolbarButton(() => ToggleRun(true)) { name = "tutorial-monitor" };
+            bar.Add(simulate);
+            bar.Add(debug);
             root.Add(bar);
             tools = new Toolbar();
             tools.Add(new ToolbarButton(Add) { text = "＋ 添加步骤" });
@@ -80,6 +120,8 @@ namespace ZeroEngine.Tutorial.Editor
             graph = new TutorialGraphView { Pick = Inspect, AddStep = Add, Duplicate = Duplicate, Remove = Remove };
             split.Add(graph);
             panel = new ScrollView { style = { minWidth = 275, paddingLeft = 8, paddingRight = 8 } };
+            panel.AddToClassList("tutorial-panel");
+            if (graph.Sheet) panel.styleSheets.Add(graph.Sheet);
             split.Add(panel);
             root.Add(split);
             Rebuild();
@@ -87,6 +129,8 @@ namespace ZeroEngine.Tutorial.Editor
 
         internal void LoadSequence(TutorialSequenceSO asset)
         {
+            if (asset != sequence) StopSession();
+            if (!asset) monitor = false;
             sequence = asset;
             selected = -1;
             Rebuild();
@@ -96,15 +140,28 @@ namespace ZeroEngine.Tutorial.Editor
         {
             if (graph == null) return;
             field.SetValueWithoutNotify(sequence);
-            bool editable = sequence && !EditorApplication.isPlayingOrWillChangePlaymode;
-            tools.SetEnabled(editable);
-            graph.SetEnabled(editable);
-            panel.SetEnabled(editable);
+            if (monitor && sequence) session ??= new TutorialGraphSession(sequence, true);
+            simulate.SetEnabled(sequence && !EditorApplication.isPlayingOrWillChangePlaymode);
+            simulate.text = session is { Live: false } ? "停止模拟" : "模拟运行";
+            debug.SetEnabled(sequence);
+            debug.text = monitor ? "停止调试" : "实时调试";
+            tools.SetEnabled(Editable);
+            tools.style.display = session == null ? DisplayStyle.Flex : DisplayStyle.None;
+            graph.SetEnabled(sequence);
+            panel.SetEnabled(Editable || session != null);
             status.text = !sequence ? "请拖入教程序列，或双击 Tutorial Sequence 资源。" :
-                editable ? "箭头表示执行顺序。拖动只改布局，前移和后移调整顺序。更改可撤销。" : "运行时只读";
+                monitor ? "实时调试 · 只读。请在 Play Mode 启动此序列，运行中也可连接。" :
+                session != null ? "模拟运行 · 手动推进。不会启动游戏、调用项目回调或写入存档。" :
+                Editable ? "箭头表示执行顺序。拖动只改布局，前移和后移调整顺序。更改可撤销。" : "运行时只读，点「实时调试」观察当前序列。";
             status.messageType = HelpBoxMessageType.Info;
-            graph.LoadSequence(sequence, selected);
-            Inspect(selected);
+            graph.LoadSequence(sequence, selected, !Editable);
+            if (session == null) Inspect(selected);
+            else
+            {
+                Unbind();
+                runPanel = new TutorialGraphRunPanel(session, graph);
+                panel.Add(runPanel);
+            }
         }
 
         private void Unbind()
@@ -118,6 +175,7 @@ namespace ZeroEngine.Tutorial.Editor
 
         private void Inspect(int index)
         {
+            if (session != null) return;
             Unbind();
             selected = sequence && index < sequence.StepCount ? index : -1;
             if (!sequence) return;
@@ -200,7 +258,7 @@ namespace ZeroEngine.Tutorial.Editor
                 var path = step.FindPropertyRelative("ExpectedValue").propertyPath;
                 menu.RegisterValueChangedCallback(evt =>
                 {
-                    if (owner != stepOwner || EditorApplication.isPlayingOrWillChangePlaymode) return;
+                    if (owner != stepOwner || !Editable) return;
                     int index = choices.IndexOf(evt.newValue);
                     if (index < 0) return;
                     owner.Update();
@@ -223,16 +281,16 @@ namespace ZeroEngine.Tutorial.Editor
         {
             rootVisualElement.schedule.Execute(() =>
             {
-                if (!this || !sequence) return;
+                if (!this || !Editable) return;
                 graph.LoadSequence(sequence, selected);
                 var current = (sequence.GetStep(selected) as GuidedActionStep)?.Action;
                 if (current != actionOwner?.targetObject) Inspect(selected);
             });
         }
 
-        private void Add() => TutorialSequenceEditing.ShowMenu(sequence, SelectResult);
-        private void Duplicate(int index) => SelectResult(TutorialSequenceEditing.Duplicate(sequence, index));
-        private void Remove(int index) => SelectResult(TutorialSequenceEditing.Remove(sequence, index));
+        private void Add() { if (Editable) TutorialSequenceEditing.ShowMenu(sequence, SelectResult); }
+        private void Duplicate(int index) { if (Editable) SelectResult(TutorialSequenceEditing.Duplicate(sequence, index)); }
+        private void Remove(int index) { if (Editable) SelectResult(TutorialSequenceEditing.Remove(sequence, index)); }
         private void SelectResult(int index)
         {
             selected = index;
@@ -242,7 +300,7 @@ namespace ZeroEngine.Tutorial.Editor
 
         private void LayoutSteps()
         {
-            if (!sequence || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (!Editable) return;
             Undo.RecordObject(sequence, "排列教学节点");
             foreach (var step in sequence.Steps) if (step != null) step.EditorPosition = Vector2.zero;
             EditorUtility.SetDirty(sequence);
@@ -252,7 +310,7 @@ namespace ZeroEngine.Tutorial.Editor
 
         private void Save()
         {
-            if (!sequence || EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (!Editable) return;
             foreach (var step in sequence.Steps)
                 if (step is GuidedActionStep action && action.Action) AssetDatabase.SaveAssetIfDirty(action.Action);
             AssetDatabase.SaveAssetIfDirty(sequence);

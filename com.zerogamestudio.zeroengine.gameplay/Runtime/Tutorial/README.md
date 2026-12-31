@@ -14,6 +14,24 @@ Gameplay depends on ZE Core/Persistence, uGUI, Input System, TextMeshPro and the
 
 The package contains no POB, Pixel Crushers or Odin dependency. Quests, inventories, feature access, save-slot selection and authored level generation stay with the consuming game. Tutorial completion is not proof of a business objective: use native operation callbacks and project result events for that objective.
 
+<a id="graph-tools"></a>
+## 节点模拟与实时调试 (2.10.0)
+
+双击 Tutorial Sequence，在同一个「教学节点」窗口切换模式。金色标记显示当前步骤。「定位当前」将视图移到该节点。运行时仍可缩放和平移，不能改配置或拖动节点。停止模拟或调试后恢复原来的编辑选择。
+
+### 在编辑器中模拟
+
+1. 退出 Play Mode，点 **模拟运行**。使用序列当前的内存配置，从第一步开始。配置无效时先停止模拟并修复提示的步骤。
+2. 在右侧核对等待事件、限定结果和候选目标。可更改本次发送的事件或结果，点 **模拟提交**。试着选错结果，再选正确结果，观察当前节点和最近记录。模拟输入不会改写资产。
+3. 点 **模拟取消**，配有退回事件时返回上一步，未配置时留在当前步骤。**重试本步** 会清零本步计时，**从头开始** 会重置整个模拟。延时和超时使用手动时钟。
+4. 模拟只走当前序列。引导操作使用隔离上下文中的实际结果判定。等待事件可以模拟事件键和值。需要场景、手势、回调、组合步骤或媒体的节点以外部结果代替实际执行。不会创建管理器、触发项目逻辑、发奖励、写存档或连播其他序列。
+
+### 观察实际运行
+
+点 **实时调试**，在 Play Mode 从项目原入口启动这份序列，也可运行中打开。调试只观察同一个资产实例。不会启动、暂停、跳过或向游戏发送事件。停止调试、切换资源或关闭窗口会解除监听，游戏继续运行。
+
+若进度停住，先看当前目标和等待事件，再查最近记录。暂时没有可用目标可能是界面已关闭或角色不能操作。事件不符时检查信号键，结果不符时核对值。收到正确信号后，管理器实际进入下一步才会移动标记。已有的记录仅保留最近八条，最新一条在上方。
+
 ## Authoring a guided action (2.9.0)
 
 1. Create a **Tutorial Action** under **Create → ZeroEngine → Narrative → Tutorials**. Give it a display name, an `EventKey` for the committed result and ordered hints. Each hint has a target ID and a prompt. Put the most specific target first. A retry event can return the sequence to its preceding step without marking the current one complete.

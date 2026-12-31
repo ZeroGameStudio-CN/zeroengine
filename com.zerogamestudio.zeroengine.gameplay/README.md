@@ -31,6 +31,14 @@ query adapter and localization for failure presentation.
 
 `RewardRequest` carries optional stable `RecipientId` independently of `SourceId` and `PayloadId`. The original five-argument constructor remains available to compiled consumers and delegates to a separate six-argument recipient overload. Existing calls retain an empty recipient; shared inventory or party-wide rewards can keep that meaning. An actor-specific consumer validates the explicit recipient against its current roster and request context, refusing missing, ambiguous or obsolete targets. Recipient selection, project definitions and persistent one-shot ledgers stay with consumers.
 
+## Tutorial graph simulation and debugging (2.10.0)
+
+Double-click a Tutorial Sequence. **模拟运行** rehearses the sequence with a
+private clock and test signals. **实时调试** follows that exact asset in Play
+Mode, including runs already in progress. The highlighted step, current target,
+expected result and recent signals share the original node editor. Both tools
+are opt-in and Editor-only. See the [walkthrough](Runtime/Tutorial/README.md#graph-tools).
+
 ## Tutorial graph and guided actions (2.9.0)
 
 Double-click a Tutorial Sequence, or use **打开节点编辑器** in its Inspector.
