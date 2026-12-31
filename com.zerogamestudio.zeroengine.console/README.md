@@ -1,6 +1,13 @@
 # ZeroEngine Console
 
-Consolidated developer console suite: core parser/registry, uGUI console view, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.
+Consolidated developer console suite: core parser/registry, unified Terminal/Quick/Commands frosted-glass uGUI visual studio, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.
+
+## Unified Visual Studio & Frosted Backdrop Blur (1.6.0)
+
+- **Unified 3-Mode Single Window (`ConsoleViewMode`: `Terminal` / `Quick` / `Commands`)**: Switch seamlessly inside the same `NativeConsole` window (`ViewMode`, `SetViewMode(mode)`, `Open(mode)`, `Toggle(mode)`), persisted per profile via `ConsolePreferencesData.ActiveViewMode`. All visual actions execute through the shared `ConsoleSession` pipeline, recording into history, output logs, and the shared single-line bottom status bar.
+- **Quick Panels Registry (`ConsoleQuickPanelRegistry` & `ConsoleHost.QuickPanels`)**: Projects register domain tabs (`ConsoleQuickTab` -> `ConsoleQuickSection` -> `ConsoleQuickItem.Action` / `PresetStrip` / `CommandForm` / `LiveReadout`) via `host.RegisterQuickTab(module, tab)` / `host.RegisterQuickTabs(module, tabs)` with disposable leases. Dynamic sections refresh in place without clobbering static form inputs or scroll position, and provider exceptions degrade cleanly to a warning readout.
+- **Auto-Generated Command Studio (`ConsoleVisualCatalogHelper`)**: Automatically groups policy-visible commands by domain, supports fuzzy/Chinese/acronym search, renders typed controls (`bool` toggles, `enum` pills, `Vector3` & consecutive `x/y/z` triplets, async completer chips with collapse/expand), and synthesizes `ConsoleLexer`-safe command lines omitting trailing defaults.
+- **Universal Frosted Glass Backdrop Blur (`NativeConsole.BackdropBlurEnabled`, default `true`)**: Captures the active scene camera once on open (and once after command completion, or manually via `RefreshBackdropBlur(Camera)`) into a 1/6-resolution `RenderTexture` (~100 KB VRAM), applies a 3-pass 4-tap Kawase blur (`Hidden/ZeroEngine/ConsoleBackdropBlur`, zero `multi_compile` variants, URP/Built-in/HDRP compatible), layers a 78% smoked obsidian dark tint with a single-mesh zero-overdraw hollow 1px frost rim (`ConsoleSurface`), and releases all `RenderTexture`s and UI trees immediately on close (0 KB VRAM / 0 B GC idle). Automatically falls back to an 88% dark surface when no camera or blur shader is available.
 
 ## Private-channel passcode gate & sequence matcher (1.5.0 / 1.5.1+)
 
@@ -338,8 +345,10 @@ paused state; ready/running and cancellation retain distinct visual states.
 Hints stay inside the window and do not take keyboard focus. Icons require no
 sprite sheet, icon font or external UI package.
 
-The visible title is **ZE Console**. Graphite translucent surfaces and restrained
-blue-gray accents retain contrast without a blur pass or additional texture.
+The visible title is **ZE Console**. Frosted smoked-obsidian glass surfaces
+(optional 1/6-res 3-pass Kawase backdrop blur with automatic dark fallback) and
+restrained blue-gray accents retain crisp readability over bright 3D scenes with
+zero idle VRAM or per-frame blur cost.
 `TouchLayoutPreview` previews the mobile canvas scale in the Editor; mobile builds
 select it automatically, choose landscape or portrait scaling from the actual
 screen dimensions, and account for the reported soft-keyboard height. The package

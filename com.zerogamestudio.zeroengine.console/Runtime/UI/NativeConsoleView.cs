@@ -10,16 +10,28 @@ namespace ZeroEngine.Console.UI
 {
     public sealed partial class NativeConsole
     {
-        private static readonly Color SurfaceColor = new Color(.105f, .115f, .14f, .86f);
-        private static readonly Color SelectedColor = new Color(.22f, .275f, .36f, .94f);
-        private static readonly Color AccentColor = new Color(.65f, .73f, .86f);
-        private static readonly Color TextColor = new Color(.88f, .90f, .93f);
-        private static readonly Color MutedColor = new Color(.51f, .55f, .62f);
+        private static readonly Color PanelBorderColor = new Color(.74f, .79f, .90f, .28f);
+        private static readonly Color PanelFillColor = new Color(.045f, .050f, .064f, .78f);
+        private static readonly Color PanelFallbackFillColor = new Color(.050f, .055f, .070f, .88f);
+        private static readonly Color DividerColor = new Color(.72f, .77f, .88f, .15f);
+        private static readonly Color SurfaceColor = new Color(.15f, .17f, .23f, .62f);
+        private static readonly Color ActivePillColor = new Color(.26f, .31f, .44f, .78f);
+        private static readonly Color InputSurfaceColor = new Color(.022f, .026f, .036f, .68f);
+        private static readonly Color GhostButtonColor = new Color(0f, 0f, 0f, 0f);
+        private static readonly Color SelectedColor = new Color(.330f, .380f, .860f, .92f);
+        private static readonly Color AccentColor = new Color(.615f, .670f, .990f);
+        private static readonly Color TextColor = new Color(.960f, .966f, .984f);
+        private static readonly Color MutedColor = new Color(.600f, .635f, .710f);
         private RectTransform panel;
-        private Text completionCaption, fontSizeLabel, emptyOutput, keyboardHint, titleBadge;
+        private ConsoleSurface panelBackdrop, panelGlassTint;
+        private ConsoleBackdropBlur backdropBlur;
+        private bool backdropRefreshPending;
+        private Text completionCaption, fontSizeLabel, emptyOutput, keyboardHint, titleBadge, promptLabel;
         private Button clearButton, copyButton, fontSmallerButton, fontLargerButton;
-        private Button cancelButton, followButton, maximizeButton;
+        private Button runButton, cancelButton, followButton, maximizeButton;
         private Button pinButton, filterButton;
+        private RectTransform modeSwitcherRoot;
+        private Button modeTerminalButton, modeQuickButton, modeCommandsButton;
         private Text filterButtonLabel, statusToastLabel;
         private RectTransform pinnedBar, pinnedContent, statusToast, resizeGrip;
         private List<Button> pinnedChipButtons;
@@ -80,118 +92,163 @@ namespace ZeroEngine.Console.UI
             panel = Rect("Panel", view.transform);
             panel.anchorMin = panel.anchorMax = panel.pivot = Vector2.zero;
             panel.anchoredPosition = hasCustomPosition ? customPosition : new Vector2(16, 16);
-            Surface(panel, new Color(.30f, .33f, .39f, .24f), 10);
-            var shadow = panel.gameObject.AddComponent<Shadow>(); shadow.effectColor = new Color(0, 0, 0, .18f); shadow.effectDistance = new Vector2(3, -3);
-            var fill = Rect("Surface", panel); Stretch(fill, Vector2.zero, Vector2.one, Vector2.one, -Vector2.one);
-            Surface(fill, new Color(.035f, .043f, .058f, .90f), 9).raycastTarget = false;
-            var accent = Rect("Accent", panel); Stretch(accent, new Vector2(0, 1), Vector2.one, new Vector2(12, -2), new Vector2(-12, -1));
-            accent.gameObject.AddComponent<Image>().color = new Color(.54f, .62f, .77f, .65f);
+            BuildPanelChrome();
+
+            var terminal = Icon("Terminal", panel, ConsoleGlyph.Terminal);
+            terminal.color = AccentColor;
+            Stretch(terminal.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(16, -31), new Vector2(34, -13));
+            var title = Chrome("Title", panel, "ZE Console", 13); title.fontStyle = FontStyle.Bold;
+            Stretch(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(40, -36), new Vector2(124, -8));
+
+            BuildModeSwitcher();
+
+            titleBadge = Chrome("TitleBadge", panel, string.Empty, 11);
+            titleBadge.color = AccentColor;
+            Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(314, -36), new Vector2(410, -8));
+            titleBadge.gameObject.SetActive(false);
+
+            statusToast = Rect("StatusToast", panel);
+            Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(314, -34), new Vector2(-114, -10));
+            statusToastLabel = Chrome("ToastText", statusToast, string.Empty, 12);
+            statusToastLabel.alignment = TextAnchor.MiddleRight;
+            statusToastLabel.color = new Color(.45f, .86f, .65f);
+            Stretch(statusToastLabel.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            statusToast.gameObject.SetActive(false);
+
+            stateIcon = Icon("Status", panel, ConsoleGlyph.Ready); stateIcon.raycastTarget = true;
+            Stretch(stateIcon.rectTransform, Vector2.one, Vector2.one, new Vector2(-98, -30), new Vector2(-82, -14));
+            stateHint = Hint(stateIcon.gameObject, "就绪");
+            maximizeButton = MakeGhostIconButton(panel, "最大化", ConsoleGlyph.Maximize, "最大化控制台", Vector2.one, new Vector2(-74, -36), new Vector2(-46, -8), ToggleMaximized);
+            maximizeIcon = maximizeButton.GetComponentInChildren<ConsoleIcon>();
+            maximizeHint = maximizeButton.GetComponent<ConsoleActionHint>();
+            MakeGhostIconButton(panel, "关闭", ConsoleGlyph.Close, "关闭控制台 · Esc", Vector2.one, new Vector2(-40, -36), new Vector2(-12, -8), Close);
+
+            BuildTerminalToolbar();
+            BuildTerminalOutputArea();
+            BuildTerminalInputArea();
+            BuildResizeGrip();
+
+            RefreshMaximizeButton();
+            RebuildPinnedChips();
+            RefreshPinButton();
+            UpdateCopyHintMessage();
+        }
+
+        private void BuildPanelChrome()
+        {
+            panelBackdrop = Surface(panel, GhostButtonColor, 8);
+            var tintRect = Rect("GlassTint", panel);
+            Stretch(tintRect, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            panelGlassTint = Surface(tintRect, PanelFallbackFillColor, 8);
+            panelGlassTint.BorderWidth = 1f;
+            panelGlassTint.BorderColor = PanelBorderColor;
+            panelGlassTint.raycastTarget = false;
+            var headerDivider = Rect("HeaderDivider", panel);
+            Stretch(headerDivider, new Vector2(0, 1), Vector2.one, new Vector2(1, -44), new Vector2(-1, -43));
+            var headerDivImg = headerDivider.gameObject.AddComponent<Image>(); headerDivImg.color = DividerColor; headerDivImg.raycastTarget = false;
 
             var headerDrag = Rect("HeaderDrag", panel);
-            Stretch(headerDrag, new Vector2(0, 1), Vector2.one, new Vector2(0, -40), new Vector2(-118, 0));
-            var headerDragHit = headerDrag.gameObject.AddComponent<Image>();
-            headerDragHit.color = new Color(0, 0, 0, 0);
+            Stretch(headerDrag, new Vector2(0, 1), Vector2.one, new Vector2(0, -43), new Vector2(-118, 0));
+            headerDrag.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
             var dragHandle = headerDrag.gameObject.AddComponent<ConsolePanelDragHandle>();
             dragHandle.CanvasRect = (RectTransform)view.transform;
             dragHandle.Dragged = OnPanelDragged;
             dragHandle.DragEnded = SavePreferences;
             dragHandle.DoubleClicked = ToggleMaximized;
             Hint(headerDrag.gameObject, "拖动移动窗口 · 双击最大化/还原");
+        }
 
-            var terminal = Icon("Terminal", panel, ConsoleGlyph.Terminal);
-            Stretch(terminal.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(14, -34), new Vector2(36, -12));
-            var title = Chrome("Title", panel, "ZE Console", 14); title.fontStyle = FontStyle.Bold;
-            Stretch(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(44, -38), new Vector2(130, -8));
-
-            titleBadge = Chrome("TitleBadge", panel, string.Empty, 11);
-            titleBadge.color = new Color(.62f, .80f, 1f);
-            Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(128, -37), new Vector2(224, -9));
-            titleBadge.gameObject.SetActive(false);
-
-            statusToast = Rect("StatusToast", panel);
-            Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(226, -34), new Vector2(-120, -10));
-            statusToastLabel = Chrome("ToastText", statusToast, string.Empty, 12);
-            statusToastLabel.alignment = TextAnchor.MiddleRight;
-            statusToastLabel.color = new Color(.56f, .88f, .72f);
-            Stretch(statusToastLabel.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            statusToast.gameObject.SetActive(false);
-
-            stateIcon = Icon("Status", panel, ConsoleGlyph.Ready); stateIcon.raycastTarget = true;
-            Stretch(stateIcon.rectTransform, Vector2.one, Vector2.one, new Vector2(-112, -35), new Vector2(-88, -11));
-            stateHint = Hint(stateIcon.gameObject, "就绪");
-            maximizeButton = MakeIconButton(panel, "最大化", ConsoleGlyph.Maximize, "最大化控制台", Vector2.one, new Vector2(-82, -36), new Vector2(-50, -8), ToggleMaximized);
-            maximizeIcon = maximizeButton.GetComponentInChildren<ConsoleIcon>();
-            maximizeHint = maximizeButton.GetComponent<ConsoleActionHint>();
-            MakeIconButton(panel, "关闭", ConsoleGlyph.Close, "关闭控制台 · Esc", Vector2.one, new Vector2(-44, -36), new Vector2(-12, -8), Close);
-
-            clearButton = MakeIconButton(panel, "清空", ConsoleGlyph.Clear, "清空日志", new Vector2(0, 1), new Vector2(12, -76), new Vector2(44, -44), () => host.Session.ClearOutput());
-            copyButton = MakeIconButton(panel, "复制", ConsoleGlyph.Copy, "复制全部日志", new Vector2(0, 1), new Vector2(50, -76), new Vector2(82, -44), CopyOutput);
+        private void BuildTerminalToolbar()
+        {
+            clearButton = MakeGhostIconButton(panel, "清空", ConsoleGlyph.Clear, "清空日志", new Vector2(0, 1), new Vector2(14, -76), new Vector2(44, -48), () => host.Session.ClearOutput());
+            copyButton = MakeGhostIconButton(panel, "复制", ConsoleGlyph.Copy, "复制全部日志", new Vector2(0, 1), new Vector2(48, -76), new Vector2(78, -48), CopyOutput);
             copyHint = copyButton.GetComponent<ConsoleActionHint>();
-            fontSmallerButton = MakeIconButton(panel, "字号减小", ConsoleGlyph.FontSmaller, "减小字号", new Vector2(0, 1), new Vector2(98, -76), new Vector2(130, -44), () => ChangeFontSize(-2));
-            fontLargerButton = MakeIconButton(panel, "字号增大", ConsoleGlyph.FontLarger, "增大字号", new Vector2(0, 1), new Vector2(136, -76), new Vector2(168, -44), () => ChangeFontSize(2));
-            fontSizeLabel = Chrome("FontSize", panel, fontSize.ToString());
+            fontSmallerButton = MakeGhostIconButton(panel, "字号减小", ConsoleGlyph.FontSmaller, "减小字号", new Vector2(0, 1), new Vector2(92, -76), new Vector2(122, -48), () => ChangeFontSize(-2));
+            fontLargerButton = MakeGhostIconButton(panel, "字号增大", ConsoleGlyph.FontLarger, "增大字号", new Vector2(0, 1), new Vector2(126, -76), new Vector2(156, -48), () => ChangeFontSize(2));
+            fontSizeLabel = Chrome("FontSize", panel, fontSize.ToString(), 11);
             fontSizeLabel.color = MutedColor;
-            Stretch(fontSizeLabel.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(178, -74), new Vector2(210, -46));
-            searchButton = MakeIconButton(panel, "搜索日志", ConsoleGlyph.Search, "搜索日志", new Vector2(0, 1), new Vector2(212, -76), new Vector2(244, -44), ToggleLogSearch);
-            pinButton = MakeIconButton(panel, "收藏", ConsoleGlyph.Pin, "收藏当前或最近命令", new Vector2(0, 1), new Vector2(250, -76), new Vector2(282, -44), TogglePinActiveCommand);
+            Stretch(fontSizeLabel.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(162, -74), new Vector2(188, -50));
+            searchButton = MakeGhostIconButton(panel, "搜索日志", ConsoleGlyph.Search, "搜索日志", new Vector2(0, 1), new Vector2(194, -76), new Vector2(224, -48), ToggleLogSearch);
+            pinButton = MakeGhostIconButton(panel, "收藏", ConsoleGlyph.Pin, "收藏当前或最近命令", new Vector2(0, 1), new Vector2(228, -76), new Vector2(258, -48), TogglePinActiveCommand);
             pinIcon = pinButton.GetComponentInChildren<ConsoleIcon>();
             pinHint = pinButton.GetComponent<ConsoleActionHint>();
-            filterButton = MakeButton(panel, "日志级别", "全部", new Vector2(0, 1), new Vector2(288, -76), new Vector2(404, -44), CycleOutputLevelFilter, 12);
+            filterButton = MakeButton(panel, "日志级别", "全部", new Vector2(0, 1), new Vector2(268, -75), new Vector2(368, -49), CycleOutputLevelFilter, 11);
+            filterButton.targetGraphic.color = SurfaceColor;
             filterButtonLabel = filterButton.GetComponentInChildren<Text>(true);
             filterHint = Hint(filterButton.gameObject, "日志级别：全部 · 点击切换");
             RefreshFilterButton();
-            followButton = MakeIconButton(panel, "跟随", ConsoleGlyph.Follow, "自动跟随新日志：开 · 点击暂停", new Vector2(1, 1), new Vector2(-44, -76), new Vector2(-12, -44), ToggleFollow);
+            followButton = MakeGhostIconButton(panel, "跟随", ConsoleGlyph.Follow, "自动跟随新日志：开 · 点击暂停", new Vector2(1, 1), new Vector2(-44, -76), new Vector2(-14, -48), ToggleFollow);
             followIcon = followButton.GetComponentInChildren<ConsoleIcon>();
             followHint = followButton.GetComponent<ConsoleActionHint>();
             RefreshFollowButton();
+        }
 
+        private Button MakeGhostIconButton(Transform parent, string name, ConsoleGlyph glyph, string hint, Vector2 anchor, Vector2 min, Vector2 max, Action action)
+        {
+            var button = MakeIconButton(parent, name, glyph, hint, anchor, min, max, action);
+            ApplyFlatButtonTint(button, GhostButtonColor, new Color(.16f, .17f, .21f, .88f), new Color(.13f, .14f, .18f, .94f));
+            return button;
+        }
+
+        private static void ApplyFlatButtonTint(Button button, Color normal, Color hover, Color pressed)
+        {
+            if (!button || !button.targetGraphic) return;
+            button.targetGraphic.color = Color.white;
+            var colors = button.colors;
+            colors.normalColor = normal;
+            colors.highlightedColor = hover;
+            colors.selectedColor = normal;
+            colors.pressedColor = pressed;
+            colors.disabledColor = new Color(normal.r, normal.g, normal.b, normal.a * 0.5f);
+            colors.colorMultiplier = 1f;
+            colors.fadeDuration = .08f;
+            button.colors = colors;
+        }
+
+        private void BuildTerminalOutputArea()
+        {
             pinnedBar = Rect("PinnedBar", panel);
             Stretch(pinnedBar, new Vector2(0, 1), Vector2.one, new Vector2(12, -112), new Vector2(-12, -82));
             var pinnedScroll = pinnedBar.gameObject.AddComponent<ScrollRect>();
-            pinnedScroll.horizontal = true;
-            pinnedScroll.vertical = false;
-            pinnedScroll.movementType = ScrollRect.MovementType.Clamped;
-            pinnedScroll.scrollSensitivity = 20f;
+            pinnedScroll.horizontal = true; pinnedScroll.vertical = false;
+            pinnedScroll.movementType = ScrollRect.MovementType.Clamped; pinnedScroll.scrollSensitivity = 20f;
             var pinnedViewport = Rect("Viewport", pinnedBar);
             Stretch(pinnedViewport, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             pinnedViewport.gameObject.AddComponent<RectMask2D>();
-            var pinnedHit = pinnedViewport.gameObject.AddComponent<Image>();
-            pinnedHit.color = new Color(0, 0, 0, 0);
+            pinnedViewport.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
             pinnedContent = Rect("Content", pinnedViewport);
-            pinnedContent.anchorMin = new Vector2(0, 0);
-            pinnedContent.anchorMax = new Vector2(0, 1);
-            pinnedContent.pivot = new Vector2(0, 0.5f);
-            pinnedContent.anchoredPosition = Vector2.zero;
-            pinnedContent.sizeDelta = new Vector2(0, 0);
-            pinnedScroll.viewport = pinnedViewport;
-            pinnedScroll.content = pinnedContent;
+            pinnedContent.anchorMin = new Vector2(0, 0); pinnedContent.anchorMax = new Vector2(0, 1); pinnedContent.pivot = new Vector2(0, 0.5f);
+            pinnedContent.anchoredPosition = Vector2.zero; pinnedContent.sizeDelta = Vector2.zero;
+            pinnedScroll.viewport = pinnedViewport; pinnedScroll.content = pinnedContent;
             pinnedBar.gameObject.SetActive(false);
 
             var scrollRoot = Rect("Output", panel); Stretch(scrollRoot, Vector2.zero, Vector2.one, new Vector2(12, 90), new Vector2(-12, -86));
             scroll = scrollRoot.gameObject.AddComponent<ScrollRect>(); scroll.horizontal = false; scroll.movementType = ScrollRect.MovementType.Clamped;
-            var viewport = Rect("Viewport", scrollRoot); Stretch(viewport, Vector2.zero, Vector2.one, Vector2.zero, new Vector2(-12, 0));
-            viewport.gameObject.AddComponent<Image>().color = new Color(.018f, .023f, .032f, .62f);
+            var viewport = Rect("Viewport", scrollRoot); Stretch(viewport, Vector2.zero, Vector2.one, Vector2.zero, new Vector2(-10, 0));
+            Surface(viewport, new Color(.020f, .024f, .034f, .56f), 5);
             viewport.gameObject.AddComponent<RectMask2D>();
             emptyOutput = Chrome("EmptyOutput", viewport, "ze-help", 14);
             emptyOutput.alignment = TextAnchor.MiddleCenter; emptyOutput.color = MutedColor;
             Stretch(emptyOutput.rectTransform, Vector2.zero, Vector2.one, new Vector2(16, 12), new Vector2(-16, -12));
             outputContent = Rect("Content", viewport); Stretch(outputContent, new Vector2(0, 1), Vector2.one, Vector2.zero, Vector2.zero); outputContent.pivot = new Vector2(.5f, 1);
-            var layout = outputContent.gameObject.AddComponent<VerticalLayoutGroup>(); layout.spacing = 6; layout.padding = new RectOffset(12, 12, 10, 10);
+            var layout = outputContent.gameObject.AddComponent<VerticalLayoutGroup>(); layout.spacing = 6; layout.padding = new RectOffset(14, 14, 12, 12);
             layout.childControlHeight = layout.childControlWidth = true; layout.childForceExpandHeight = false;
             outputContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             scroll.viewport = viewport; scroll.content = outputContent;
-            var track = Rect("Scrollbar", scrollRoot); Stretch(track, new Vector2(1, 0), Vector2.one, new Vector2(-7, 2), new Vector2(-1, -2));
-            track.gameObject.AddComponent<Image>().color = SurfaceColor;
+            var track = Rect("Scrollbar", scrollRoot); Stretch(track, new Vector2(1, 0), Vector2.one, new Vector2(-4, 2), new Vector2(-1, -2));
+            track.gameObject.AddComponent<Image>().color = new Color(.12f, .13f, .15f, .35f);
             var handle = Rect("Handle", track); Stretch(handle, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            var handleImage = handle.gameObject.AddComponent<Image>(); handleImage.color = new Color(.26f, .35f, .44f);
+            var handleImage = handle.gameObject.AddComponent<Image>(); handleImage.color = new Color(.26f, .28f, .33f, .86f);
             var scrollbar = track.gameObject.AddComponent<Scrollbar>(); scrollbar.handleRect = handle; scrollbar.targetGraphic = handleImage;
             scrollbar.direction = Scrollbar.Direction.BottomToTop; scrollbar.navigation = new Navigation { mode = Navigation.Mode.None };
             scroll.verticalScrollbar = scrollbar; scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
-
             if (searchVisible) ApplyLogSearchVisibility(true);
+        }
 
-            var prompt = Chrome("Prompt", panel, ">", 18); prompt.color = AccentColor;
-            Stretch(prompt.rectTransform, Vector2.zero, Vector2.zero, new Vector2(12, 36), new Vector2(30, 74));
+        private void BuildTerminalInputArea()
+        {
+            promptLabel = Chrome("Prompt", panel, ">", 18); promptLabel.color = AccentColor;
+            Stretch(promptLabel.rectTransform, Vector2.zero, Vector2.zero, new Vector2(12, 36), new Vector2(30, 74));
             input = MakeInput(panel, "Input", "ze-help", fontSize, ConsoleLexer.MaximumLineLength);
             input.ShouldSwallowKeyEvent = ShouldSwallowCommandInputEvent;
             input.KeepActiveOnSubmit = true;
@@ -206,8 +263,8 @@ namespace ZeroEngine.Console.UI
                 retainedCaret = -1;
                 outputContent.anchoredPosition = retainedOutputPosition;
             }
-            var run = MakeIconButton(panel, "运行", ConsoleGlyph.Run, "执行命令 · Enter", new Vector2(1, 0), new Vector2(-94, 36), new Vector2(-56, 74), () => SubmitInput(input.text));
-            run.targetGraphic.color = SelectedColor;
+            runButton = MakeIconButton(panel, "运行", ConsoleGlyph.Run, "执行命令 · Enter", new Vector2(1, 0), new Vector2(-94, 36), new Vector2(-56, 74), () => SubmitInput(input.text));
+            runButton.targetGraphic.color = SelectedColor;
             cancelButton = MakeIconButton(panel, "取消", ConsoleGlyph.Stop, "取消当前执行", new Vector2(1, 0), new Vector2(-50, 36), new Vector2(-12, 74), () => host.Session.CancelCurrent());
             cancelIcon = cancelButton.GetComponentInChildren<ConsoleIcon>();
             RefreshActivityState();
@@ -221,15 +278,19 @@ namespace ZeroEngine.Console.UI
             Stretch(commandHint.Root, Vector2.zero, new Vector2(1, 0), new Vector2(12, 84), new Vector2(-12, 84 + commandHint.Height));
 
             completions = Rect("Completions", panel); Stretch(completions, Vector2.zero, new Vector2(1, 0), new Vector2(12, 90), new Vector2(-12, 330));
-            Surface(completions, new Color(.065f, .078f, .105f, .96f), 6);
+            var compSurface = Surface(completions, new Color(.058f, .064f, .082f, 1f), 6);
+            compSurface.BorderWidth = 1f;
+            compSurface.BorderColor = PanelBorderColor;
             completionList = Rect("Choices", completions); Stretch(completionList, Vector2.zero, Vector2.one, new Vector2(6, 4), new Vector2(-6, -4));
             var completionLayout = completionList.gameObject.AddComponent<VerticalLayoutGroup>(); completionLayout.childControlHeight = completionLayout.childControlWidth = true; completionLayout.childForceExpandHeight = false;
             completions.gameObject.SetActive(false);
+        }
 
+        private void BuildResizeGrip()
+        {
             resizeGrip = Rect("ResizeGrip", panel);
             Stretch(resizeGrip, new Vector2(1, 0), new Vector2(1, 0), new Vector2(-20, 2), new Vector2(-2, 20));
-            var resizeHit = resizeGrip.gameObject.AddComponent<Image>();
-            resizeHit.color = new Color(0, 0, 0, 0);
+            resizeGrip.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
             var resizeIcon = Icon("ResizeIcon", resizeGrip, ConsoleGlyph.Resize);
             resizeIcon.color = MutedColor;
             Stretch(resizeIcon.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
@@ -238,11 +299,6 @@ namespace ZeroEngine.Console.UI
             resizeHandle.Resized = OnPanelResized;
             resizeHandle.ResizeEnded = SavePreferences;
             Hint(resizeGrip.gameObject, "拖动调整窗口大小");
-
-            RefreshMaximizeButton();
-            RebuildPinnedChips();
-            RefreshPinButton();
-            UpdateCopyHintMessage();
         }
 
         private void EnsureCompletionNavigation()
@@ -277,6 +333,11 @@ namespace ZeroEngine.Console.UI
 
         private void ReleaseView()
         {
+            ReleaseVisualViewReferences();
+            backdropBlur?.Dispose();
+            backdropBlur = null;
+            backdropRefreshPending = false;
+            panelBackdrop = panelGlassTint = null;
             if (view) Destroy(view);
             view = null;
             fonts?.Dispose();
@@ -284,9 +345,9 @@ namespace ZeroEngine.Console.UI
             viewFont = null;
             input = logSearch = null;
             scroll = null;
-            panel = outputContent = completions = completionList = searchRow = confirmationRow = actionHint = actionHintTarget = pinnedBar = pinnedContent = statusToast = resizeGrip = null;
-            completionCaption = fontSizeLabel = emptyOutput = keyboardHint = titleBadge = actionHintLabel = confirmationMessage = filterButtonLabel = statusToastLabel = null;
-            clearButton = copyButton = fontSmallerButton = fontLargerButton = cancelButton = followButton = maximizeButton = searchButton = clearSearchButton = confirmButton = pinButton = filterButton = null;
+            panel = outputContent = completions = completionList = searchRow = confirmationRow = actionHint = actionHintTarget = pinnedBar = pinnedContent = statusToast = resizeGrip = modeSwitcherRoot = null;
+            completionCaption = fontSizeLabel = emptyOutput = keyboardHint = titleBadge = promptLabel = actionHintLabel = confirmationMessage = filterButtonLabel = statusToastLabel = null;
+            clearButton = copyButton = fontSmallerButton = fontLargerButton = runButton = cancelButton = followButton = maximizeButton = searchButton = clearSearchButton = confirmButton = pinButton = filterButton = modeTerminalButton = modeQuickButton = modeCommandsButton = null;
             stateIcon = cancelIcon = followIcon = pinIcon = maximizeIcon = null;
             stateHint = followHint = copyHint = pinHint = filterHint = maximizeHint = null;
             compactToolbar = false;
@@ -317,79 +378,82 @@ namespace ZeroEngine.Console.UI
         {
             bool touch = Application.isMobilePlatform || TouchLayoutPreview;
             bool landscape = Screen.width >= Screen.height;
-            if (force || usingTouchLayout != touch || usingLandscapeLayout != landscape)
-            {
-                usingTouchLayout = touch;
-                usingLandscapeLayout = landscape;
-                keyboardHint.gameObject.SetActive(!touch);
-                var scaler = viewScaler;
-                scaler.referenceResolution = touch
-                    ? landscape ? new Vector2(854, 480) : new Vector2(480, 854)
-                    : new Vector2(1280, 720);
-                scaler.matchWidthOrHeight = touch ? 0 : .5f;
-            }
+            UpdateCanvasScalerIfNeeded(force, touch, landscape);
             var area = ((RectTransform)view.transform).rect.size;
             float scale = touch && area.y > area.x ? 1.2f : 1;
             var localScale = new Vector3(scale, scale, 1);
             if (panel.localScale != localScale) panel.localScale = localScale;
-            float keyboard = TestKeyboardHeightOverride.HasValue
-                ? Mathf.Max(0f, TestKeyboardHeightOverride.Value)
-                : (touch && TouchScreenKeyboard.visible ? TouchScreenKeyboard.area.height / viewCanvas.scaleFactor : 0);
-            Vector2 size;
-            Vector2 position;
-            if (isMaximized && !touch)
-            {
-                size = new Vector2(Mathf.Max(320f, (area.x - 32f) / scale),
-                    Mathf.Max(240f, (area.y - keyboard - 32f) / scale));
-                position = new Vector2(16f, 16f + keyboard);
-            }
-            else
-            {
-                size = new Vector2(Mathf.Min(preferredSize.x, Mathf.Max(0, area.x - 32) / scale),
-                    Mathf.Min(preferredSize.y, Mathf.Max(0, area.y - keyboard - 32) / scale));
-                if (hasCustomPosition && !touch)
-                {
-                    float maxX = Mathf.Max(16f, area.x - size.x * scale - 16f);
-                    float maxY = Mathf.Max(16f + keyboard, area.y - size.y * scale - 16f);
-                    position = new Vector2(
-                        Mathf.Clamp(customPosition.x, 16f, maxX),
-                        Mathf.Clamp(customPosition.y, 16f + keyboard, maxY));
-                    customPosition = position;
-                }
-                else
-                {
-                    position = new Vector2(16, 16 + keyboard);
-                }
-            }
+            float keyboard = ResolveSoftKeyboardHeight(touch);
+            ComputePanelGeometry(area, scale, keyboard, touch, out Vector2 size, out Vector2 position);
             if (resizeGrip) resizeGrip.gameObject.SetActive(!touch && !isMaximized);
             if (panel.anchoredPosition != position) panel.anchoredPosition = position;
             bool sizeChanged = panel.sizeDelta != size;
             if (sizeChanged) panel.sizeDelta = size;
+            UpdateBackdropUv(area);
+            LayoutModeSwitcher(size.x);
             LayoutToolbar(size.x, size.y);
             RefreshTitleBadge();
-            if (!IsOpen || !view || !panel) return;
-            if (sizeChanged || force)
+            if (!IsOpen || !view || !panel || (!sizeChanged && !force)) return;
+            ApplyPostLayoutForCurrentMode(size.x, size.y);
+        }
+
+        private void UpdateCanvasScalerIfNeeded(bool force, bool touch, bool landscape)
+        {
+            if (!force && usingTouchLayout == touch && usingLandscapeLayout == landscape) return;
+            usingTouchLayout = touch;
+            usingLandscapeLayout = landscape;
+            if (keyboardHint) keyboardHint.gameObject.SetActive(!touch && viewMode == ConsoleViewMode.Terminal);
+            viewScaler.referenceResolution = touch
+                ? landscape ? new Vector2(854, 480) : new Vector2(480, 854)
+                : new Vector2(1280, 720);
+            viewScaler.matchWidthOrHeight = touch ? 0 : .5f;
+        }
+
+        private float ResolveSoftKeyboardHeight(bool touch) =>
+            TestKeyboardHeightOverride.HasValue
+                ? Mathf.Max(0f, TestKeyboardHeightOverride.Value)
+                : (touch && TouchScreenKeyboard.visible ? TouchScreenKeyboard.area.height / viewCanvas.scaleFactor : 0);
+
+        private void ComputePanelGeometry(Vector2 area, float scale, float keyboard, bool touch, out Vector2 size, out Vector2 position)
+        {
+            if (isMaximized && !touch)
+            {
+                size = new Vector2(Mathf.Max(320f, (area.x - 32f) / scale), Mathf.Max(240f, (area.y - keyboard - 32f) / scale));
+                position = new Vector2(16f, 16f + keyboard);
+                return;
+            }
+            size = new Vector2(Mathf.Min(preferredSize.x, Mathf.Max(0, area.x - 32) / scale),
+                Mathf.Min(preferredSize.y, Mathf.Max(0, area.y - keyboard - 32) / scale));
+            if (hasCustomPosition && !touch)
+            {
+                float maxX = Mathf.Max(16f, area.x - size.x * scale - 16f);
+                float maxY = Mathf.Max(16f + keyboard, area.y - size.y * scale - 16f);
+                position = new Vector2(Mathf.Clamp(customPosition.x, 16f, maxX), Mathf.Clamp(customPosition.y, 16f + keyboard, maxY));
+                customPosition = position;
+            }
+            else position = new Vector2(16, 16 + keyboard);
+        }
+
+        private void ApplyPostLayoutForCurrentMode(float panelWidth, float panelHeight)
+        {
+            if (viewMode == ConsoleViewMode.Terminal)
             {
                 UpdatePinnedBarVisibility();
                 UpdateTopScrollOffsets();
                 UpdateHintLayout();
                 RefreshCompletions();
+                return;
             }
+            LayoutVisualViews(panelWidth, panelHeight);
         }
 
         private void LayoutToolbar(float panelWidth, float panelHeight)
         {
             if (!clearButton || !followButton || !filterButton) return;
-            bool hideToolbar = panelHeight < 248f;
-            compactVertical = hideToolbar;
-            clearButton.gameObject.SetActive(!hideToolbar);
-            copyButton.gameObject.SetActive(!hideToolbar);
-            fontSmallerButton.gameObject.SetActive(!hideToolbar);
-            fontLargerButton.gameObject.SetActive(!hideToolbar);
-            searchButton.gameObject.SetActive(!hideToolbar);
-            pinButton.gameObject.SetActive(!hideToolbar);
-            filterButton.gameObject.SetActive(!hideToolbar);
-            followButton.gameObject.SetActive(!hideToolbar);
+            bool inTerminal = viewMode == ConsoleViewMode.Terminal;
+            bool hideToolbar = !inTerminal || panelHeight < 248f;
+            compactVertical = inTerminal && panelHeight < 248f;
+            SetToolbarButtonsActive(!hideToolbar);
 
             bool compact = panelWidth < 460f;
             bool modeChanged = compact != compactToolbar;
@@ -397,18 +461,40 @@ namespace ZeroEngine.Console.UI
 
             if (hideToolbar)
             {
-                if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(false);
-                if (searchVisible)
-                {
-                    searchVisible = false;
-                    if (searchButton && searchButton.targetGraphic) searchButton.targetGraphic.color = SurfaceColor;
-                }
-                if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
+                CollapseToolbarAndSearch(inTerminal);
                 return;
             }
             bool showSearch = searchVisible && !searchRowYielded;
             if (searchRow && searchRow.gameObject.activeSelf != showSearch) searchRow.gameObject.SetActive(showSearch);
+            PositionToolbarButtons(compact, panelWidth);
+            if (modeChanged) RefreshFilterButton();
+        }
 
+        private void SetToolbarButtonsActive(bool active)
+        {
+            clearButton.gameObject.SetActive(active);
+            copyButton.gameObject.SetActive(active);
+            fontSmallerButton.gameObject.SetActive(active);
+            fontLargerButton.gameObject.SetActive(active);
+            searchButton.gameObject.SetActive(active);
+            pinButton.gameObject.SetActive(active);
+            filterButton.gameObject.SetActive(active);
+            followButton.gameObject.SetActive(active);
+        }
+
+        private void CollapseToolbarAndSearch(bool resetSearchFlag)
+        {
+            if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(false);
+            if (resetSearchFlag && searchVisible)
+            {
+                searchVisible = false;
+                if (searchButton) ApplyFlatButtonTint(searchButton, GhostButtonColor, new Color(.16f, .17f, .21f, .88f), new Color(.13f, .14f, .18f, .94f));
+            }
+            if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
+        }
+
+        private void PositionToolbarButtons(bool compact, float panelWidth)
+        {
             if (compact)
             {
                 Stretch((RectTransform)clearButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(10, -76), new Vector2(38, -44));
@@ -421,74 +507,71 @@ namespace ZeroEngine.Console.UI
                 float filterRight = Mathf.Max(246f, Mathf.Min(268f, panelWidth - 46f));
                 Stretch((RectTransform)filterButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(202, -76), new Vector2(filterRight, -44));
                 Stretch((RectTransform)followButton.transform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-38, -76), new Vector2(-10, -44));
+                return;
             }
-            else
-            {
-                Stretch((RectTransform)clearButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(12, -76), new Vector2(44, -44));
-                Stretch((RectTransform)copyButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(50, -76), new Vector2(82, -44));
-                Stretch((RectTransform)fontSmallerButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(98, -76), new Vector2(130, -44));
-                Stretch((RectTransform)fontLargerButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(136, -76), new Vector2(168, -44));
-                if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(true);
-                Stretch((RectTransform)searchButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(212, -76), new Vector2(244, -44));
-                Stretch((RectTransform)pinButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(250, -76), new Vector2(282, -44));
-                float filterRight = Mathf.Min(404f, panelWidth - 52f);
-                Stretch((RectTransform)filterButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(288, -76), new Vector2(Mathf.Max(344f, filterRight), -44));
-                Stretch((RectTransform)followButton.transform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-44, -76), new Vector2(-12, -44));
-            }
-
-            if (modeChanged) RefreshFilterButton();
+            Stretch((RectTransform)clearButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(14, -76), new Vector2(44, -48));
+            Stretch((RectTransform)copyButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(48, -76), new Vector2(78, -48));
+            Stretch((RectTransform)fontSmallerButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(92, -76), new Vector2(122, -48));
+            Stretch((RectTransform)fontLargerButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(126, -76), new Vector2(156, -48));
+            if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(true);
+            Stretch((RectTransform)searchButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(194, -76), new Vector2(224, -48));
+            Stretch((RectTransform)pinButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(228, -76), new Vector2(258, -48));
+            float fullFilterRight = Mathf.Min(368f, panelWidth - 52f);
+            Stretch((RectTransform)filterButton.transform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(268, -75), new Vector2(Mathf.Max(326f, fullFilterRight), -49));
+            Stretch((RectTransform)followButton.transform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-44, -76), new Vector2(-14, -48));
         }
 
         private void RefreshTitleBadge()
         {
-            if (!titleBadge) return;
-            var gate = host ? host.AccessGate : null;
-            var snap = gate != null ? gate.Current : ConsoleAccess.Current?.Current;
             if (!IsOpen || !view || !titleBadge || !panel) return;
-            bool narrow = panel && panel.sizeDelta.x < 420f;
-            string text = string.Empty;
-            Color color = new Color(.62f, .80f, 1f);
-            bool allowBadge = snap != null &&
-                snap.Source != ConsoleAccessSource.Editor &&
-                snap.Source != ConsoleAccessSource.DevelopmentBuild;
-            if (allowBadge)
-            {
-                bool isTainted = snap.IsTainted || (ExternalTaintProvider != null && ExternalTaintProvider());
-                if (isTainted)
-                {
-                    text = narrow ? "· 禁榜" : "· 已禁榜/成就";
-                    color = new Color(1f, .74f, .38f);
-                }
-                else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && snap.CanOpenConsole && !string.IsNullOrEmpty(snap.ChannelName))
-                {
-                    text = narrow ? "· QA" : "· " + snap.ChannelName;
-                }
-            }
+            bool narrow = panel.sizeDelta.x < 420f;
+            ResolveTitleBadgeContent(narrow, out string text, out Color color);
             bool visible = !string.IsNullOrEmpty(text);
-            if (lastTitleBadgeInitialized &&
-                lastTitleBadgeVisible == visible &&
-                lastTitleBadgeNarrow == narrow &&
-                string.Equals(lastTitleBadgeText, text, StringComparison.Ordinal) &&
-                lastTitleBadgeColor == color)
-            {
+            if (lastTitleBadgeInitialized && lastTitleBadgeVisible == visible && lastTitleBadgeNarrow == narrow &&
+                string.Equals(lastTitleBadgeText, text, StringComparison.Ordinal) && lastTitleBadgeColor == color)
                 return;
-            }
             lastTitleBadgeInitialized = true;
             lastTitleBadgeVisible = visible;
             lastTitleBadgeNarrow = narrow;
             lastTitleBadgeText = text;
             lastTitleBadgeColor = color;
+            PositionTitleBadgeAndToast(visible, narrow, text, color);
+        }
+
+        private void ResolveTitleBadgeContent(bool narrow, out string text, out Color color)
+        {
+            text = string.Empty;
+            color = new Color(.62f, .80f, 1f);
+            var gate = host ? host.AccessGate : null;
+            var snap = gate != null ? gate.Current : ConsoleAccess.Current?.Current;
+            if (snap == null || snap.Source == ConsoleAccessSource.Editor || snap.Source == ConsoleAccessSource.DevelopmentBuild)
+                return;
+            bool isTainted = snap.IsTainted || (ExternalTaintProvider != null && ExternalTaintProvider());
+            if (isTainted)
+            {
+                text = narrow ? "· 禁榜" : "· 已禁榜/成就";
+                color = new Color(1f, .74f, .38f);
+            }
+            else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && snap.CanOpenConsole && !string.IsNullOrEmpty(snap.ChannelName))
+            {
+                text = narrow ? "· QA" : "· " + snap.ChannelName;
+            }
+        }
+
+        private void PositionTitleBadgeAndToast(bool visible, bool narrow, string text, Color color)
+        {
             if (titleBadge.gameObject.activeSelf != visible) titleBadge.gameObject.SetActive(visible);
+            float baseLeft = modeSwitcherRoot && modeSwitcherRoot.gameObject.activeSelf ? modeSwitcherRoot.offsetMax.x + 8f : 128f;
             if (visible)
             {
                 titleBadge.text = text;
                 titleBadge.color = color;
                 Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
-                    new Vector2(128, -37), new Vector2(narrow ? 178 : 224, -9));
+                    new Vector2(baseLeft, -37), new Vector2(baseLeft + (narrow ? 54f : 96f), -9));
             }
             if (statusToast)
             {
-                float toastLeft = visible ? (narrow ? 182f : 226f) : 136f;
+                float toastLeft = visible ? baseLeft + (narrow ? 58f : 100f) : baseLeft + 2f;
                 Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(toastLeft, -34), new Vector2(-120, -10));
             }
         }
@@ -497,7 +580,8 @@ namespace ZeroEngine.Console.UI
         {
             if (!maximizeButton || !maximizeIcon || !maximizeHint) return;
             maximizeIcon.Glyph = isMaximized ? ConsoleGlyph.Restore : ConsoleGlyph.Maximize;
-            maximizeButton.targetGraphic.color = isMaximized ? SelectedColor : SurfaceColor;
+            ApplyFlatButtonTint(maximizeButton, isMaximized ? ActivePillColor : GhostButtonColor, new Color(.18f, .20f, .25f, .92f), new Color(.14f, .15f, .20f, .96f));
+            maximizeIcon.color = isMaximized ? AccentColor : new Color(.74f, .77f, .84f);
             maximizeHint.Message = isMaximized ? "还原窗口大小" : "最大化控制台";
             if (resizeGrip) resizeGrip.gameObject.SetActive(!usingTouchLayout && !isMaximized);
             if (actionHintTarget == maximizeHint.transform)
@@ -626,8 +710,8 @@ namespace ZeroEngine.Console.UI
             }
             bool pinned = !string.IsNullOrEmpty(candidate) && FindPinnedIndex(candidate) >= 0;
             pinIcon.Glyph = pinned ? ConsoleGlyph.Pinned : ConsoleGlyph.Pin;
-            pinIcon.color = pinned ? new Color(.98f, .82f, .42f) : new Color(.78f, .82f, .89f);
-            pinButton.targetGraphic.color = pinned ? SelectedColor : SurfaceColor;
+            pinIcon.color = pinned ? new Color(.95f, .78f, .38f) : new Color(.74f, .77f, .84f);
+            ApplyFlatButtonTint(pinButton, pinned ? ActivePillColor : GhostButtonColor, new Color(.18f, .20f, .25f, .92f), new Color(.14f, .15f, .20f, .96f));
             pinHint.Message = pinned ? "取消收藏当前命令" : "收藏当前或最近命令";
         }
 
@@ -650,10 +734,10 @@ namespace ZeroEngine.Console.UI
                 string capturedCmd = entry.Command;
                 var chip = MakeButton(pinnedContent, "PinnedChip_" + i, text, new Vector2(0, 0.5f),
                     new Vector2(cursorX, -chipHeight * 0.5f), new Vector2(cursorX + width, chipHeight * 0.5f),
-                    () => _ = TryInteractiveSubmit(capturedCmd, clearDraft: false), 12);
-                chip.targetGraphic.color = new Color(.14f, .18f, .25f, .92f);
+                    () => _ = TryInteractiveSubmit(capturedCmd, clearDraft: false), 11);
+                chip.targetGraphic.color = SurfaceColor;
                 var chipText = chip.GetComponentInChildren<Text>(true);
-                chipText.color = new Color(.84f, .91f, 1f);
+                chipText.color = TextColor;
                 Hint(chip.gameObject, capturedCmd + " · 点击执行 · 右键取消收藏");
                 var rightClick = chip.gameObject.AddComponent<ConsolePinChipRightClick>();
                 rightClick.RightClicked = () => UnpinCommand(capturedCmd);
@@ -667,35 +751,40 @@ namespace ZeroEngine.Console.UI
         private void UpdatePinnedBarVisibility()
         {
             if (!pinnedBar || !pinnedContent) return;
+            if (HideTopBarsOutsideTerminal()) return;
             float panelHeight = panel ? panel.sizeDelta.y : preferredSize.y;
-            bool hasPopupChoices = (shownPrompt != null && shownPrompt.Options.Count > 0) ||
-                (currentCompletions != null && currentCompletions.Items.Count > 0);
-            int choiceCount = shownPrompt != null && shownPrompt.Options.Count > 0
-                ? shownPrompt.Options.Count
-                : (currentCompletions?.Items.Count ?? 0);
+            int choiceCount = GetActivePopupChoiceCount();
+            bool hasPopupChoices = choiceCount > 0;
             float navChrome = choiceCount > 1 ? 32f : 8f;
             float rowHeight = fontSize + 10;
             float popupReserve = hasPopupChoices ? (navChrome + rowHeight + 12f) : 48f;
 
-            // R3-I1: When popup choices cannot fit below an open search row, yield searchRow cleanly so
-            // completion navigation never overlaps the search input.
-            bool yieldSearch = !compactVertical && searchVisible && hasPopupChoices &&
+            // R3-I1: Yield searchRow cleanly when popup choices cannot fit below an open search row.
+            searchRowYielded = !compactVertical && searchVisible && hasPopupChoices &&
                 (panelHeight - 126f - (94f + HintHeight) < navChrome + rowHeight);
-            searchRowYielded = yieldSearch;
-            if (searchRow)
-            {
-                bool showSearch = !compactVertical && searchVisible && !yieldSearch;
-                if (searchRow.gameObject.activeSelf != showSearch) searchRow.gameObject.SetActive(showSearch);
-            }
+            bool effectiveSearch = !compactVertical && searchVisible && !searchRowYielded;
+            if (searchRow && searchRow.gameObject.activeSelf != effectiveSearch) searchRow.gameObject.SetActive(effectiveSearch);
 
-            bool effectiveSearch = !compactVertical && searchVisible && !yieldSearch;
             float baseChromeTop = compactVertical ? 42f : (effectiveSearch ? 126f : 86f);
-            float minHeightForPins = baseChromeTop + 36f + 94f + HintHeight + popupReserve;
-            bool show = !compactVertical && pinnedEntries.Count > 0 && panelHeight >= minHeightForPins;
+            bool show = !compactVertical && pinnedEntries.Count > 0 && panelHeight >= baseChromeTop + 36f + 94f + HintHeight + popupReserve;
             pinnedBarVisible = show;
             if (pinnedBar.gameObject.activeSelf != show) pinnedBar.gameObject.SetActive(show);
             UpdateTopScrollOffsets();
         }
+
+        private bool HideTopBarsOutsideTerminal()
+        {
+            if (viewMode == ConsoleViewMode.Terminal) return false;
+            pinnedBarVisible = false;
+            if (pinnedBar.gameObject.activeSelf) pinnedBar.gameObject.SetActive(false);
+            if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
+            return true;
+        }
+
+        private int GetActivePopupChoiceCount() =>
+            shownPrompt != null && shownPrompt.Options.Count > 0
+                ? shownPrompt.Options.Count
+                : (currentCompletions?.Items.Count ?? 0);
 
         private static float EstimateChipWidth(string text)
         {
@@ -766,6 +855,11 @@ namespace ZeroEngine.Console.UI
 
         private void UpdateTopScrollOffsets()
         {
+            if (viewMode != ConsoleViewMode.Terminal)
+            {
+                if (scroll && scroll.gameObject.activeSelf) scroll.gameObject.SetActive(false);
+                return;
+            }
             float pinOffset = PinnedBarOffset;
             if (searchRow)
                 Stretch(searchRow, new Vector2(0, 1), Vector2.one, new Vector2(12, -118 - pinOffset), new Vector2(-12, -86 - pinOffset));
@@ -810,6 +904,8 @@ namespace ZeroEngine.Console.UI
             shownPrompt = request;
             if (request != null)
             {
+                if (viewMode != ConsoleViewMode.Terminal)
+                    SetViewMode(ConsoleViewMode.Terminal);
                 CancelCompletion();
                 EnsureConfirmationRow();
                 confirmationMessage.text = request.Message;
@@ -865,7 +961,8 @@ namespace ZeroEngine.Console.UI
         {
             followIcon.Glyph = followOutput ? ConsoleGlyph.Follow : ConsoleGlyph.FollowPaused;
             followHint.Message = followOutput ? "自动跟随新日志：开 · 点击暂停" : "自动跟随新日志：关 · 点击恢复";
-            followButton.targetGraphic.color = followOutput ? SelectedColor : SurfaceColor;
+            ApplyFlatButtonTint(followButton, followOutput ? ActivePillColor : GhostButtonColor, new Color(.18f, .20f, .25f, .92f), new Color(.14f, .15f, .20f, .96f));
+            followIcon.color = followOutput ? AccentColor : MutedColor;
             if (actionHintTarget == followHint.transform) ShowActionHint((RectTransform)followHint.transform, followHint.Message);
         }
 
@@ -915,6 +1012,11 @@ namespace ZeroEngine.Console.UI
         private void HideActionHint(RectTransform target)
         {
             if (actionHintTarget != target) return;
+            ClearActionHint();
+        }
+
+        private void ClearActionHint()
+        {
             actionHintTarget = null;
             if (actionHint) actionHint.gameObject.SetActive(false);
         }
@@ -1005,14 +1107,16 @@ namespace ZeroEngine.Console.UI
                 SetOutputQuery(outputQuery);
             }
             if (searchRow) searchRow.gameObject.SetActive(visible && !compactVertical && !searchRowYielded);
-            searchButton.targetGraphic.color = visible ? SelectedColor : SurfaceColor;
+            ApplyFlatButtonTint(searchButton, visible ? ActivePillColor : GhostButtonColor, new Color(.18f, .20f, .25f, .92f), new Color(.14f, .15f, .20f, .96f));
+            var searchIcon = searchButton.GetComponentInChildren<ConsoleIcon>();
+            if (searchIcon) searchIcon.color = visible ? AccentColor : new Color(.74f, .77f, .84f);
             UpdatePinnedBarVisibility();
             UpdateTopScrollOffsets();
         }
 
         private void FocusInputAfterAction()
         {
-            if (!IsOpen || !input) return;
+            if (!IsOpen || !input || viewMode != ConsoleViewMode.Terminal) return;
             var events = UnityEngine.EventSystems.EventSystem.current;
             var target = logSearch && events && events.currentSelectedGameObject == logSearch.gameObject ? logSearch : input;
             target.ActivateInputField();
@@ -1030,11 +1134,13 @@ namespace ZeroEngine.Console.UI
         private ConsoleInputField MakeInput(Transform parent, string name, string placeholder, int size, int limit)
         {
             var rect = Rect(name, parent);
-            var background = Surface(rect, SurfaceColor, 5);
+            var background = Surface(rect, InputSurfaceColor, 5);
+            background.BorderWidth = 1f;
+            background.BorderColor = DividerColor;
             var field = rect.gameObject.AddComponent<ConsoleInputField>();
             field.targetGraphic = background; field.characterLimit = limit;
             field.customCaretColor = true; field.caretColor = AccentColor;
-            field.selectionColor = new Color(.32f, .42f, .60f, .50f);
+            field.selectionColor = new Color(.35f, .42f, .72f, .42f);
             var value = Text("Text", rect, ""); value.fontSize = size; value.alignment = TextAnchor.MiddleLeft;
             Stretch(value.rectTransform, Vector2.zero, Vector2.one, new Vector2(10, 3), new Vector2(-10, -3));
             field.textComponent = value;
@@ -1094,6 +1200,55 @@ namespace ZeroEngine.Console.UI
         { var result = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>(); result.SetParent(parent, false); return result; }
         private static void Stretch(RectTransform rect, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)
         { rect.anchorMin = min; rect.anchorMax = max; rect.offsetMin = offsetMin; rect.offsetMax = offsetMax; }
+
+        public void RefreshBackdropBlur(Camera sourceCamera = null)
+        {
+            if (!IsOpen || !view || !panelBackdrop || !panelGlassTint) return;
+            if (!BackdropBlurEnabled)
+            {
+                ReleaseBackdropBlurTextures();
+                return;
+            }
+            backdropBlur ??= new ConsoleBackdropBlur();
+            var area = ((RectTransform)view.transform).rect.size;
+            float aspect = area.x > 1f && area.y > 1f ? area.x / area.y : 0f;
+            bool captured = backdropBlur.TryCapture(sourceCamera, aspect);
+            panelBackdrop.BackdropTexture = captured ? backdropBlur.Texture : null;
+            panelBackdrop.color = captured ? Color.white : GhostButtonColor;
+            panelGlassTint.color = captured ? PanelFillColor : PanelFallbackFillColor;
+            UpdateBackdropUv(area);
+        }
+
+        private void ReleaseBackdropBlurTextures()
+        {
+            backdropRefreshPending = false;
+            backdropBlur?.ReleaseTextures();
+            if (panelBackdrop) { panelBackdrop.BackdropTexture = null; panelBackdrop.color = GhostButtonColor; }
+            if (panelGlassTint) panelGlassTint.color = PanelFallbackFillColor;
+        }
+
+        private void ConsumePendingBackdropRefresh()
+        {
+            if (!backdropRefreshPending) return;
+            backdropRefreshPending = false;
+            RefreshBackdropBlur();
+        }
+
+        private void UpdateBackdropUv(Vector2 area)
+        {
+            if (!panelBackdrop || !panelBackdrop.BackdropTexture || !panel || area.x <= 1f || area.y <= 1f) return;
+            float scale = panel.localScale.x > 0.01f ? panel.localScale.x : 1f;
+            float xMin = Mathf.Clamp01(panel.anchoredPosition.x / area.x);
+            float yMin = Mathf.Clamp01(panel.anchoredPosition.y / area.y);
+            float xMax = Mathf.Clamp01((panel.anchoredPosition.x + panel.sizeDelta.x * scale) / area.x);
+            float yMax = Mathf.Clamp01((panel.anchoredPosition.y + panel.sizeDelta.y * scale) / area.y);
+            var next = UnityEngine.Rect.MinMaxRect(xMin, yMin, xMax, yMax);
+            if (panelBackdrop.BackdropUvRect != next)
+            {
+                panelBackdrop.BackdropUvRect = next;
+                panelBackdrop.SetVerticesDirty();
+            }
+        }
     }
 
     internal sealed class ConsoleInputField : InputField

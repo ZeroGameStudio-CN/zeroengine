@@ -28,6 +28,7 @@ namespace ZeroEngine.Console.Unity
         private int enabledThread;
         public ConsoleRegistry Registry { get; private set; }
         public ConsoleSession Session { get; private set; }
+        public ConsoleQuickPanelRegistry QuickPanels { get; } = new ConsoleQuickPanelRegistry();
         public ConsoleStartupMode StartupMode { get => startupMode; set => startupMode = value; }
         public Func<ConsoleCaller> CallerFactory { get; set; }
         public IConsoleAccessGate AccessGate => boundAccessGate ?? ConsoleAccess.Current;
@@ -210,6 +211,12 @@ namespace ZeroEngine.Console.Unity
             if (Session == null) throw new InvalidOperationException("Unity Console host is disabled.");
             return Session.Snapshots.Register(provider, canAccess);
         }
+
+        public IDisposable RegisterQuickTab(string module, ConsoleQuickTab tab) =>
+            QuickPanels.RegisterTab(module, tab);
+
+        public IDisposable RegisterQuickTabs(string module, IEnumerable<ConsoleQuickTab> tabs) =>
+            QuickPanels.RegisterTabs(module, tabs);
 
         /// <summary>
         /// Compatibility entry point. In Release builds, cannot independently grant access;

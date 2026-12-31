@@ -27,6 +27,7 @@
     <Compile Include="../../Runtime/Core/ConsoleSnapshots.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValueFormatter.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValues.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleVisualModel.cs" />
     <Compile Include="../../Runtime/Core/Security/Ed25519Verifier.cs" />
     <Compile Include="../../Runtime/Core/Security/SignedQaTicket.cs" />
     <Compile Include="../../Runtime/Core/Security/ConsoleAccessPolicy.cs" />

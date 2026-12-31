@@ -146,6 +146,7 @@ namespace ZeroEngine.Console
         public bool IsMaximized;
         public bool HasCustomizedPins;
         public int OutputLevelFilter;
+        public int ActiveViewMode;
         public List<string> History = new List<string>();
         public List<string> PinnedCommands = new List<string>();
         public List<ConsolePinnedCommand> PinnedEntries = new List<ConsolePinnedCommand>();
@@ -170,6 +171,7 @@ namespace ZeroEngine.Console
                 IsMaximized = IsMaximized,
                 HasCustomizedPins = HasCustomizedPins,
                 OutputLevelFilter = OutputLevelFilter,
+                ActiveViewMode = ActiveViewMode,
                 History = History != null ? new List<string>(History) : new List<string>(),
                 PinnedCommands = PinnedCommands != null ? new List<string>(PinnedCommands) : new List<string>(),
                 PinnedEntries = clonedEntries
@@ -178,19 +180,33 @@ namespace ZeroEngine.Console
 
         public void Normalize()
         {
-            int originalSchema = SchemaVersion;
+            NormalizeScalars();
+            History = NormalizeLines(History, MaxPersistedHistory, deduplicateConsecutiveOnly: true);
+
+            var normalizedEntries = NormalizePinnedEntries();
+            if (normalizedEntries.Count > MaxPinnedCommands)
+                normalizedEntries.RemoveRange(0, normalizedEntries.Count - MaxPinnedCommands);
+
+            PinnedEntries = normalizedEntries;
+            PinnedCommands = new List<string>(normalizedEntries.Count);
+            for (int i = 0; i < normalizedEntries.Count; i++)
+                PinnedCommands.Add(normalizedEntries[i].ToLegacyString());
+        }
+
+        private void NormalizeScalars()
+        {
             SchemaVersion = CurrentSchemaVersion;
             FontSize = Math.Max(12, Math.Min(28, FontSize <= 0 ? 16 : FontSize));
             if (float.IsNaN(PanelWidth) || float.IsInfinity(PanelWidth) || PanelWidth < MinPanelWidth) PanelWidth = DefaultPanelWidth;
             if (float.IsNaN(PanelHeight) || float.IsInfinity(PanelHeight) || PanelHeight < MinPanelHeight) PanelHeight = DefaultPanelHeight;
             if (float.IsNaN(PanelX) || float.IsInfinity(PanelX)) { HasCustomPosition = false; PanelX = 16f; }
             if (float.IsNaN(PanelY) || float.IsInfinity(PanelY)) { HasCustomPosition = false; PanelY = 16f; }
-            if (OutputLevelFilter < 0 || OutputLevelFilter > (int)ConsoleOutputLevelFilter.ErrorsOnly)
-                OutputLevelFilter = 0;
+            if (OutputLevelFilter < 0 || OutputLevelFilter > (int)ConsoleOutputLevelFilter.ErrorsOnly) OutputLevelFilter = 0;
+            if (ActiveViewMode < 0 || ActiveViewMode > (int)ConsoleViewMode.Commands) ActiveViewMode = 0;
+        }
 
-            History = NormalizeLines(History, MaxPersistedHistory, deduplicateConsecutiveOnly: true);
-
-            // Migrate legacy v1 PinnedCommands into structured PinnedEntries when PinnedEntries is absent.
+        private List<ConsolePinnedCommand> NormalizePinnedEntries()
+        {
             var normalizedEntries = new List<ConsolePinnedCommand>();
             var seenCommands = new HashSet<string>(StringComparer.Ordinal);
             if (PinnedEntries != null && PinnedEntries.Count > 0)
@@ -200,8 +216,7 @@ namespace ZeroEngine.Console
                     var item = PinnedEntries[i];
                     if (item == null || string.IsNullOrWhiteSpace(item.Command)) continue;
                     string cmd = item.Command.Trim();
-                    if (cmd.Length > ConsoleLexer.MaximumLineLength) continue;
-                    if (!seenCommands.Add(cmd)) continue;
+                    if (cmd.Length > ConsoleLexer.MaximumLineLength || !seenCommands.Add(cmd)) continue;
                     string lbl = (item.Label ?? string.Empty).Trim();
                     if (lbl.Length > 64) lbl = lbl.Substring(0, 64);
                     normalizedEntries.Add(new ConsolePinnedCommand(lbl, cmd));
@@ -218,14 +233,7 @@ namespace ZeroEngine.Console
                 if (normalizedEntries.Count > 0)
                     HasCustomizedPins = true;
             }
-
-            if (normalizedEntries.Count > MaxPinnedCommands)
-                normalizedEntries.RemoveRange(0, normalizedEntries.Count - MaxPinnedCommands);
-
-            PinnedEntries = normalizedEntries;
-            PinnedCommands = new List<string>(normalizedEntries.Count);
-            for (int i = 0; i < normalizedEntries.Count; i++)
-                PinnedCommands.Add(normalizedEntries[i].ToLegacyString());
+            return normalizedEntries;
         }
 
         private static List<string> NormalizeLines(List<string> source, int capacity, bool deduplicateConsecutiveOnly)

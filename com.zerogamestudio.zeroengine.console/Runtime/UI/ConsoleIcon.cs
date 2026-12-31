@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Console.UI
 {
-    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search, Pin, Pinned, Filter, Resize, Maximize, Restore }
+    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search, Pin, Pinned, Filter, Resize, Maximize, Restore, Grid, Sliders, Refresh }
 
     [DisallowMultipleComponent, RequireComponent(typeof(CanvasRenderer))]
     internal sealed class ConsoleIcon : UnityEngine.UI.MaskableGraphic
@@ -25,37 +25,51 @@ namespace ZeroEngine.Console.UI
             if (scale <= 0) return;
             origin = bounds.center - new Vector2(12, 12) * scale;
             vertexColor = color;
+            if (TryPopulatePrimaryGlyph(mesh)) return;
+            PopulateSecondaryGlyph(mesh);
+        }
+
+        private bool TryPopulatePrimaryGlyph(UnityEngine.UI.VertexHelper mesh)
+        {
             switch (glyph)
             {
                 case ConsoleGlyph.Terminal:
-                    Line(mesh, 5, 17, 10, 12); Line(mesh, 10, 12, 5, 7); Line(mesh, 12, 7, 19, 7); break;
+                    Line(mesh, 5, 17, 10, 12); Line(mesh, 10, 12, 5, 7); Line(mesh, 12, 7, 19, 7); return true;
                 case ConsoleGlyph.Clear:
                     Line(mesh, 6, 17, 18, 17); Line(mesh, 10, 20, 14, 20);
                     Line(mesh, 8, 15, 9, 5); Line(mesh, 9, 5, 15, 5); Line(mesh, 15, 5, 16, 15);
-                    Line(mesh, 11, 13, 11, 8); Line(mesh, 13, 13, 13, 8); break;
+                    Line(mesh, 11, 13, 11, 8); Line(mesh, 13, 13, 13, 8); return true;
                 case ConsoleGlyph.Copy:
                     Line(mesh, 14, 19, 6, 19); Line(mesh, 6, 19, 6, 8); Line(mesh, 6, 8, 8, 8);
-                    Box(mesh, 10, 4, 19, 15); break;
+                    Box(mesh, 10, 4, 19, 15); return true;
                 case ConsoleGlyph.FontSmaller:
                 case ConsoleGlyph.FontLarger:
                     Line(mesh, 4, 6, 9, 18); Line(mesh, 9, 18, 14, 6); Line(mesh, 6, 10, 12, 10);
                     Line(mesh, 17, 12, 23, 12);
                     if (glyph == ConsoleGlyph.FontLarger) Line(mesh, 20, 9, 20, 15);
-                    break;
+                    return true;
                 case ConsoleGlyph.Follow:
                     Line(mesh, 12, 20, 12, 8); Line(mesh, 8, 12, 12, 8); Line(mesh, 12, 8, 16, 12);
-                    Line(mesh, 6, 4, 18, 4); break;
+                    Line(mesh, 6, 4, 18, 4); return true;
                 case ConsoleGlyph.FollowPaused:
-                    Line(mesh, 9, 6, 9, 18); Line(mesh, 15, 6, 15, 18); break;
+                    Line(mesh, 9, 6, 9, 18); Line(mesh, 15, 6, 15, 18); return true;
                 case ConsoleGlyph.Run:
-                    Triangle(mesh, new Vector2(8, 5), new Vector2(19, 12), new Vector2(8, 19)); break;
-                case ConsoleGlyph.Stop: Box(mesh, 6, 6, 18, 18); break;
+                    Triangle(mesh, new Vector2(8, 5), new Vector2(19, 12), new Vector2(8, 19)); return true;
+                case ConsoleGlyph.Stop: Box(mesh, 6, 6, 18, 18); return true;
                 case ConsoleGlyph.Close:
-                    Line(mesh, 7, 7, 17, 17); Line(mesh, 7, 17, 17, 7); break;
+                    Line(mesh, 7, 7, 17, 17); Line(mesh, 7, 17, 17, 7); return true;
                 case ConsoleGlyph.Up:
-                    Line(mesh, 7, 9, 12, 14); Line(mesh, 12, 14, 17, 9); break;
+                    Line(mesh, 7, 9, 12, 14); Line(mesh, 12, 14, 17, 9); return true;
                 case ConsoleGlyph.Down:
-                    Line(mesh, 7, 15, 12, 10); Line(mesh, 12, 10, 17, 15); break;
+                    Line(mesh, 7, 15, 12, 10); Line(mesh, 12, 10, 17, 15); return true;
+                default: return false;
+            }
+        }
+
+        private void PopulateSecondaryGlyph(UnityEngine.UI.VertexHelper mesh)
+        {
+            switch (glyph)
+            {
                 case ConsoleGlyph.Ready: Disc(mesh, new Vector2(12, 12), 4); break;
                 case ConsoleGlyph.Running:
                     Ring(mesh, new Vector2(12, 12), 8); Line(mesh, 12, 12, 12, 17); Line(mesh, 12, 12, 16, 10); break;
@@ -79,6 +93,16 @@ namespace ZeroEngine.Console.UI
                     Box(mesh, 6, 6, 15, 15);
                     Line(mesh, 9, 15, 9, 18); Line(mesh, 9, 18, 18, 18);
                     Line(mesh, 18, 18, 18, 9); Line(mesh, 18, 9, 15, 9); break;
+                case ConsoleGlyph.Grid:
+                    Box(mesh, 5, 13, 10, 18); Box(mesh, 14, 13, 19, 18);
+                    Box(mesh, 5, 5, 10, 10); Box(mesh, 14, 5, 19, 10); break;
+                case ConsoleGlyph.Sliders:
+                    Line(mesh, 5, 17, 19, 17); Disc(mesh, new Vector2(9, 17), 2.1f);
+                    Line(mesh, 5, 12, 19, 12); Disc(mesh, new Vector2(15, 12), 2.1f);
+                    Line(mesh, 5, 7, 19, 7); Disc(mesh, new Vector2(11, 7), 2.1f); break;
+                case ConsoleGlyph.Refresh:
+                    Ring(mesh, new Vector2(12, 12), 6.2f);
+                    Triangle(mesh, new Vector2(17, 19), new Vector2(20, 13), new Vector2(14, 15)); break;
             }
         }
 

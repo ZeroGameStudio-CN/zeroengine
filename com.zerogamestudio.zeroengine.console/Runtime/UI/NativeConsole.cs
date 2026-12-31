@@ -89,7 +89,13 @@ namespace ZeroEngine.Console.UI
         private bool threeFingerTapEnabled = true;
         private bool threeFingerLatch;
         private float toastHideAt;
+        private ConsoleViewMode viewMode = ConsoleViewMode.Terminal;
+        private string lastExecutedCommandLine = string.Empty;
+        private string lastExecutedSummary = string.Empty;
+        private ConsoleResultStatus lastExecutedStatus = ConsoleResultStatus.Succeeded;
+        private bool hasLastExecution;
         public bool IsOpen { get; private set; }
+        public ConsoleViewMode ViewMode => viewMode;
         public string BackendId => "native";
         public bool KeyboardShortcutEnabled { get; set; } = true;
         public bool SwallowBackQuoteToggle { get; set; } = true;
@@ -115,10 +121,78 @@ namespace ZeroEngine.Console.UI
         }
         public IReadOnlyList<string> PinnedCommands => pinnedCommandsView;
         public IReadOnlyList<ConsolePinnedCommand> PinnedEntries => pinnedEntries;
+        public IReadOnlyList<ConsoleQuickTab> QuickTabs => host ? host.QuickPanels.GetTabs() : Array.Empty<ConsoleQuickTab>();
+        public bool BackdropBlurEnabled { get; set; } = true;
         public Func<IDisposable> AcquireInputIsolation { get; set; }
         public Func<Font> FontProvider { get; set; }
         public Action<string> CopyToClipboard { get; set; }
         public event Action<bool> OpenChanged;
+        public event Action<ConsoleViewMode> ViewModeChanged;
+
+        public IDisposable RegisterQuickTab(string module, ConsoleQuickTab tab)
+        {
+            if (!host) host = GetComponent<ConsoleHost>();
+            if (!host) throw new InvalidOperationException("ConsoleHost component is required.");
+            return host.RegisterQuickTab(module, tab);
+        }
+
+        public IDisposable RegisterQuickTabs(string module, IEnumerable<ConsoleQuickTab> tabs)
+        {
+            if (!host) host = GetComponent<ConsoleHost>();
+            if (!host) throw new InvalidOperationException("ConsoleHost component is required.");
+            return host.RegisterQuickTabs(module, tabs);
+        }
+
+        public void SetViewMode(ConsoleViewMode mode)
+        {
+            if (viewMode == mode)
+            {
+                if (IsOpen && view) ApplyViewModePresentation(forceRefresh: false);
+                return;
+            }
+            viewMode = mode;
+            ClearActionHint();
+            if (viewMode != ConsoleViewMode.Terminal)
+            {
+                CancelCompletion(clearHint: true);
+                if (searchVisible && searchRow) searchRow.gameObject.SetActive(false);
+            }
+            SavePreferences();
+            if (IsOpen && view)
+            {
+                ApplyViewModePresentation(forceRefresh: true);
+                UpdateViewLayout(true);
+            }
+            ViewModeChanged?.Invoke(viewMode);
+        }
+
+        public void Open(ConsoleViewMode mode)
+        {
+            if (IsOpen)
+            {
+                SetViewMode(mode);
+                return;
+            }
+            viewMode = mode;
+            Open();
+            if (IsOpen && viewMode != mode)
+                SetViewMode(mode);
+        }
+
+        public void Toggle(ConsoleViewMode mode)
+        {
+            if (!IsOpen)
+            {
+                Open(mode);
+                return;
+            }
+            if (viewMode == mode)
+            {
+                Close();
+                return;
+            }
+            SetViewMode(mode);
+        }
 
         public void ConfigureFont(Font value)
         {
@@ -178,6 +252,7 @@ namespace ZeroEngine.Console.UI
             customPosition = new Vector2(16f, 16f);
             isMaximized = false;
             outputLevelFilter = ConsoleOutputLevelFilter.All;
+            viewMode = ConsoleViewMode.Terminal;
             userModifiedPins = false;
             pinnedEntries.Clear();
             SyncPinnedCommandsView();
@@ -372,7 +447,7 @@ namespace ZeroEngine.Console.UI
         public bool DismissOrClose()
         {
             if (!IsOpen) return false;
-            if (searchVisible && searchRow && searchRow.gameObject.activeSelf)
+            if (viewMode == ConsoleViewMode.Terminal && searchVisible && searchRow && searchRow.gameObject.activeSelf)
             {
                 ToggleLogSearch();
                 return false;
@@ -495,6 +570,7 @@ namespace ZeroEngine.Console.UI
                     customPosition = new Vector2(data.PanelX, data.PanelY);
                     isMaximized = data.IsMaximized;
                     outputLevelFilter = (ConsoleOutputLevelFilter)data.OutputLevelFilter;
+                    viewMode = (ConsoleViewMode)Mathf.Clamp(data.ActiveViewMode, 0, (int)ConsoleViewMode.Commands);
                     if (data.HasCustomizedPins)
                     {
                         pinnedEntries.Clear();
@@ -587,6 +663,7 @@ namespace ZeroEngine.Console.UI
                 IsMaximized = isMaximized,
                 HasCustomizedPins = userModifiedPins,
                 OutputLevelFilter = (int)outputLevelFilter,
+                ActiveViewMode = (int)viewMode,
                 History = historyToSave,
                 PinnedEntries = clonedEntries
             };
@@ -661,12 +738,17 @@ namespace ZeroEngine.Console.UI
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             renderedRevision = -1;
-            int restoredEnd = input.text != null ? input.text.Length : 0;
-            reopenCaret = restoreCaret < 0 && restoredEnd > 0 ? restoredEnd : -1;
-            input.ActivateInputField();
-            input.Select();
-            input.caretPosition = restoredEnd;
-            observedCaret = restoredEnd;
+            ApplyViewModePresentation(forceRefresh: true);
+            RefreshBackdropBlur();
+            if (viewMode == ConsoleViewMode.Terminal)
+            {
+                int restoredEnd = input.text != null ? input.text.Length : 0;
+                reopenCaret = restoreCaret < 0 && restoredEnd > 0 ? restoredEnd : -1;
+                input.ActivateInputField();
+                input.Select();
+                input.caretPosition = restoredEnd;
+                observedCaret = restoredEnd;
+            }
             OpenChanged?.Invoke(true);
         }
 
@@ -715,6 +797,10 @@ namespace ZeroEngine.Console.UI
                         retainedOutputPosition = outputContent ? outputContent.anchoredPosition : Vector2.zero;
                         ReleaseView();
                     }
+                    else
+                    {
+                        ReleaseBackdropBlurTextures();
+                    }
                     OpenChanged?.Invoke(false);
                 }
             }
@@ -726,31 +812,71 @@ namespace ZeroEngine.Console.UI
         {
             if (!IsOpen && !KeyboardShortcutEnabled) return;
             bool composing = IsComposing;
-            if (KeyboardShortcutEnabled && !composing)
-            {
-                bool toggled = ConsoleKeyboard.Pressed(KeyCode.BackQuote) ||
-                    (alternateToggleKey != KeyCode.None && ConsoleKeyboard.Pressed(alternateToggleKey));
-                if (!toggled && threeFingerTapEnabled && Application.isMobilePlatform)
-                {
-                    int touches = ConsoleKeyboard.ActiveTouchCount;
-                    if (touches == 3 && !threeFingerLatch)
-                    {
-                        threeFingerLatch = true;
-                        toggled = true;
-                    }
-                    else if (touches < 3)
-                    {
-                        threeFingerLatch = false;
-                    }
-                }
-                if (toggled) Toggle();
-            }
+            if (ShouldTriggerKeyboardToggle(composing)) Toggle();
             if (IsOpen && (!host || host.Session == null)) { Close(); return; }
             if (!IsOpen || host.Session == null) return;
+
             UpdateToastVisibility();
             RefreshPrompt(interaction?.PendingPrompt);
             UpdateViewLayout();
+            ConsumePendingBackdropRefresh();
             if (!IsOpen || !view || !host || host.Session == null) return;
+
+            if (viewMode == ConsoleViewMode.Terminal)
+            {
+                if (!UpdateTerminalMode(composing)) return;
+            }
+            else
+            {
+                if (!composing && ConsoleKeyboard.Pressed(KeyCode.Escape)) { DismissOrClose(); return; }
+                PumpVisualModeState();
+            }
+
+            PumpPendingExecution();
+            if (!IsOpen || !view || !host || host.Session == null) return;
+            if (viewMode == ConsoleViewMode.Terminal && host.Session.OutputRevision != renderedRevision) RenderOutput();
+            if (wasRunning != host.Session.IsRunning)
+            {
+                wasRunning = host.Session.IsRunning;
+                RefreshActivityState();
+            }
+        }
+
+        private bool ShouldTriggerKeyboardToggle(bool composing)
+        {
+            if (!KeyboardShortcutEnabled || composing) return false;
+            if (ConsoleKeyboard.Pressed(KeyCode.BackQuote) ||
+                (alternateToggleKey != KeyCode.None && ConsoleKeyboard.Pressed(alternateToggleKey)))
+                return true;
+            if (!threeFingerTapEnabled || !Application.isMobilePlatform) return false;
+            int touches = ConsoleKeyboard.ActiveTouchCount;
+            if (touches == 3 && !threeFingerLatch) { threeFingerLatch = true; return true; }
+            if (touches < 3) threeFingerLatch = false;
+            return false;
+        }
+
+        private bool UpdateTerminalMode(bool composing)
+        {
+            RestorePendingTerminalCarets();
+            if (completionRevision != host.Registry.Revision)
+            {
+                completionRevision = host.Registry.Revision;
+                if (!string.IsNullOrWhiteSpace(input.text)) RequestCompletionRefresh(input.text);
+            }
+            if (!composing && HandleTerminalGlobalHotkeys()) return false;
+            if (!composing && input.isFocused) HandleTerminalInputNavigation();
+            // Check manual caret moves after Up/Down/Tab/Ctrl+Backspace so Unity InputField's default move never cancels completions first.
+            if (input.isFocused && input.caretPosition != observedCaret)
+            {
+                observedCaret = input.caretPosition;
+                if (!completionDirty) RequestCompletionRefresh(input.text);
+            }
+            PumpTerminalCompletion(composing);
+            return true;
+        }
+
+        private void RestorePendingTerminalCarets()
+        {
             if (restoreCaret >= 0 && input.isFocused)
             {
                 input.caretPosition = restoreCaret;
@@ -767,110 +893,86 @@ namespace ZeroEngine.Console.UI
                 observedCaret = target;
                 reopenCaret = -1;
             }
-            if (completionRevision != host.Registry.Revision)
+        }
+
+        private bool HandleTerminalGlobalHotkeys()
+        {
+            if (ConsoleKeyboard.Pressed(KeyCode.Escape)) { DismissOrClose(); return true; }
+            if (!ConsoleKeyboard.CtrlOrCommandHeld) return false;
+            if (ConsoleKeyboard.Pressed(KeyCode.L)) { host.Session.ClearOutput(); ShowToast("已清空日志"); return true; }
+            if (ConsoleKeyboard.Pressed(KeyCode.F)) { ToggleLogSearch(); return true; }
+            if (input.isFocused && ConsoleKeyboard.Pressed(KeyCode.Backspace)) { HandleDeleteWordBeforeCursor(); return true; }
+            return false;
+        }
+
+        private void HandleTerminalInputNavigation()
+        {
+            if (shownPrompt != null)
             {
-                completionRevision = host.Registry.Revision;
-                if (!string.IsNullOrWhiteSpace(input.text)) RequestCompletionRefresh(input.text);
+                if (ConsoleKeyboard.Pressed(KeyCode.UpArrow)) NavigateCompletion(-1);
+                else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow)) NavigateCompletion(1);
+                return;
             }
-            if (!composing && ConsoleKeyboard.Pressed(KeyCode.Escape)) { DismissOrClose(); return; }
-            if (!composing && ConsoleKeyboard.CtrlOrCommandHeld)
-            {
-                if (ConsoleKeyboard.Pressed(KeyCode.L))
-                {
-                    host.Session.ClearOutput();
-                    ShowToast("已清空日志");
-                    return;
-                }
-                if (ConsoleKeyboard.Pressed(KeyCode.F))
-                {
-                    ToggleLogSearch();
-                    return;
-                }
-                if (input.isFocused && ConsoleKeyboard.Pressed(KeyCode.Backspace))
-                {
-                    HandleDeleteWordBeforeCursor();
-                    return;
-                }
-            }
-            if (!composing && input.isFocused)
-            {
-                if (shownPrompt != null)
-                {
-                    if (ConsoleKeyboard.Pressed(KeyCode.UpArrow)) NavigateCompletion(-1);
-                    else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow)) NavigateCompletion(1);
-                }
-                else
-                {
-                    bool hasOpenCompletions = completions && completions.gameObject.activeSelf &&
-                        currentCompletions != null && currentCompletions.Items.Count > 0;
-                    if (ConsoleKeyboard.Pressed(KeyCode.Tab) && hasOpenCompletions)
-                    {
-                        CycleCompletion(ConsoleKeyboard.ShiftHeld ? -1 : 1);
-                    }
-                    else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow))
-                    {
-                        if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1)
-                            CycleCompletion(-1);
-                        else
-                            NavigateHistory(-1);
-                    }
-                    else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow))
-                    {
-                        if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1)
-                            CycleCompletion(1);
-                        else
-                            NavigateHistory(1);
-                    }
-                }
-            }
-            // Check manual caret moves (Left/Right/mouse click) after Up/Down/Tab/Ctrl+Backspace so
-            // Unity InputField's default UpArrow->caret=0 move never cancels open completions first.
-            if (input.isFocused && input.caretPosition != observedCaret)
-            {
-                observedCaret = input.caretPosition;
-                if (!completionDirty) RequestCompletionRefresh(input.text);
-            }
+            bool hasOpenCompletions = completions && completions.gameObject.activeSelf &&
+                currentCompletions != null && currentCompletions.Items.Count > 0;
+            if (ConsoleKeyboard.Pressed(KeyCode.Tab) && hasOpenCompletions)
+                CycleCompletion(ConsoleKeyboard.ShiftHeld ? -1 : 1);
+            else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow))
+                { if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1) CycleCompletion(-1); else NavigateHistory(-1); }
+            else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow))
+                { if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1) CycleCompletion(1); else NavigateHistory(1); }
+        }
+
+        private void PumpTerminalCompletion(bool composing)
+        {
             if (!composing && completionDirty && Time.unscaledTime >= completionAt)
-            {
-                completionDirty = false;
-                var session = host ? host.Session : null;
-                if (session == null || !input) return;
-                completionInput = input.text;
-                completionCaret = input.caretPosition;
-                var caller = host.CreateCaller();
-                if (!IsOpen || !view || !input || !host || !ReferenceEquals(host.Session, session)) return;
-                if (ConsoleInputBackend.CompletionDelay(completionInput) != 0)
-                    completionCancellation = new CancellationTokenSource();
-                pendingCompletion = session.CompleteAsync(completionInput, completionCaret, caller,
-                    completionCancellation?.Token ?? default);
-            }
+                StartPendingTerminalCompletion();
             if (pendingCompletion != null && pendingCompletion.IsCompleted)
+                ConsumePendingTerminalCompletion();
+        }
+
+        private void StartPendingTerminalCompletion()
+        {
+            completionDirty = false;
+            var session = host ? host.Session : null;
+            if (session == null || !input) return;
+            completionInput = input.text;
+            completionCaret = input.caretPosition;
+            var caller = host.CreateCaller();
+            if (!IsOpen || !view || !input || !host || !ReferenceEquals(host.Session, session)) return;
+            if (ConsoleInputBackend.CompletionDelay(completionInput) != 0)
+                completionCancellation = new CancellationTokenSource();
+            pendingCompletion = session.CompleteAsync(completionInput, completionCaret, caller,
+                completionCancellation?.Token ?? default);
+        }
+
+        private void ConsumePendingTerminalCompletion()
+        {
+            var activeSession = host ? host.Session : null;
+            try
             {
-                var session = host ? host.Session : null;
-                try
-                {
-                    var result = pendingCompletion.GetAwaiter().GetResult();
-                    if (IsOpen && view && input && session != null && input.text == completionInput && input.caretPosition == completionCaret)
-                        ShowCompletions(result);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception exception) { session?.Write(new ConsoleOutput("", ConsoleOutputLevel.Error, exception.Message)); }
-                pendingCompletion = null;
+                var result = pendingCompletion.GetAwaiter().GetResult();
+                if (IsOpen && view && input && activeSession != null && input.text == completionInput && input.caretPosition == completionCaret)
+                    ShowCompletions(result);
             }
-            if (pendingExecution != null && pendingExecution.IsCompleted)
+            catch (OperationCanceledException) { }
+            catch (Exception exception) { activeSession?.Write(new ConsoleOutput("", ConsoleOutputLevel.Error, exception.Message)); }
+            pendingCompletion = null;
+        }
+
+        private void PumpPendingExecution()
+        {
+            if (pendingExecution == null || !pendingExecution.IsCompleted) return;
+            var session = host ? host.Session : null;
+            ConsoleResult completedResult;
+            try { completedResult = pendingExecution.GetAwaiter().GetResult(); }
+            catch (Exception exception)
             {
-                var session = host ? host.Session : null;
-                try { pendingExecution.GetAwaiter().GetResult(); }
-                catch (Exception exception) { session?.Write(new ConsoleOutput("", ConsoleOutputLevel.Error, exception.Message)); }
-                pendingExecution = null;
+                completedResult = ConsoleResult.Failure("exception", exception.Message);
+                session?.Write(new ConsoleOutput("", ConsoleOutputLevel.Error, exception.Message));
             }
-            if (!IsOpen || !view || !host || host.Session == null) return;
-            if (host.Session.OutputRevision != renderedRevision) RenderOutput();
-            if (wasRunning != host.Session.IsRunning)
-            {
-                wasRunning = host.Session.IsRunning;
-                RefreshActivityState();
-            }
+            pendingExecution = null;
+            OnCommandExecutionCompleted(completedResult);
         }
 
         private bool ShouldSwallowCommandInputEvent(Event evt)
@@ -931,6 +1033,11 @@ namespace ZeroEngine.Console.UI
         {
             if (!host || host.Session == null) return Task.FromResult(ConsoleResult.Failure("host-disabled", "Console host is disabled."));
             if (string.IsNullOrWhiteSpace(line)) return Task.FromResult(ConsoleResult.Success());
+            lastExecutedCommandLine = line.Trim();
+            lastExecutedSummary = "执行中…";
+            lastExecutedStatus = ConsoleResultStatus.Started;
+            hasLastExecution = true;
+            RefreshVisualStatusBar();
             host.Session.Write(ConsoleOutput.CommandEcho(line));
             pendingExecution = host.ExecuteAsync(line);
             SavePreferences();
@@ -939,11 +1046,35 @@ namespace ZeroEngine.Console.UI
             if (clearDraft && input)
             {
                 input.SetTextWithoutNotify(string.Empty); input.caretPosition = 0; observedCaret = 0;
-                if (IsOpen) { input.Select(); input.ActivateInputField(); }
+                if (IsOpen && viewMode == ConsoleViewMode.Terminal) { input.Select(); input.ActivateInputField(); }
             }
             RefreshPinButton();
             if (clearDraft) CancelCompletion();
             return pendingExecution;
+        }
+
+        private void OnCommandExecutionCompleted(ConsoleResult result)
+        {
+            if (result != null)
+            {
+                lastExecutedStatus = result.Status;
+                if (!string.IsNullOrWhiteSpace(result.Message))
+                    lastExecutedSummary = result.Message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                else if (result.Data != null && host?.Session?.ResultFormatter != null)
+                {
+                    string formatted = host.Session.ResultFormatter.Format(result.Data);
+                    lastExecutedSummary = !string.IsNullOrWhiteSpace(formatted)
+                        ? formatted.Replace('\r', ' ').Replace('\n', ' ').Trim()
+                        : (result.IsSuccess ? "执行成功" : result.Status.ToString());
+                }
+                else
+                    lastExecutedSummary = result.IsSuccess ? "执行成功" : (string.IsNullOrEmpty(result.Code) ? result.Status.ToString() : result.Code);
+                hasLastExecution = true;
+            }
+            RefreshVisualStatusBar();
+            if (IsOpen) backdropRefreshPending = true;
+            if (IsOpen && viewMode == ConsoleViewMode.Quick)
+                RefreshActiveQuickTabDynamicItems();
         }
 
         public bool IsComposing => ConsoleKeyboard.IsComposing;
@@ -1231,7 +1362,8 @@ namespace ZeroEngine.Console.UI
                     ? (index + 1) + ". " + EscapeRichText(choice.Label)
                     : FormatCompletionRowText(choice, panel ? panel.rect.width - 60f : 820f, fontSize);
                 completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true).text = display;
-                completionRows[i].targetGraphic.color = index == selectedCompletion ? SelectedColor : SurfaceColor;
+                ApplyFlatButtonTint(completionRows[i], index == selectedCompletion ? ActivePillColor : GhostButtonColor,
+                    new Color(.17f, .185f, .235f, .95f), new Color(.14f, .15f, .19f, .98f));
                 completionRows[i].GetComponent<UnityEngine.UI.LayoutElement>().preferredHeight = rowHeight;
             }
             if (showNavigation)
@@ -1337,7 +1469,7 @@ namespace ZeroEngine.Console.UI
                 if (fit <= 0) return safeLabel;
                 finalDesc = desc.Substring(0, fit) + "…";
             }
-            return safeLabel + "<color=#8FA4C2>  —  " + EscapeRichText(finalDesc) + "</color>";
+            return safeLabel + "<color=#7B8294>  —  " + EscapeRichText(finalDesc) + "</color>";
         }
 
         private static string EscapeRichText(string value) =>
@@ -1416,10 +1548,10 @@ namespace ZeroEngine.Console.UI
                 if (!visible) { text.text = string.Empty; continue; }
                 string msg = visibleOutput[i].Message ?? string.Empty;
                 text.text = msg;
-                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(1f, .44f, .44f)
-                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(1f, .82f, .40f)
-                    : visibleOutput[i].IsCommandEcho ? new Color(.47f, .74f, 1f)
-                    : new Color(.91f, .93f, .97f);
+                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(.97f, .47f, .47f)
+                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(.98f, .79f, .38f)
+                    : visibleOutput[i].IsCommandEcho ? AccentColor
+                    : TextColor;
                 text.color = rowColor;
                 var interactable = outputRowInteractables[i];
                 interactable.RowIndex = i;
