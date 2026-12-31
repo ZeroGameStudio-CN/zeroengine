@@ -1040,14 +1040,14 @@
       "id": "ze.gameplay.tutorial-graph-debug",
       "title": "教学节点模拟运行与实时调试",
       "stage": "Ready",
-      "availability": "EditorOnly",
+      "availability": "Released",
       "targetReleaseId": "",
       "responsibleChat": "01a2c123-469a-7503-b4ef-85b8f934daca",
       "chatUrl": "thread://01a2c123-469a-7503-b4ef-85b8f934daca?hostId=local",
       "entrance": "双击 Tutorial Sequence，在教学节点窗口选择「模拟运行」或「实时调试」。",
       "resourcePath": "com.zerogamestudio.zeroengine.gameplay/Runtime/Tutorial/README.md",
-      "revision": "Gameplay 2.10.0 在现有节点图内用独立上下文模拟操作、取消、重试和超时。实时调试只读跟随同一资产，显示当前步骤、聚焦目标、期待结果与最近信号。两个工具仅在 Unity 编辑器手动启用。",
-      "nextAction": "签名验证通过后由消费端按需升级。",
+      "revision": "Gameplay 2.10.0 在现有节点图内用独立上下文模拟操作、取消、重试和超时。实时调试只读跟随同一资产，显示当前步骤、聚焦目标、期待结果与最近信号。两个工具仅在 Unity 编辑器手动启用。 已签名发布，源码 80219b4b8caa80d00c1584ad14e1bce05b166b3a。",
+      "nextAction": "消费端固定到签名版本后，从已有教学节点窗口进入。",
       "candidatePackageVersion": "2.10.0",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.gameplay/Tests/Editor/TutorialGraphSessionTests.cs",
@@ -1062,7 +1062,8 @@
           "projectId": "p5",
           "contentId": "p5.tutorial.first-strike"
         }
-      ]
+      ],
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-80219b4b-f1433c50bd8b"
     }
   ]
 }

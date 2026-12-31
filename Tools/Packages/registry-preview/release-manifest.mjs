@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-31T05:42:18Z",
+  "updatedAt": "2026-12-31T08:51:01Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -6864,16 +6864,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.gameplay": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-25e4ea2a-50bb8cb66795/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-80219b4b-f1433c50bd8b/",
       "metadataAsset": "com.zerogamestudio.zeroengine.gameplay-registry.json",
       "summary": {
-        "description": "Gameplay mechanics for ZeroEngine. Includes Interaction System, Tutorial System (sequences, steps), and Command Pattern (undo/redo), and build-aware reward selection.",
         "displayName": "ZeroEngine Gameplay",
+        "description": "Gameplay mechanics for ZeroEngine. Includes Interaction System, Tutorial System (sequences, steps), and Command Pattern (undo/redo), and build-aware reward selection.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.9.0",
+        "latest": "2.10.0",
         "preview": "2.1.2-ze-pob.create-menus.1"
       },
       "versions": {
@@ -7278,6 +7278,39 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "3680c691ae0ad200dda886c80322cf4694f90c65",
           "sourceTree": "515ffcd36392ff0d16382b90b7d80440ce5d425c"
+        },
+        "2.10.0": {
+          "asset": "com.zerogamestudio.zeroengine.gameplay-2.10.0.tgz",
+          "bytes": 151755,
+          "sha256": "d9a9f30de0fb4e94a9f74ce6dd2d62c684ae531e36f829cccd72b63d46ad47e7",
+          "sha512": "sha512-w69T2ZI0huHBxnYv1e9EH4DrjxXz1wd3fpECaJ7uDK39/iz6TB4gL634MDKdr8pK67Q0uZBWLzmVXWR9URuztw==",
+          "sourceCommit": "80219b4b8caa80d00c1584ad14e1bce05b166b3a",
+          "sourceTree": "a5cafe567a9e47fc9dc4844466c80e41635487b2",
+          "matchedSourceFiles": 221,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.23.0",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.5",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.inputsystem": "1.7.0",
+            "com.unity.textmeshpro": "3.0.6",
+            "com.unity.modules.video": "1.0.0",
+            "com.unity.modules.director": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "5a2642f8a6a987da306adb6ef0ab448cb29a72349794fb39ce7315c532e3f514",
+          "excludedFileCount": 33,
+          "excludedFilesSha256": "dfd4c9e481df6f4617d2203eedad4dbac6c4f212f2924f7e5c4420ebbb90b6c0"
         }
       }
     },
