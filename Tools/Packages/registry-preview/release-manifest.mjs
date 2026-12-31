@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-31T11:47:50Z",
+  "updatedAt": "2026-12-31T13:34:09Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -3061,11 +3061,11 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.console": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-66001c41-141aa6d865cb/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-448a34be-93cc9f8aa390/",
       "metadataAsset": "com.zerogamestudio.zeroengine.console-registry.json",
       "summary": {
-        "displayName": "ZeroEngine Console",
         "description": "Consolidated developer console suite: AI-friendly CLI/schema/snapshot protocol, fuzzy & Chinese completion, unified single-window uGUI Terminal/Quick/Commands visual studio with universal frosted backdrop blur, persistent history & pinned quick commands, Quantum adapter, and test session helpers.",
+        "displayName": "ZeroEngine Console",
         "unity": "6000.6"
       },
       "tags": {
@@ -3380,26 +3380,27 @@ export default {
         "1.6.0": {
           "asset": "com.zerogamestudio.zeroengine.console-1.6.0.tgz",
           "bytes": 196815,
-          "sha256": "d1cc30e865297f8ea3ee7c605e804e3da774e09baf1629d96bd6cc233dfc2873",
-          "sha512": "sha512-yWSlaBtCMgg1MvJ/fGGo/I5Fr//IAmC9pCv3C6W/0Qq6OoO6rnxChgb3JuftJMa5+dVu6Nwjnu7eJf5LvkyJRg==",
-          "sourceCommit": "66001c41085d693834c776d75d856acbd99bf878",
-          "sourceTree": "9cfeac804b49492e680dc481a4f1ad916c299e32",
-          "matchedSourceFiles": 163,
-          "sourceBytesUnchanged": true,
-          "runtimeBytesUnchanged": true,
-          "packageJsonReformatted": false,
-          "omittedGitIgnore": [],
-          "signingOrganizationId": "16767998560366",
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
           "dependencies": {
             "com.unity.modules.imgui": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
           },
-          "deliveryProfile": "consumer-v1",
-          "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "f33c5d5c50d65b4a0b49ab227d97af3cbede9cc8f5606d2fb29f48bd4e5053d0",
           "excludedFileCount": 65,
-          "excludedFilesSha256": "2489ea2592fa65e6f4175924ed71ed24d5fd39c9c4ef2e804e1e8198615b100a"
+          "excludedFilesSha256": "2489ea2592fa65e6f4175924ed71ed24d5fd39c9c4ef2e804e1e8198615b100a",
+          "fullSourceSha256": "f33c5d5c50d65b4a0b49ab227d97af3cbede9cc8f5606d2fb29f48bd4e5053d0",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-66001c41-141aa6d865cb/",
+          "matchedSourceFiles": 163,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
+          "sha256": "d1cc30e865297f8ea3ee7c605e804e3da774e09baf1629d96bd6cc233dfc2873",
+          "sha512": "sha512-yWSlaBtCMgg1MvJ/fGGo/I5Fr//IAmC9pCv3C6W/0Qq6OoO6rnxChgb3JuftJMa5+dVu6Nwjnu7eJf5LvkyJRg==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
+          "sourceCommit": "66001c41085d693834c776d75d856acbd99bf878",
+          "sourceTree": "9cfeac804b49492e680dc481a4f1ad916c299e32"
         }
       }
     },
@@ -10415,15 +10416,15 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.render": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-dc569e79-e8e2499c57a9/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1101722f-50177aabc23d/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render-registry.json",
       "summary": {
-        "description": "Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.",
         "displayName": "ZeroEngine Render",
+        "description": "Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.",
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "1.4.1"
+        "latest": "1.5.0"
       },
       "versions": {
         "0.10.0": {
@@ -11213,19 +11214,46 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "dab1133f2ba232fbb1fae0304ca4a0ee92b93e00",
           "sourceTree": "4fd461e4fd74b4713725139f3ea17d4c26c964e1"
+        },
+        "1.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.render-1.5.0.tgz",
+          "bytes": 441377,
+          "sha256": "3bb1b95651463618d522548820d57bffe8cdefc165723b99e549327c589da03a",
+          "sha512": "sha512-ZPAzd6QUbBn8Fp3oi7jFXdRRxCRitCHa9sOTeyJ6zuNoCmnl+tPvnDFto0K+uWbBagHx+hhCSAyDNjtRnCzTDA==",
+          "sourceCommit": "1101722f0b3397cb2674f0514a3f9062bed86f09",
+          "sourceTree": "a85e158854cee0cc25ee7b2b77f6f61a290ebbf6",
+          "matchedSourceFiles": 313,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "d308d9e6ec184a30ca4966f923a61fb9afcc671be38e228a5c5c383fe4e4556e",
+          "excludedFileCount": 123,
+          "excludedFilesSha256": "c17131bb4f5627bc1e4180258fe87f1bb3431486724b3737353268cb8865ee41"
         }
       }
     },
     "com.zerogamestudio.zeroengine.render.urp": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-35d9ca97-75b4cb67faaf/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1101722f-50177aabc23d/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "summary": {
-        "description": "URP rendering features, rim/silhouette/body visual passes, and world-shift transition presentation.",
         "displayName": "ZeroEngine Render URP",
+        "description": "URP rendering features, rim/silhouette/body visual passes, and world-shift transition presentation.",
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "1.4.0",
+        "latest": "1.5.0",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "versions": {
@@ -11804,6 +11832,31 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "511b1c75fe2a84630625e370215c34111ae7cf27",
           "sourceTree": "4ce7cfff52136b551ccd052ee9112e01fd1323a2"
+        },
+        "1.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-1.5.0.tgz",
+          "bytes": 404229,
+          "sha256": "26118fb6b632ac1cd5b16739712b2fab7daaa431c360a1a5fd96536bf99eda56",
+          "sha512": "sha512-GS3b7R/RTmz78vbzAI/g2vPgdgdIORhUmFB2quIyc4LLiAvN4KlgTiUX3jxhDHtwlV6Ruj7sW4NLeDIr5uxFJA==",
+          "sourceCommit": "1101722f0b3397cb2674f0514a3f9062bed86f09",
+          "sourceTree": "a44ace8c2f042745557a972d48c6cd66d097e15a",
+          "matchedSourceFiles": 362,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.terrain": "1.0.0",
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "1.5.0"
+          },
+          "deliveryProfile": "full-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "d54cb307f371744a1a1a6b3c7b419b1d0365f3a31e3118b27c81b2e551a985d5",
+          "excludedFileCount": 0,
+          "excludedFilesSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       }
     },
