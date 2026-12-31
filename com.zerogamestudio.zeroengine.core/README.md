@@ -3,11 +3,11 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **当前版本**: 2.23.0
+- **当前版本**: 2.24.0
 - **最小 Unity**: 6000.6+
 - **基础依赖**: `com.unity.modules.jsonserialize`、uGUI 和 UI 引擎模块；`BuildDistribution` 使用 `JsonUtility`，`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用 uGUI／UI 类型。Core 单独安装同样声明它们。
 
-### 2.23.0 · 三层零 GC 对象池内核与 Addressables 资源缓存
+### 2.24.0 · 三层零 GC 对象池内核与 Addressables 资源缓存
 - **Layer 1 `ZeroEngine.Pool.Core`**（`noEngineReferences: true`，纯 C# 可移植）：提供 `IntrusiveLruIndex`（三分区零分配侵入式双向 LRU）、`PoolSlotTable<TInstance>`（槽位复用 + 内联单监听零分配 + 销毁裁剪）、`PoolBucketTable`（`(PrefabKey, ExplicitKeyId, OwnerId)` 三元组桶 + O(1) 环形缓冲 + 原子槽迁移 `MigrateSlotBucket` + O(1) `DetachOwnerBuckets`）与 `PoolEvictionPlanner`（先摘除后销毁 + 退避缓存 + 逐候选复检）。
 - **Layer 2 `ZeroEngine.Core`（`ZeroEngine.Pool`）**：新增可实例化对象池内核 `ManagedObjectPool`（跨版本 `PoolObjectIdentity`、`IPoolLeaseOwner` / `IPoolLifecycle`、统一 `InactiveSpawnStaging`、前后置 F4 销毁归属复检与只读 `PoolDiagnosticsSnapshot`）、升级 `DeferredResourceReleaseQueue<TResource>`（O(N) 原地压缩 + 零 GC 重入安全暂存交换），并保留 100% 向后兼容的 `PoolManager` / `PoolSpawnLease` / `GenerationalLruCache` / `GenerationalResourceLeaseTable` 公开契约。
 - **Layer 3 `ZeroEngine.Pool.Addressables`**（`ZE_POOL_ADDRESSABLES` 条件编译，0 UniTask / 0 Odin / 0 DOTween）：提供 `ResourceOwnerHandle`、`ResourceOwnerRegistry`（显式/祖先/租约归属边界、迟到回填迁移与 O(1) 退休）、`AddressableCloneLease`（共享/上下文句柄分离与次帧退出安全释放）、`AddressableResourceCache<T>`（4 阶段原子批卸载、保留拥有者与 `PlayerLoop` 对齐重载屏障）。
