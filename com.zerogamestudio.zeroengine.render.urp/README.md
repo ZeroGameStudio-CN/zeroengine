@@ -2,6 +2,12 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.5.1 · Tight-fit `_InkUvRect` GPU projection & SRP-Batcher early-clip SurfaceBlood
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.5.1`.
+- `Hidden/ZeroEngine/Blood/Pixel16` adds `_InkUvRect` UV sub-rect projection so tight-fit floor and wall volume cubes eliminate empty fragment overdraw with pixel-exact parity.
+- `Hidden/ZeroEngine/Blood/Surface` moves per-material uniforms into `CBUFFER_START(UnityPerMaterial)` (SRP Batcher compatible) and hoists alpha cutoff clipping ahead of its 4 neighbor `_MainTex` texture fetches and feature hashes; `Hidden/ZeroEngine/Blood/Decal` drops unused fog/branch overhead.
+
 ## 1.5.0 · Depth-projected 3D blood/oil surface conformance & side-edge drips
 
 - Requires `com.zerogamestudio.zeroengine.render` `1.5.0`.

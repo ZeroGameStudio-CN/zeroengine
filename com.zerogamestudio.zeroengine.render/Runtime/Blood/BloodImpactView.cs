@@ -66,7 +66,7 @@ namespace ZeroEngine.Render
         {
             public Transform Body,Rim;
             public MeshRenderer Renderer,RimRenderer;
-            public MeshFilter Filter;
+            public MeshFilter Filter,RimFilter;
             public Vector3 Position,Velocity,Shape;
             public Quaternion Tilt;
             public Vector2 Normal;
@@ -77,6 +77,8 @@ namespace ZeroEngine.Render
         private readonly Drop[] drops=new Drop[36];
         private readonly RaycastHit2D[] hits=new RaycastHit2D[6];
         private readonly List<ParticleSystemRenderer> muted=new();
+        private readonly List<ParticleSystem> psScratch=new(8);
+        private readonly Vector3[] jetsScratch=new Vector3[5];
         private readonly List<Vector3> vertices=new(1024);
         private readonly List<Color> colors=new(1024);
         private readonly List<int> triangles=new(4096);
@@ -188,23 +190,11 @@ namespace ZeroEngine.Render
         private void PlayBody(bool death,uint seed,Vector2 direction,float intensity,bool triggerLensOverlay,bool spawnWorldSplatter)
         {
             elapsed=0; Landed=Contacts=0;roomVersion=context.ScopeVersion;
-            tint=Color.red;float redness=0;
-            foreach(var particles in GetComponentsInChildren<ParticleSystem>(true))
-            {
-                var authored=particles.main.startColor.Evaluate(.5f,.5f);
-                float red=authored.r-Mathf.Max(authored.g,authored.b);
-                if(red>redness){redness=red;tint=authored;}
-                var renderer=particles.GetComponent<ParticleSystemRenderer>();
-                // Death keeps the authored lens rush, dense spatial drops and fragments intact.
-                if(renderer && renderer.enabled && !death && particles.name=="3d")
-                {muted.Add(renderer);renderer.enabled=false;}
-            }
-            tint.a=1;
+            CollectImpactTintAndMute3D(death);
             camera=context.ViewCamera?.Invoke();
             terrain=new ContactFilter2D{useTriggers=false};
             terrain.SetLayerMask(context.TerrainMask);
             var random=new System.Random(unchecked((int)(seed*747796405u+2891336453u)));
-            float Next(float a,float b)=>Mathf.Lerp(a,b,(float)random.NextDouble());
             int minDrops=!death && activeCompactLowIntensity && intensity<.45f?3:6;
             int maxCompositeDrops=hitStyle==BloodImpactStyle.Dense?15:20;
             count=death?Mathf.Clamp(Mathf.RoundToInt(30*intensity),8,30):Mathf.Clamp(Mathf.RoundToInt(18*intensity),minDrops,18);
@@ -213,18 +203,51 @@ namespace ZeroEngine.Render
             // A few related jets form a cohesive wound, rather than independent confetti.
             int jetCount=death?5:3,nodesPerJet=Composite?HitNodesPerJet:6;
             if(Composite)jetCount=hitStyle==BloodImpactStyle.Dense?3:4;
-            if(!death && activeCompactLowIntensity && count<=8)
-            {
-                nodesPerJet=3;
-                jetCount=Mathf.Clamp((count+nodesPerJet-1)/nodesPerJet,1,3);
-            }
+            if(!death && activeCompactLowIntensity && count<=8){nodesPerJet=3;jetCount=Mathf.Clamp((count+nodesPerJet-1)/nodesPerJet,1,3);}
             int usedJets=Mathf.Max(1,(count+nodesPerJet-1)/nodesPerJet);
             if(jetCount<usedJets)jetCount=usedJets;
             activeNodesPerJet=nodesPerJet;
             float hitSpeedScale=death?1f:Mathf.Lerp(.70f,1f,Mathf.Clamp01(activeDropScale));
-            var jets=new Vector3[jetCount];
+            var jets=BuildImpactJets(random,death,direction,jetCount,usedJets,hitSpeedScale);
+            PopulateImpactDrops(random,death,nodesPerJet,hitSpeedScale,jets);
+            Playing=true;context.PaletteChanged+=RefreshPalette;context.ArtDirectionChanged+=RefreshPalette;if(visuals)visuals.gameObject.SetActive(true);
+            if(Composite)
+            {
+                if(activeSprayScale>.01f)PrepareAuthoredSpray(random,direction,intensity);
+                else if(authoredSpray)authoredSpray.Stop(true,ParticleSystemStopBehavior.StopEmittingAndClear);
+                // Hitstop should hold an opened spray, not overlapping birth particles or stale pooled poses.
+                Advance(.05f);
+            }
+            else if(death)Advance(.035f);
+            else DrawThreads();
+            if(context.ArtDirection!=BloodArtDirection.Baseline)
+                EmitWorldAndLensEffects(death,direction,seed,triggerLensOverlay,spawnWorldSplatter);
+        }
+
+        private void CollectImpactTintAndMute3D(bool death)
+        {
+            tint=Color.red;float redness=0;
+            psScratch.Clear();
+            GetComponentsInChildren(true,psScratch);
+            for(int i=0;i<psScratch.Count;i++)
+            {
+                var particles=psScratch[i];
+                var authored=particles.main.startColor.Evaluate(.5f,.5f);
+                float red=authored.r-Mathf.Max(authored.g,authored.b);
+                if(red>redness){redness=red;tint=authored;}
+                // Death keeps the authored lens rush, dense spatial drops and fragments intact.
+                if(!death && particles.name=="3d" && particles.TryGetComponent<ParticleSystemRenderer>(out var renderer) && renderer.enabled)
+                {muted.Add(renderer);renderer.enabled=false;}
+            }
+            psScratch.Clear();
+            tint.a=1;
+        }
+
+        private Vector3[] BuildImpactJets(System.Random random,bool death,Vector2 direction,int jetCount,int usedJets,float hitSpeedScale)
+        {
+            float Next(float a,float b)=>Mathf.Lerp(a,b,(float)random.NextDouble());
+            var jets=jetCount<=jetsScratch.Length?jetsScratch:new Vector3[jetCount];
             int depthSign=(Composite || death) && random.Next(2)==0?-1:1;
-            // Optional organic arcs: one high lob among active jets, uneven fan and speeds (legacy RNG untouched when 0).
             int highJet=activeArcJitter>0f?random.Next(usedJets):-1;
             for(int jet=0;jet<jetCount;jet++)
             {
@@ -268,6 +291,12 @@ namespace ZeroEngine.Render
                     jets[jet]=new Vector3(motion.x,motion.y,depthSign*(jet%2==0?-1:1)*Next(depth*.35f,depth*1.1f));
                 }
             }
+            return jets;
+        }
+
+        private void PopulateImpactDrops(System.Random random,bool death,int nodesPerJet,float hitSpeedScale,Vector3[] jets)
+        {
+            float Next(float a,float b)=>Mathf.Lerp(a,b,(float)random.NextDouble());
             for(int i=0;i<drops.Length;i++)
             {
                 ref var drop=ref drops[i];
@@ -280,8 +309,8 @@ namespace ZeroEngine.Render
                 drop.Renderer.sharedMaterial=resources.ImpactMaterial;
                 if(!death)
                 {
-                    if(!drop.Rim)drop.Rim=MakeRenderer("Player blood contact",out drop.RimRenderer,out var rimFilter);
-                    drop.Rim.GetComponent<MeshFilter>().sharedMesh=resources.ImpactShape(drop.Variant,2);
+                    if(!drop.Rim)drop.Rim=MakeRenderer("Player blood contact",out drop.RimRenderer,out drop.RimFilter);
+                    drop.RimFilter.sharedMesh=resources.ImpactShape(drop.Variant,2);
                     drop.RimRenderer.sharedMaterial=resources.ImpactShadow;
                 }
                 if(drop.Rim)drop.Rim.gameObject.SetActive(false);
@@ -291,77 +320,65 @@ namespace ZeroEngine.Render
                 if(!death)drop.Position.z+=Next(-.5f,.5f);
                 float lead=node%3==0?1f:node%3==1?.76f:.48f;
                 drop.Velocity=jets[jet]*lead+new Vector3(Next(-.18f,.18f),Next(-.14f,.14f),Next(-.12f,.12f));
-                if(node>=3)
-                {
-                    drop.Velocity+=new Vector3(Next(-2f,2f),Next(-1.4f,1.4f),Next(-.7f,.7f))*(death?1f:.55f);
-                }
+                if(node>=3)drop.Velocity+=new Vector3(Next(-2f,2f),Next(-1.4f,1.4f),Next(-.7f,.7f))*(death?1f:.55f);
                 drop.Radius=Next(.09f,.18f)*(death?1f:.7f)*(node==0?1.32f:node%3==2?.78f:1f);
                 if(!death)drop.Radius=node==0?Next(.075f,.11f):node<3?Next(.035f,.065f):Next(.018f,.036f);
                 drop.Shape=new Vector3(Next(.9f,1.25f),Next(.78f,1.05f),Next(.4f,.7f));
                 drop.Tilt=Quaternion.Euler(Next(-18f,18f),Next(-24f,24f),Next(-8f,8f));
                 drop.Shade=Next(.62f,.92f);drop.ImpactAt=0;
-                if(death)
-                {
-                    drop.Position=transform.position+new Vector3(Next(-.11f,.11f),Next(-.03f,.13f),Next(-.85f,.15f))+axis*node*Next(.025f,.055f);
-                    drop.Velocity=jets[jet]*(.78f+node*.11f+Next(-.07f,.07f))+new Vector3(Next(-.65f,.65f),Next(-.45f,.45f),Next(-.45f,.45f));
-                    drop.Radius=node==0?Next(.14f,.22f):node<3?Next(.065f,.105f):Next(.028f,.055f);
-                    drop.Shape=new Vector3(Next(.65f,1.3f),Next(.75f,1.5f),Next(.6f,1.15f));
-                    drop.Shade=drop.Volume?Next(.76f,.94f):node<3?Next(.87f,1f):Next(.93f,1f);
-                    drop.ThreadWidth=node>0 && random.NextDouble()<.12?0f:Next(.75f,1.1f);
-                    if(foreground)
-                    {
-                        // A few real pixel clots cross the sprite plane toward the lens; no screen-space blobs.
-                        var toward=camera?-camera.transform.forward:Vector3.back;
-                        var lateral=drop.Velocity-Vector3.Dot(drop.Velocity,toward)*toward;
-                        drop.Position+=toward*.15f;
-                        drop.Velocity=lateral*.72f+toward*Next(5.5f,8f);
-                        drop.Radius=node==0?Next(.17f,.25f):Next(.12f,.18f);
-                    }
-                }
-                if(!death){drop.Shape.x*=.75f;drop.Shape.y*=1.2f;drop.Shape.z=Next(.42f,.78f);drop.Shade=drop.Volume?Next(.84f,.9f):node<3?Next(.91f,.96f):Next(.98f,1f);}
-                if(Composite)
-                {
-                    drop.Position=transform.position+new Vector3(Next(-.07f,.07f),Next(-.04f,.1f),Next(-.95f,-.25f))+axis*node*Next(.03f,.055f);
-                    drop.Velocity=jets[jet]*(.8f+node*.1f+Next(-.08f,.08f))+new Vector3(Next(-.5f,.5f),Next(-.4f,.4f),Next(-.6f,.6f)*activeDepthScale)*hitSpeedScale;
-                    if(activeArcJitter>0f)
-                    {
-                        drop.Velocity*=Mathf.Lerp(1f,Next(.72f,1.32f),activeArcJitter);
-                        drop.Velocity.y+=Next(-.6f,1.8f)*activeArcJitter*hitSpeedScale;
-                    }
-                    drop.Radius=node==0?Next(.075f,.115f):node<3?Next(.04f,.07f):Next(.02f,.04f);
-                    if(hitStyle==BloodImpactStyle.Viscous)drop.Radius*=1.03f;
-                    drop.Shape=new Vector3(Next(.7f,1.15f),Next(.9f,1.35f),Next(.65f,1f));
-                    drop.Shade=drop.Volume?Next(.76f,.96f):node<3?Next(.86f,1f):Next(.9f,1f);
-                    drop.ThreadWidth=node>0 && random.NextDouble()<.16?0f:Next(.65f,1.05f);
-                }
+                if(death)ConfigureDeathImpactDrop(ref drop,random,jets[jet],axis,node,foreground);
+                else { drop.Shape.x*=.75f;drop.Shape.y*=1.2f;drop.Shape.z=Next(.42f,.78f);drop.Shade=drop.Volume?Next(.84f,.9f):node<3?Next(.91f,.96f):Next(.98f,1f); }
+                if(Composite)ConfigureCompositeImpactDrop(ref drop,random,jets[jet],axis,node,hitSpeedScale);
                 if(!death)drop.Radius*=activeDropScale;
                 Draw(ref drop);
             }
-            Playing=true;context.PaletteChanged+=RefreshPalette;context.ArtDirectionChanged+=RefreshPalette;if(visuals)visuals.gameObject.SetActive(true);
-            if(Composite)
+        }
+
+        private void ConfigureDeathImpactDrop(ref Drop drop,System.Random random,Vector3 jetVel,Vector3 axis,int node,bool foreground)
+        {
+            float Next(float a,float b)=>Mathf.Lerp(a,b,(float)random.NextDouble());
+            drop.Position=transform.position+new Vector3(Next(-.11f,.11f),Next(-.03f,.13f),Next(-.85f,.15f))+axis*node*Next(.025f,.055f);
+            drop.Velocity=jetVel*(.78f+node*.11f+Next(-.07f,.07f))+new Vector3(Next(-.65f,.65f),Next(-.45f,.45f),Next(-.45f,.45f));
+            drop.Radius=node==0?Next(.14f,.22f):node<3?Next(.065f,.105f):Next(.028f,.055f);
+            drop.Shape=new Vector3(Next(.65f,1.3f),Next(.75f,1.5f),Next(.6f,1.15f));
+            drop.Shade=drop.Volume?Next(.76f,.94f):node<3?Next(.87f,1f):Next(.93f,1f);
+            drop.ThreadWidth=node>0 && random.NextDouble()<.12?0f:Next(.75f,1.1f);
+            if(!foreground)return;
+            // A few real pixel clots cross the sprite plane toward the lens; no screen-space blobs.
+            var toward=camera?-camera.transform.forward:Vector3.back;
+            var lateral=drop.Velocity-Vector3.Dot(drop.Velocity,toward)*toward;
+            drop.Position+=toward*.15f;
+            drop.Velocity=lateral*.72f+toward*Next(5.5f,8f);
+            drop.Radius=node==0?Next(.17f,.25f):Next(.12f,.18f);
+        }
+
+        private void ConfigureCompositeImpactDrop(ref Drop drop,System.Random random,Vector3 jetVel,Vector3 axis,int node,float hitSpeedScale)
+        {
+            float Next(float a,float b)=>Mathf.Lerp(a,b,(float)random.NextDouble());
+            drop.Position=transform.position+new Vector3(Next(-.07f,.07f),Next(-.04f,.1f),Next(-.95f,-.25f))+axis*node*Next(.03f,.055f);
+            drop.Velocity=jetVel*(.8f+node*.1f+Next(-.08f,.08f))+new Vector3(Next(-.5f,.5f),Next(-.4f,.4f),Next(-.6f,.6f)*activeDepthScale)*hitSpeedScale;
+            if(activeArcJitter>0f)
             {
-                if(activeSprayScale>.01f)PrepareAuthoredSpray(random,direction,intensity);
-                else if(authoredSpray)authoredSpray.Stop(true,ParticleSystemStopBehavior.StopEmittingAndClear);
-                // Hitstop should hold an opened spray, not overlapping birth particles or stale pooled poses.
-                Advance(.05f);
+                drop.Velocity*=Mathf.Lerp(1f,Next(.72f,1.32f),activeArcJitter);
+                drop.Velocity.y+=Next(-.6f,1.8f)*activeArcJitter*hitSpeedScale;
             }
-            else if(death)Advance(.035f);
-            else DrawThreads();
-            if(context.ArtDirection!=BloodArtDirection.Baseline)
+            drop.Radius=node==0?Next(.075f,.115f):node<3?Next(.04f,.07f):Next(.02f,.04f);
+            if(hitStyle==BloodImpactStyle.Viscous)drop.Radius*=1.03f;
+            drop.Shape=new Vector3(Next(.7f,1.15f),Next(.9f,1.35f),Next(.65f,1f));
+            drop.Shade=drop.Volume?Next(.76f,.96f):node<3?Next(.86f,1f):Next(.9f,1f);
+            drop.ThreadWidth=node>0 && random.NextDouble()<.16?0f:Next(.65f,1.05f);
+        }
+
+        private void EmitWorldAndLensEffects(bool death,Vector2 direction,uint seed,bool triggerLensOverlay,bool spawnWorldSplatter)
+        {
+            if(death)
             {
-                if(death)
-                {
-                    context.OnDeathBurst(transform.position,direction,pixel,seed);
-                    context.PlayLensOverlay(direction,seed,isDeath:true);
-                }
-                else
-                {
-                    if(spawnWorldSplatter)
-                        context.OnHitSpray(transform.position,direction,pixel,seed);
-                    if(triggerLensOverlay)
-                        context.PlayLensOverlay(direction,seed,isDeath:false);
-                }
+                context.OnDeathBurst(transform.position,direction,pixel,seed);
+                context.PlayLensOverlay(direction,seed,isDeath:true);
+                return;
             }
+            if(spawnWorldSplatter)context.OnHitSpray(transform.position,direction,pixel,seed);
+            if(triggerLensOverlay)context.PlayLensOverlay(direction,seed,isDeath:false);
         }
         private Transform MakeRenderer(string label,out MeshRenderer renderer,out MeshFilter filter)
         {

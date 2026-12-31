@@ -71,6 +71,9 @@ namespace ZeroEngine.Render
         private readonly List<Bounds> combinedChunkBounds = new(32);
         private readonly List<(float MinZ, float MaxZ)> intervals = new(16);
         private readonly List<Material> matScratch = new(4);
+        private readonly List<MeshRenderer> meshScratch = new(64);
+        private readonly List<TilemapRenderer> tilemapScratch = new(8);
+        private readonly List<SpriteRenderer> spriteScratch = new(32);
         private readonly RaycastHit[] hits3D = new RaycastHit[8];
         private readonly RaycastHit2D[] hits2D = new RaycastHit2D[6];
         private readonly StringBuilder ancScratch = new(64);
@@ -93,8 +96,11 @@ namespace ZeroEngine.Render
         private void ScanRoom(Transform root, int exclMask, Func<Renderer, bool> isExcl)
         {
             ScanMeshRenderers(root, exclMask, isExcl);
-            foreach (var tr in root.GetComponentsInChildren<TilemapRenderer>(false))
+            tilemapScratch.Clear();
+            root.GetComponentsInChildren(false, tilemapScratch);
+            for (int i = 0; i < tilemapScratch.Count; i++)
             {
+                var tr = tilemapScratch[i];
                 if (!IsValidRenderer(tr, exclMask, isExcl, false) || !tr.TryGetComponent<Tilemap>(out var tm)) continue;
                 float z = tr.transform.position.z; if (z < -0.05f) continue;
                 if (z < 0.08f && (tr.GetComponent<Collider2D>() != null || (tr.sortingOrder > -2 && !Has(tr.name, "back") && !Has(tr.name, "wall")))) continue;
@@ -102,24 +108,31 @@ namespace ZeroEngine.Render
                 float fz = Mathf.Max(z, b.min.z);
                 walls.Add(new WallSurface { MinX = b.min.x, MaxX = b.max.x, MinY = b.min.y, MaxY = b.max.y, FrontZ = fz, MaxZ = Mathf.Max(fz, b.max.z), Tilemap = tm, Source = tr, BoundsCenter = b.center, BoundsSize = b.size, Rotation = tr.transform.rotation });
             }
-            foreach (var sr in root.GetComponentsInChildren<SpriteRenderer>(false))
+            tilemapScratch.Clear();
+            spriteScratch.Clear();
+            root.GetComponentsInChildren(false, spriteScratch);
+            for (int i = 0; i < spriteScratch.Count; i++)
             {
+                var sr = spriteScratch[i];
                 if (!sr || !sr.sprite || !IsValidRenderer(sr, exclMask, isExcl, false)) continue;
                 if (IsExcludedWallName(sr.gameObject.name) || IsExcludedWallName(BuildAncestors(sr.transform, root))) continue;
                 var b = sr.bounds; if (b.min.z <= 0.12f || b.size.x < 1.50f || b.size.y < 1.50f || (b.size.x > 100f && b.size.y > 50f)) continue;
                 walls.Add(new WallSurface { MinX = b.min.x, MaxX = b.max.x, MinY = b.min.y, MaxY = b.max.y, FrontZ = b.min.z, MaxZ = b.max.z, Source = sr, BoundsCenter = b.center, BoundsSize = b.size, Rotation = sr.transform.rotation });
             }
+            spriteScratch.Clear();
         }
 
         private void ScanMeshRenderers(Transform root, int exclMask, Func<Renderer, bool> isExcl)
         {
-            var renderers = root.GetComponentsInChildren<MeshRenderer>(false);
+            meshScratch.Clear();
+            root.GetComponentsInChildren(false, meshScratch);
             combinedChunkBounds.Clear();
-            for (int i = 0; i < renderers.Length; i++)
-                if (IsCombinedStaticChunk(renderers[i], root))
-                    combinedChunkBounds.Add(renderers[i].bounds);
-            for (int i = 0; i < renderers.Length; i++)
-                TryRegisterMeshRenderer(renderers[i], root, exclMask, isExcl);
+            for (int i = 0; i < meshScratch.Count; i++)
+                if (IsCombinedStaticChunk(meshScratch[i], root))
+                    combinedChunkBounds.Add(meshScratch[i].bounds);
+            for (int i = 0; i < meshScratch.Count; i++)
+                TryRegisterMeshRenderer(meshScratch[i], root, exclMask, isExcl);
+            meshScratch.Clear();
         }
 
         private bool IsCombinedStaticChunk(MeshRenderer mr, Transform root)

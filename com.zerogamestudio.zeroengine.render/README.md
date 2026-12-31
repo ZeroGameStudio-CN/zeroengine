@@ -2,6 +2,11 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 1.5.1 · Organic multi-lobe splatter math, tight-fit GPU volumes, and zero-GC hot paths
+
+- Replaced uniform stratified floor/debris scatter with Box-Muller 2D elliptical Gaussian-mixture multi-lobe splatter, log-normal radial reach, Pareto droplet sizing, uncorrelated 360° golden-angle debris azimuths, and SplitMix32+Gaussian clustered grounded Z (`BloodFluidImpacts`, `BloodBurstView`).
+- Shrunk `BloodFluidTracks` floor & wall depth-projected cubes tightly to actual painted bounds via `_InkUvRect`, bounded wall trimming to painted pixels, eliminated per-death/per-room/per-frame `GetComponent` & array GC allocations across `BloodFluidTracks`, `BloodGeometryProbe`, `BloodResidueStore`, `BloodBurstView`, `BloodImpactView`, and `BloodFormation.Scatter`, and skipped redundant empty air-mesh uploads.
+
 ## 1.5.0 · Wide-Z 3D blood/oil projection, oil sub-emitter guard, and debris physics/TTL
 
 - `BloodFluidTracks` / `BloodFloorImpacts` / `BloodGeometryProbe` upgrade floor & wall impact receivers to unified 3D depth-projected volumes (`kind == 6`) spanning real 3D floor decks and lower step tiers across both blood and oil fluids, with `BloodFluidContacts.Mute2DPuddleSubEmitters` reversibly suppressing legacy delayed 2D collision/death puddle sub-emitters without retiring host particles.

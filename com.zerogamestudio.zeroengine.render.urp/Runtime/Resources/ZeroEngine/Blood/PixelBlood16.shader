@@ -14,6 +14,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
         [HideInInspector] _CullMode ("Cull Mode", Float) = 0
         [HideInInspector] _ZTestMode ("ZTest Mode", Float) = 4
         [HideInInspector] _ProjParams ("BoxMinY BoxHeight IsWall EdgeDrip", Vector) = (0,1,0,0)
+        [HideInInspector] _InkUvRect ("Tight UV MinXY SpanXY", Vector) = (0,0,1,1)
     }
     SubShader
     {
@@ -40,7 +41,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
             TEXTURE2D(_Ink);
             SAMPLER(sampler_Ink);
             CBUFFER_START(UnityPerMaterial)
-                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail, _PigmentColor, _ProjParams;
+                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail, _PigmentColor, _ProjParams, _InkUvRect;
                 float4 _Ink_TexelSize;
                 float _FlightProgress;
             CBUFFER_END
@@ -133,7 +134,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     float3 localNormal = normalize(TransformWorldToObjectNormal(worldNormal));
                     clip(-localNormal.z - 0.16);
                     clip(worldNormal.y + 0.45);
-                    float2 wallUv = localPos.xy + 0.5;
+                    float2 wallUv = _InkUvRect.xy + (localPos.xy + 0.5) * _InkUvRect.zw;
                     drop = SAMPLE_TEXTURE2D(_Ink, sampler_Ink, wallUv);
                     clip(drop.a - 0.01);
                     clip(arrival - drop.g);
@@ -146,7 +147,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     float boxHeight = max(0.05, _ProjParams.y);
                     if (worldNormal.y >= 0.42)
                     {
-                        float2 floorUv = localPos.xz + 0.5;
+                        float2 floorUv = _InkUvRect.xy + (localPos.xz + 0.5) * _InkUvRect.zw;
                         drop = SAMPLE_TEXTURE2D(_Ink, sampler_Ink, floorUv);
                         clip(drop.a - 0.01);
                         clip(arrival - drop.g);
@@ -159,11 +160,13 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                         clip(worldNormal.y + 0.35);
                         float2 horizN = normalize(worldNormal.xz + float2(1e-5, 0.0));
                         float3 in1 = TransformWorldToObject(worldPos - float3(horizN.x, 0.0, horizN.y) * 0.095);
-                        float4 edgeDrop = (max(abs(in1.x), abs(in1.z)) <= 0.5) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, in1.xz + 0.5) : 0;
+                        float2 uv1 = _InkUvRect.xy + (in1.xz + 0.5) * _InkUvRect.zw;
+                        float4 edgeDrop = (min(uv1.x, uv1.y) >= 0.0 && max(uv1.x, uv1.y) <= 1.0) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, uv1) : 0;
                         if (edgeDrop.a < 0.01)
                         {
                             float3 in2 = TransformWorldToObject(worldPos - float3(horizN.x, 0.0, horizN.y) * 0.195);
-                            edgeDrop = (max(abs(in2.x), abs(in2.z)) <= 0.5) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, in2.xz + 0.5) : 0;
+                            float2 uv2 = _InkUvRect.xy + (in2.xz + 0.5) * _InkUvRect.zw;
+                            edgeDrop = (min(uv2.x, uv2.y) >= 0.0 && max(uv2.x, uv2.y) <= 1.0) ? SAMPLE_TEXTURE2D(_Ink, sampler_Ink, uv2) : 0;
                         }
                         clip(edgeDrop.a - 0.01);
                         clip(arrival - edgeDrop.g);

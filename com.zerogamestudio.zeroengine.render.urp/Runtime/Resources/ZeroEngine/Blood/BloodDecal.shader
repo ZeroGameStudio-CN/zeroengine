@@ -30,7 +30,7 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
         CBUFFER_END
 
         struct Attributes { float4 positionOS : POSITION; float2 uv : TEXCOORD0; };
-        struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 worldPos : TEXCOORD1; float fogFactor : TEXCOORD2; };
+        struct Varyings { float4 positionCS : SV_POSITION; float2 uv : TEXCOORD0; float3 worldPos : TEXCOORD1; };
         struct DecalEval { bool alive; half3 trans; half3 scatter; };
 
         float Hash21(float2 p)
@@ -62,11 +62,10 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
             o.worldPos = TransformObjectToWorld(input.positionOS.xyz);
             o.positionCS = TransformWorldToHClip(o.worldPos);
             o.uv = input.uv;
-            o.fogFactor = ComputeFogFactor(o.positionCS.z);
             return o;
         }
 
-        DecalEval EvaluateDecal(float2 uv, float3 worldPos, float fogFactor)
+        DecalEval EvaluateDecal(float2 uv, float3 worldPos)
         {
             DecalEval res;
             res.alive = false;
@@ -97,7 +96,6 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
 
             float sdf = 1.0;
             bool isWetSheen = false;
-            bool isCrispDetail = false;
 
             if (kind == 0)
             {
@@ -141,7 +139,6 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
                     float w = max(oneCell.x * 0.58, 0.024);
                     sdf = MergeFluid(sdf, abs(local.x - origin.x) - w, 0.03);
                 }
-                isCrispDetail = sdf < -0.02;
                 isWetSheen = (sdf < -0.05 && h1 > 0.62);
             }
             else if (kind == 2)
@@ -207,10 +204,9 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
             HLSLPROGRAM
             #pragma vertex Vert
             #pragma fragment FragAbsorb
-            #pragma multi_compile_fog
             half4 FragAbsorb(Varyings input) : SV_Target
             {
-                DecalEval e = EvaluateDecal(input.uv, input.worldPos, input.fogFactor);
+                DecalEval e = EvaluateDecal(input.uv, input.worldPos);
                 if (!e.alive) discard;
                 return half4(e.trans, 1.0);
             }
@@ -230,10 +226,9 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
             HLSLPROGRAM
             #pragma vertex Vert
             #pragma fragment FragScatter
-            #pragma multi_compile_fog
             half4 FragScatter(Varyings input) : SV_Target
             {
-                DecalEval e = EvaluateDecal(input.uv, input.worldPos, input.fogFactor);
+                DecalEval e = EvaluateDecal(input.uv, input.worldPos);
                 if (!e.alive) discard;
                 return half4(e.scatter, 0.0);
             }

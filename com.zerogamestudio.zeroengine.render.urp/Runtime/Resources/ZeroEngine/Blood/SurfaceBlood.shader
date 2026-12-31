@@ -33,8 +33,10 @@ Shader "Hidden/ZeroEngine/Blood/Surface"
 
             TEXTURE2D(_MainTex);SAMPLER(sampler_MainTex);
             TEXTURE2D(_BloodMask);SAMPLER(sampler_BloodMask);
-            float4 _BloodColor,_Color,_StainFlip,_BloodSourceTexel,_StainArtParams,_StainSpriteBounds;
-            float _StainOpacity,_StainLoad,_StainSourceFade,_StainDissolveScale;
+            CBUFFER_START(UnityPerMaterial)
+                float4 _BloodColor,_Color,_StainFlip,_BloodSourceTexel,_StainArtParams,_StainSpriteBounds;
+                float _StainOpacity,_StainLoad,_StainSourceFade,_StainDissolveScale;
+            CBUFFER_END
 
             struct A{float4 positionOS:POSITION;float2 uv:TEXCOORD0;half4 color:COLOR;};
             struct V{float4 positionCS:SV_POSITION;float2 uv:TEXCOORD0;half4 color:COLOR;float2 sourcePosition:TEXCOORD1;};
@@ -92,6 +94,8 @@ Shader "Hidden/ZeroEngine/Blood/Surface"
                 uint index=bucket.x+bucket.y*16+bucket.z*256;
                 float2 lookup=(float2(index%64,index/64)+.5)/64;
                 half4 mask=SAMPLE_TEXTURE2D(_BloodMask,sampler_BloodMask,lookup);
+                // density <= 1 so pixels below the alpha cutoff can clip before the 4 neighbor texture fetches and hash ALU.
+                clip(mask.a*_StainOpacity*sourceAlpha-.005);
 
                 // Direction-independent symmetric features stay invariant when a pose is mirrored.
                 half4 left=SAMPLE_TEXTURE2D(_MainTex,sampler_MainTex,v.uv-float2(_BloodSourceTexel.x,0));

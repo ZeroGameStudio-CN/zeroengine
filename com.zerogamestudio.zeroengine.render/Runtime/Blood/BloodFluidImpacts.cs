@@ -100,6 +100,16 @@ namespace ZeroEngine.Render
             return (state & 65535u) / 65536f;
         }
 
+        private void NextGaussianPair(out float g0, out float g1)
+        {
+            float u1 = Mathf.Max(1e-5f, Next());
+            float u2 = Next();
+            float r = Mathf.Sqrt(-2f * Mathf.Log(u1));
+            float theta = 6.28318530718f * u2;
+            g0 = r * Mathf.Cos(theta);
+            g1 = r * Mathf.Sin(theta);
+        }
+
         private static float SolveDownwardFloorTime(float startY, float vy, float floorY)
         {
             float dy = startY - floorY;
@@ -139,32 +149,68 @@ namespace ZeroEngine.Render
             }
 
             if (!hasValidFloor) return;
+            LaunchOrganicFloorFan(origin, sign, groundY, zLo, zHi);
+        }
+
+        private void LaunchOrganicFloorFan(Vector3 origin, float sign, float groundY, float zLo, float zHi)
+        {
+            float frontSpan = Mathf.Max(0.30f, origin.z - Mathf.Min(zLo, origin.z));
+            float backSpan = Mathf.Max(0.30f, Mathf.Max(zHi, origin.z) - origin.z);
             bool multiTierFront = zLo < origin.z - 5.5f;
-            const int coreCount = 16;
+
+            // Anisotropic Box-Muller 2D Gaussian Mixture (4 asymmetric arterial/impact lobes) +
+            // Log-Normal radial reach + Pareto power-law droplet sizing: creates dense irregular pools,
+            // directional splash fingers, natural dry gaps, and heavy-tailed far-Z outliers without grid uniformity.
+            float a0 = (sign >= 0f ? 0f : Mathf.PI) + (Next() - 0.5f) * 0.55f;
+            float a1 = -Mathf.PI * 0.5f + sign * Mathf.Lerp(0.18f, 0.92f, Next());
+            float a2 = Mathf.PI * 0.5f + sign * Mathf.Lerp(-0.45f, 0.85f, Next());
+            float a3 = (sign >= 0f ? Mathf.PI : 0f) + (Next() - 0.5f) * 1.45f;
+            float r0 = Mathf.Lerp(0.55f, 1.55f, Next()), r1 = Mathf.Lerp(0.45f, 0.86f, Next()) * frontSpan;
+            float r2 = Mathf.Lerp(0.35f, 0.82f, Next()) * backSpan, r3 = Mathf.Lerp(0.40f, 1.15f, Next());
+
             for (int k = 0; k < DeathFloorFanCount; k++)
             {
-                bool front = multiTierFront ? (k % 5 != 1 && k % 5 != 3) : (k % 5 != 1 && k % 5 != 4);
-                float targetZ, targetX, rad;
-                if (k < coreCount)
+                float targetX, targetZ, rad;
+                float roll = Next();
+                NextGaussianPair(out float g0, out float g1);
+                if (roll < 0.16f)
                 {
-                    float coreLo = Mathf.Max(zLo, origin.z - 1.35f), coreHi = Mathf.Min(zHi, origin.z + 1.05f);
-                    float cu = (k + Next()) / coreCount;
-                    targetZ = Mathf.Lerp(coreLo, coreHi, cu);
-                    targetX = origin.x + sign * Mathf.Lerp(0.15f, 1.65f, (k + 0.5f) / coreCount) + (Next() + Next() - 1f) * 0.35f;
-                    rad = Mathf.Lerp(0.76f, 1.16f, Next());
+                    // Irregular central impact pool (isotropic Box-Muller, zero index/diagonal correlation).
+                    float coreLo = Mathf.Max(zLo, origin.z - 1.55f), coreHi = Mathf.Min(zHi, origin.z + 1.20f);
+                    targetX = origin.x + sign * Mathf.Lerp(0.05f, 0.75f, Next()) + g0 * 0.52f;
+                    targetZ = Mathf.Clamp(origin.z + g1 * Mathf.Min(0.68f, (coreHi - coreLo) * 0.36f), coreLo, coreHi);
+                    rad = 0.74f + 0.48f * Mathf.Pow(Next(), 1.45f);
+                }
+                else if (roll < 0.80f)
+                {
+                    // Rotated elliptical Gaussian lobe: elongated along splash ray (sigmaPar >> sigmaPerp) -> organic fingers + dry gaps.
+                    float lw = Next();
+                    int lobe = lw < 0.30f ? 0 : lw < 0.64f ? 1 : lw < 0.86f ? 2 : 3;
+                    if (multiTierFront && lobe == 2 && Next() < 0.42f) lobe = 1;
+                    float ang = lobe == 0 ? a0 : lobe == 1 ? a1 : lobe == 2 ? a2 : a3;
+                    float baseR = lobe == 0 ? r0 : lobe == 1 ? r1 : lobe == 2 ? r2 : r3;
+                    float ca = Mathf.Cos(ang), sa = Mathf.Sin(ang);
+                    // Log-normal distance along lobe ray + tight perpendicular spread
+                    float radial = Mathf.Clamp(baseR * Mathf.Exp(Mathf.Clamp(g0 * 0.46f, -1.1f, 0.95f)), 0.18f, 5.8f);
+                    float perp = g1 * Mathf.Clamp(baseR * 0.24f, 0.16f, 0.72f);
+                    targetX = origin.x + ca * radial - sa * perp;
+                    targetZ = Mathf.Clamp(origin.z + sa * radial + ca * perp, zLo, zHi);
+                    // Power-law droplet sizing (few large blobs, many crisp medium/fine droplets)
+                    rad = 0.54f + 0.72f * Mathf.Pow(Next(), 1.95f);
                 }
                 else
                 {
-                    int idx = k - coreCount, span = DeathFloorFanCount - coreCount;
-                    float u = multiTierFront
-                        ? Mathf.Lerp(0.14f, 1.0f, Mathf.Pow(Next(), front ? 0.58f : 0.66f))
-                        : Mathf.Lerp(0.12f, 0.98f, Mathf.Pow(Next(), front ? 0.68f : 0.78f));
-                    targetZ = front ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), u) : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), u);
-                    float strata = (idx + Next()) / span;
-                    targetX = origin.x + sign * Mathf.Lerp(0.10f, 3.15f, strata) + (Next() + Next() - 1f) * 1.05f;
-                    rad = idx < 44 ? Mathf.Lerp(0.82f, 1.22f, Next()) : Mathf.Lerp(0.60f, 0.96f, Next());
+                    // Heavy-tail log-normal outlier streaks reaching far deck Z & X organically.
+                    bool front = Next() < (multiTierFront ? 0.68f : 0.60f);
+                    float zReach = front ? frontSpan : backSpan;
+                    float tail = Mathf.Clamp(Mathf.Exp(-0.45f + Mathf.Clamp(g0 * 0.55f, -1.4f, 0.65f)), 0.12f, 1.0f);
+                    targetZ = origin.z + (front ? -1f : 1f) * zReach * tail;
+                    float xDir = Next() < 0.76f ? sign : -sign;
+                    float xTail = Mathf.Clamp(Mathf.Exp(0.15f + Mathf.Clamp(g1 * 0.60f, -1.4f, 1.15f)), 0.18f, 3.65f);
+                    targetX = origin.x + xDir * xTail;
+                    rad = 0.50f + 0.58f * Mathf.Pow(Next(), 2.15f);
                 }
-                float ft = Mathf.Lerp(0.24f, 0.62f, Next());
+                float ft = Mathf.Lerp(0.20f, 0.64f, Next());
                 Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
                 InitDrop(ref Drops[BaseDeathCount + k], origin, vel, rad, Mathf.Min(Duration, ft + 0.04f), float.PositiveInfinity, ft);
             }
@@ -198,15 +244,18 @@ namespace ZeroEngine.Render
             if (floorCount <= 0) return;
             float zLo = Mathf.Max(origin.z - 1.5f, floorMinZ), zHi = Mathf.Min(origin.z + 1.8f, floorMaxZ);
             if (zHi < zLo + 0.10f) { zLo = origin.z - 0.35f; zHi = origin.z + 0.35f; }
+            float hitAz = (sign >= 0f ? 0f : Mathf.PI) + (Next() - 0.5f) * 0.85f;
+            float hc = Mathf.Cos(hitAz), hs = Mathf.Sin(hitAz);
             for (int k = 0; k < floorCount && baseCount + k < ActiveCount; k++)
             {
-                float targetZ = (k & 1) == 0
-                    ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), Mathf.Pow(Next(), 0.8f))
-                    : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), Mathf.Pow(Next(), 0.8f));
-                float targetX = origin.x + sign * Mathf.Lerp(0.22f, 1.75f, Next()) + (Next() - 0.5f) * 0.55f;
-                float ft = Mathf.Lerp(0.16f, 0.42f, Next());
+                NextGaussianPair(out float g0, out float g1);
+                float radial = Mathf.Clamp(Mathf.Exp(0.05f + Mathf.Clamp(g0 * 0.50f, -1.2f, 0.85f)), 0.16f, 2.35f);
+                float perp = g1 * 0.42f;
+                float targetX = origin.x + hc * radial - hs * perp;
+                float targetZ = Mathf.Clamp(origin.z + hs * radial + hc * perp, zLo, zHi);
+                float ft = Mathf.Lerp(0.14f, 0.44f, Next());
                 Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
-                InitDrop(ref Drops[baseCount + k], origin, vel, Mathf.Lerp(0.54f, 0.86f, Next()), Mathf.Min(HitDuration, ft + 0.03f), float.PositiveInfinity, ft);
+                InitDrop(ref Drops[baseCount + k], origin, vel, 0.48f + 0.46f * Mathf.Pow(Next(), 1.85f), Mathf.Min(HitDuration, ft + 0.03f), float.PositiveInfinity, ft);
             }
         }
 
@@ -296,9 +345,28 @@ namespace ZeroEngine.Render
         public readonly Color32[] Cells = new Color32[Width * Height];
         public int Impacts { get; private set; }
         public int Runs { get; private set; }
+        public int PaintedMinX { get; private set; }
+        public int PaintedMaxX { get; private set; }
+        public int PaintedMinY { get; private set; }
+        public int PaintedMaxY { get; private set; }
         private uint state;
 
         private float Next() { state ^= state << 13; state ^= state >> 17; state ^= state << 5; return (state & 65535u) / 65536f; }
+
+        private void NextGaussianPair(out float g0, out float g1)
+        {
+            float u1 = Mathf.Max(1e-5f, Next());
+            float a = Next() * 6.2831853f;
+            float r = Mathf.Sqrt(-2f * Mathf.Log(u1));
+            g0 = r * Mathf.Cos(a);
+            g1 = r * Mathf.Sin(a);
+        }
+
+        private void RecordPixel(int x, int y)
+        {
+            if (x < PaintedMinX) PaintedMinX = x; if (x > PaintedMaxX) PaintedMaxX = x;
+            if (y < PaintedMinY) PaintedMinY = y; if (y > PaintedMaxY) PaintedMaxY = y;
+        }
 
         private void Deposit(int x, int y, int weight, int arrival, int maxAlpha = 248)
         {
@@ -307,12 +375,14 @@ namespace ZeroEngine.Render
             c.g = (byte)(c.a == 0 ? arrival : Mathf.Min(c.g, arrival));
             c.r = (byte)Mathf.Min(255, c.r + weight);
             c.a = (byte)Mathf.Min(maxAlpha, 162 + c.r / 2);
+            RecordPixel(x, y);
         }
 
         public void Paint(BloodDepthBurst burst, Vector3 center, Quaternion rotation, bool isHit)
         {
             Array.Clear(Cells, 0, Cells.Length);
             Impacts = Runs = 0; state = 1871;
+            PaintedMinX = Width; PaintedMaxX = -1; PaintedMinY = Height; PaintedMaxY = -1;
             var inv = Quaternion.Inverse(rotation);
             float dur = Mathf.Max(0.05f, burst.FlightDuration);
             for (int i = 0; i < burst.ActiveCount; i++)
@@ -375,8 +445,12 @@ namespace ZeroEngine.Render
                     byte delay = (byte)Mathf.Min(247, Mathf.RoundToInt(255f * (onset + 0.52f * y / len)));
                     byte arrived = Cells[bottom * Width + x].g;
                     Cells[idx] = new Color32(115, arrived, delay, 212);
+                    RecordPixel(x, bottom - y);
                     if (((y == 1 && best > 760) || (y == len && len > 6)) && Cells[idx + wick].a == 0)
+                    {
                         Cells[idx + wick] = new Color32(126, arrived, delay, 212);
+                        RecordPixel(x + wick, bottom - y);
+                    }
                 }
                 last = x;
                 if (++Runs >= 3) break;
@@ -396,6 +470,8 @@ namespace ZeroEngine.Render
         public int TrimmedPixels { get; private set; }
         public float PaintedMinX { get; private set; }
         public float PaintedMaxX { get; private set; }
+        public float PaintedMinY { get; private set; }
+        public float PaintedMaxY { get; private set; }
         public float PaintedMinZ { get; private set; }
         public float PaintedMaxZ { get; private set; }
 
@@ -473,8 +549,8 @@ namespace ZeroEngine.Render
         {
             Array.Clear(Cells, 0, Cells.Length);
             Impacts = VisiblePixels = TrimmedPixels = 0;
-            PaintedMinX = PaintedMinZ = float.PositiveInfinity;
-            PaintedMaxX = PaintedMaxZ = float.NegativeInfinity;
+            PaintedMinX = PaintedMinY = PaintedMinZ = float.PositiveInfinity;
+            PaintedMaxX = PaintedMaxY = PaintedMaxZ = float.NegativeInfinity;
             if (burst == null) return;
 
             float dur = Mathf.Max(0.05f, flightDuration), halfW = Width * 0.5f, halfD = Depth * 0.5f;
@@ -510,6 +586,7 @@ namespace ZeroEngine.Render
                     if (!supported) { Cells[idx] = default; TrimmedPixels++; continue; }
                     VisiblePixels++;
                     if (wx < PaintedMinX) PaintedMinX = wx; if (wx > PaintedMaxX) PaintedMaxX = wx;
+                    if (cellY < PaintedMinY) PaintedMinY = cellY; if (cellY > PaintedMaxY) PaintedMaxY = cellY;
                     if (wz < PaintedMinZ) PaintedMinZ = wz; if (wz > PaintedMaxZ) PaintedMaxZ = wz;
                 }
             }

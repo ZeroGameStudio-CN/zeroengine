@@ -30,6 +30,7 @@ namespace ZeroEngine.Render
                 public readonly Mesh Quad;
                 public readonly Material Drops, Lines;
                 public readonly ParticleSystem Beads, Spray, Strands;
+                public readonly ParticleSystemRenderer BeadsRenderer, SprayRenderer, StrandsRenderer;
                 public readonly ParticleSystem.Particle[] MainPoints = new ParticleSystem.Particle[120];
                 public readonly ParticleSystem.Particle[] FinePoints = new ParticleSystem.Particle[160];
                 public readonly ParticleSystem.Particle[] LinePoints = new ParticleSystem.Particle[28];
@@ -61,7 +62,7 @@ namespace ZeroEngine.Render
                     }
                     Drops = Make(2); Lines = Make(3);
                     defaultDepth = Drops.HasProperty("_ZTest") ? Drops.GetFloat("_ZTest") : 4;
-                    ParticleSystem Create(string name, Material material, int capacity)
+                    ParticleSystem Create(string name, Material material, int capacity, out ParticleSystemRenderer view)
                     {
                         var go = new GameObject(name) { hideFlags = HideFlags.HideAndDontSave };
                         go.transform.SetParent(Root.transform, false);
@@ -71,16 +72,16 @@ namespace ZeroEngine.Render
                         main.maxParticles = capacity; main.startSize3D = true; main.startLifetime = 10;
                         var emission = value.emission; emission.enabled = false;
                         var shape = value.shape; shape.enabled = false;
-                        var view = value.GetComponent<ParticleSystemRenderer>();
+                        view = value.GetComponent<ParticleSystemRenderer>();
                         view.sharedMaterial = material; view.renderMode = ParticleSystemRenderMode.Mesh;
                         view.mesh = Quad; view.alignment = ParticleSystemRenderSpace.World; view.maxParticleSize = 1;
                         view.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; view.receiveShadows = false;
                         value.useAutoRandomSeed = false; value.randomSeed = 1;
                         return value;
                     }
-                    Beads = Create("Outward wet drops", Drops, MainPoints.Length);
-                    Spray = Create("Outward fine spray", Drops, FinePoints.Length);
-                    Strands = Create("Short detached blood tails", Lines, LinePoints.Length);
+                    Beads = Create("Outward wet drops", Drops, MainPoints.Length, out BeadsRenderer);
+                    Spray = Create("Outward fine spray", Drops, FinePoints.Length, out SprayRenderer);
+                    Strands = Create("Short detached blood tails", Lines, LinePoints.Length, out StrandsRenderer);
                 }
 
                 public void Begin(Pose pose, BloodFormation owner)
@@ -96,17 +97,16 @@ namespace ZeroEngine.Render
                     }
                     SetMaterial(Drops); SetMaterial(Lines);
                     Root.SetActive(true);
-                    void Reset(ParticleSystem particles)
+                    void Reset(ParticleSystem particles, ParticleSystemRenderer view)
                     {
                         particles.gameObject.layer = pose.objectLayer;
-                        var view = particles.GetComponent<ParticleSystemRenderer>();
                         view.sortingLayerID = pose.layer; view.sortingOrder = pose.order + 1;
                         view.renderingLayerMask = pose.renderMask; view.maskInteraction = pose.mask;
                         view.enabled = true;
                         particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
                         particles.Play(false); particles.Pause(false);
                     }
-                    Reset(Beads); Reset(Spray); Reset(Strands);
+                    Reset(Beads, BeadsRenderer); Reset(Spray, SprayRenderer); Reset(Strands, StrandsRenderer);
                 }
 
                 public void Release()
@@ -314,9 +314,9 @@ namespace ZeroEngine.Render
                 bool hidden = !visible;
                 if (gatherHidden == hidden) return;
                 gatherHidden = hidden;
-                drops.GetComponent<ParticleSystemRenderer>().enabled = visible;
-                spray.GetComponent<ParticleSystemRenderer>().enabled = visible;
-                strands.GetComponent<ParticleSystemRenderer>().enabled = visible;
+                batch.BeadsRenderer.enabled = visible;
+                batch.SprayRenderer.enabled = visible;
+                batch.StrandsRenderer.enabled = visible;
                 if (!visible) VisibleCount = 0;
             }
             private static Matrix4x4 PoseMatrix(Pose pose) => Matrix4x4.TRS(pose.position, pose.rotation,

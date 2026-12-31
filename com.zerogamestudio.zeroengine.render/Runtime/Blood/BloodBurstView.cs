@@ -25,11 +25,14 @@ namespace ZeroEngine.Render
         private readonly Drop[] debris = new Drop[DebrisCount];
         private readonly RaycastHit2D[] hits = new RaycastHit2D[4];
         private readonly List<GroundEmitter> groundEmitters = new();
+        private readonly List<ParticleSystem> psScratch = new(8);
+        private readonly Vector3[] jetsScratch = new Vector3[4];
         private MaterialPropertyBlock properties;
         private MaterialPropertyBlock strandProperties;
         private Mesh strandMesh;
         private Transform strandRoot;
         private MeshRenderer strandRenderer;
+        private MeshFilter strandFilter;
         private readonly List<Vector3> strandVertices = new(640);
         private readonly List<int> strandTriangles = new(3200);
         private readonly List<Color> strandColors = new(640);
@@ -41,6 +44,7 @@ namespace ZeroEngine.Render
         private Vector2 pixelWorldSize;
         private int scopeVersion;
         private uint playGeneration;
+        private uint activeSeed;
         private BloodVisualContext context;
         private BloodVisualResources resources=>context.Resources;
         private bool playing;
@@ -61,7 +65,7 @@ namespace ZeroEngine.Render
         {
             public Transform Body, Rim;
             public MeshRenderer Renderer, RimRenderer;
-            public MeshFilter Filter;
+            public MeshFilter Filter, RimFilter;
             public Vector3 Position, Velocity, Shape, AngularVelocity, SurfacePoint;
             public Quaternion Rotation, LandRotation;
             public Vector2 SurfaceNormal;
@@ -122,17 +126,10 @@ namespace ZeroEngine.Render
             properties.SetVector(PixelWorldSizeId, new Vector4(sourcePixelSize.x, sourcePixelSize.y, 0f, 0f));
             terrain = new ContactFilter2D { useTriggers = false };
             terrain.SetLayerMask(context.TerrainMask);
+            activeSeed = seed;
             var random = new System.Random(unchecked((int)(seed * 747796405u + 2891336453u)));
             float Next(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
-            sourceTint = ReadAuthoredTint();
-            foreach (var particles in GetComponentsInChildren<ParticleSystem>(true))
-            {
-                var renderer = particles.GetComponent<ParticleSystemRenderer>();
-                if (!particles.collision.enabled || particles.collision.mode != ParticleSystemCollisionMode.Collision2D ||
-                    !renderer || renderer.renderMode != ParticleSystemRenderMode.Billboard) continue;
-                groundEmitters.Add(new GroundEmitter { System = particles,
-                    Buffer = new ParticleSystem.Particle[particles.main.maxParticles] });
-            }
+            sourceTint = CollectAuthoredEmittersAndTint();
             viewCamera = context.ViewCamera?.Invoke();
             // Authored spray keeps its own collision, visibility and lifetime throughout.
             // This detached mesh tail never truncates particles that are still flying.
@@ -143,18 +140,17 @@ namespace ZeroEngine.Render
             LiveDrops = Count;
             playing = true;
             context.ActiveBursts++;
-            var jets = new Vector3[4];
-            int depthSign = random.Next(2) == 0 ? -1 : 1;
+            var jets = jetsScratch;
             for (int i = 0; i < jets.Length; i++)
             {
-                float jz = Next(3.2f, 6.2f);
-                jets[i] = new Vector3((i - 1.5f + Next(-.45f, .45f)) * 4.0f + Next(-.6f, .6f), Next(5f, 8.2f),
-                    depthSign * (i % 2 == 0 ? -1 : 1) * jz);
+                float az = Next(0f, 6.2831853f);
+                float jz = (random.Next(2) == 0 ? -1f : 1f) * Next(2.8f, 6.5f) * Mathf.Lerp(0.65f, 1.15f, Mathf.Abs(Mathf.Sin(az)));
+                jets[i] = new Vector3((i - 1.5f + Next(-.65f, .65f)) * 4.0f + Next(-.8f, .8f), Next(4.6f, 8.6f), jz);
                 if (SprayDirection != Vector2.zero)
                 {
                     var across = new Vector2(-SprayDirection.y, SprayDirection.x);
-                    var forward = SprayDirection * Next(10.5f, 15.0f)
-                        + across * ((i - 1.5f + Next(-.45f, .45f)) * Next(2.0f, 2.7f)) + Vector2.up * Next(4.4f, 6.4f);
+                    var forward = SprayDirection * Next(9.8f, 15.5f)
+                        + across * ((i - 1.5f + Next(-.65f, .65f)) * Next(1.9f, 2.9f)) + Vector2.up * Next(4.0f, 6.8f);
                     jets[i].x = forward.x;
                     jets[i].y = forward.y;
                 }
@@ -164,17 +160,16 @@ namespace ZeroEngine.Render
                 ref var drop = ref drops[i];
                 if (!drop.Body)
                 {
-                    drop.Body = MakeRenderer("Spatial blood", out drop.Renderer);
-                    drop.Rim = MakeRenderer("Contact blood", out drop.RimRenderer);
+                    drop.Body = MakeRenderer("Spatial blood", out drop.Renderer, out drop.Filter);
+                    drop.Rim = MakeRenderer("Contact blood", out drop.RimRenderer, out drop.RimFilter);
                 }
                 drop.Variant = (i + random.Next(3)) % 3;
                 drop.Kind = 0;
                 int node = i % 6;
                 drop.Volume = i < 24 && node == 0;
-                drop.Filter = drop.Body.GetComponent<MeshFilter>();
                 drop.Filter.sharedMesh = drop.Volume ? resources.VolumeMeshFor(drop.Variant)
                     : resources.DropMeshFor(drop.Variant);
-                drop.Rim.GetComponent<MeshFilter>().sharedMesh = resources.PuddleMeshFor(drop.Variant);
+                drop.RimFilter.sharedMesh = resources.PuddleMeshFor(drop.Variant);
                 drop.Renderer.sharedMaterial = resources.DropMaterial;
                 drop.RimRenderer.sharedMaterial = resources.ShadowMaterial;
                 drop.Body.gameObject.SetActive(true);
@@ -211,35 +206,36 @@ namespace ZeroEngine.Render
         private void PrepareDebris(System.Random random)
         {
             float Next(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
-            int side = random.Next(2) == 0 ? -1 : 1;
+            float baseAngle = Next(0f, 6.2831853f);
             for (int i = 0; i < DebrisCount; i++)
             {
                 ref var piece = ref debris[i];
                 bool bone = i >= 4;
                 if (!piece.Body)
                 {
-                    if (BloodResidueStore.TryTake(context, out piece.Body, out piece.Renderer, out piece.Rim, out piece.RimRenderer))
+                    if (BloodResidueStore.TryTake(context, out piece.Body, out piece.Renderer, out piece.Filter, out piece.Rim, out piece.RimRenderer, out piece.RimFilter))
                     { piece.Body.SetParent(visuals, false); piece.Rim.SetParent(visuals, false); }
                     else
                     {
-                        piece.Body = MakeRenderer("Pixel flesh / bone", out piece.Renderer);
-                        piece.Rim = MakeRenderer("Debris contact", out piece.RimRenderer);
+                        piece.Body = MakeRenderer("Pixel flesh / bone", out piece.Renderer, out piece.Filter);
+                        piece.Rim = MakeRenderer("Debris contact", out piece.RimRenderer, out piece.RimFilter);
                     }
-                    piece.Filter = piece.Body.GetComponent<MeshFilter>();
                 }
                 piece.Kind = (byte)(bone ? 2 : 1);
                 piece.Variant = random.Next(3);
                 piece.Filter.sharedMesh = resources.DebrisMeshFor(piece.Variant, bone);
-                piece.Rim.GetComponent<MeshFilter>().sharedMesh = resources.PuddleMeshFor(piece.Variant);
+                piece.RimFilter.sharedMesh = resources.PuddleMeshFor(piece.Variant);
                 piece.Renderer.sharedMaterial = resources.DropMaterial;
                 piece.RimRenderer.sharedMaterial = resources.ShadowMaterial;
                 piece.Body.gameObject.SetActive(true);
                 piece.Rim.gameObject.SetActive(false);
                 piece.Radius = bone ? Next(.12f, .19f) : Next(.14f, .23f);
-                piece.Position = transform.position + new Vector3(Next(-.12f,.12f), Next(.02f,.18f), Next(-.3f,.3f));
-                float debrisZ = (i % 2 == 0 ? -1f : 1f) * Next(2.4f, 5.6f);
-                piece.Velocity = new Vector3(side * (i % 2 == 0 ? -1f : 1f) * Next(1.6f, 4.8f) + Next(-.8f, .8f), Next(3.4f, 6.6f), debrisZ);
-                piece.Velocity += new Vector3(SprayDirection.x * 2.6f, Mathf.Clamp(SprayDirection.y, -.4f, .8f) * 2.4f, 0f);
+                piece.Position = transform.position + new Vector3(Next(-.16f, .16f), Next(.02f, .20f), Next(-.35f, .35f));
+                // Independent 360-degree jittered golden-angle azimuth + log-normal horizontal speed so chunks scatter naturally across all 4 quadrants.
+                float az = baseAngle + i * 2.3999632f + Next(-.55f, .55f);
+                float spd = Mathf.Clamp(Mathf.Exp(1.08f + Next(-.55f, .55f)), 1.6f, 5.8f);
+                piece.Velocity = new Vector3(Mathf.Cos(az) * spd, Next(3.2f, 6.8f), Mathf.Sin(az) * spd * Next(0.85f, 1.35f));
+                piece.Velocity += new Vector3(SprayDirection.x * Next(1.8f, 3.2f), Mathf.Clamp(SprayDirection.y, -.4f, .8f) * 2.4f, 0f);
                 piece.Shape = bone ? new Vector3(Next(1.15f,1.8f), Next(.75f,1.15f), Next(.8f,1.3f))
                     : new Vector3(Next(.7f,1.3f), Next(.7f,1.1f), Next(.75f,1.35f));
                 piece.Rotation = Quaternion.Euler(Next(-70f,70f), Next(-180f,180f), Next(-100f,100f));
@@ -270,31 +266,36 @@ namespace ZeroEngine.Render
             LiveDebris = 0;
         }
 
-        private Color ReadAuthoredTint()
+        private Color CollectAuthoredEmittersAndTint()
         {
             Color tint = Color.red;
             float best = 0f;
-            // The generic root is a white collector. Its nested blood emitter owns the colour.
-            foreach (var particles in GetComponentsInChildren<ParticleSystem>(true))
+            psScratch.Clear();
+            GetComponentsInChildren(true, psScratch);
+            for (int i = 0; i < psScratch.Count; i++)
             {
+                var particles = psScratch[i];
                 var color = particles.main.startColor.Evaluate(.5f, .5f);
                 float red = color.r - Mathf.Max(color.g, color.b);
-                if (red <= best) continue;
-                best = red;
-                tint = color;
+                if (red > best) { best = red; tint = color; }
+                if (!particles.collision.enabled || particles.collision.mode != ParticleSystemCollisionMode.Collision2D) continue;
+                if (!particles.TryGetComponent<ParticleSystemRenderer>(out var renderer) || renderer.renderMode != ParticleSystemRenderMode.Billboard) continue;
+                groundEmitters.Add(new GroundEmitter { System = particles,
+                    Buffer = new ParticleSystem.Particle[particles.main.maxParticles] });
             }
+            psScratch.Clear();
             tint.a = 1f;
             return tint;
         }
 
-        private Transform MakeRenderer(string label, out MeshRenderer renderer)
+        private Transform MakeRenderer(string label, out MeshRenderer renderer, out MeshFilter filter)
         {
             // Sibling cosmetic tree has its own C# blood palette. The original prefab's
-            // The source keeps ownership of its authored particle subtree/materials.
+            // source keeps ownership of its authored particle subtree/materials.
             if (!visuals) visuals = new GameObject("Spatial death blood") { hideFlags = HideFlags.DontSave }.transform;
             var child = new GameObject(label) { hideFlags = HideFlags.DontSave, layer = gameObject.layer };
             child.transform.SetParent(visuals, false);
-            child.AddComponent<MeshFilter>();
+            filter = child.AddComponent<MeshFilter>();
             renderer = child.AddComponent<MeshRenderer>();
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
@@ -397,10 +398,28 @@ namespace ZeroEngine.Render
                 }
             }
             if (zMax < zMin) return refZ;
-            uint h = unchecked(seed * 747796405u + 2891336453u);
-            h ^= h >> 16;
-            float u = (h & 65535u) / 65535f;
-            return Mathf.Lerp(zMin, zMax, u);
+            // 3-lobe SplitMix32 + Box-Muller Gaussian Mixture Z clustering per burst so grounded particles
+            // form natural organic pools + dry gaps + heavy-tail far-Z specks instead of a flat uniform band.
+            static float Hash01(uint v)
+            {
+                v += 0x9e3779b9u;
+                v = (v ^ (v >> 16)) * 0x85ebca6bu;
+                v = (v ^ (v >> 13)) * 0xc2b2ae35u;
+                v ^= v >> 16;
+                return (v & 16777215u) / 16777216f;
+            }
+            float span = zMax - zMin;
+            float c0 = Mathf.Clamp(refZ + (Hash01(activeSeed ^ 0x11u) - 0.56f) * Mathf.Min(span * 0.45f, 1.8f), zMin, zMax);
+            float c1 = Mathf.Lerp(zMin, zMax, 0.08f + 0.42f * Hash01(activeSeed ^ 0x37u));
+            float c2 = Mathf.Lerp(zMin, zMax, 0.52f + 0.42f * Hash01(activeSeed ^ 0x73u));
+            uint k = seed ^ (activeSeed * 2654435761u);
+            float w = Hash01(k);
+            if (w >= 0.84f) return Mathf.Lerp(zMin, zMax, Hash01(k ^ 0x55u));
+            float center = w < 0.44f ? c0 : w < 0.68f ? c1 : c2;
+            float u1 = Mathf.Max(1e-4f, Hash01(k ^ 0x99u));
+            float g = Mathf.Sqrt(-2f * Mathf.Log(u1)) * Mathf.Cos(6.2831853f * Hash01(k ^ 0xc3u));
+            float sigma = Mathf.Clamp(span * (w < 0.44f ? 0.14f : 0.11f), 0.16f, 0.72f);
+            return Mathf.Clamp(center + g * sigma, zMin, zMax);
         }
 
         private void RestoreGroundParticles()
@@ -463,10 +482,10 @@ namespace ZeroEngine.Render
                 {
                     Color rawTint = piece.Kind == 2 ? new Color(.68f, .61f, .51f, 1f) * piece.Shade : sourceTint * (piece.Shade * .55f);
                     rawTint.a = 1f;
-                    if (BloodResidueStore.Retain(context, piece.Body, piece.Renderer, piece.Rim, piece.RimRenderer, rawTint, piece.Kind == 2))
+                    if (BloodResidueStore.Retain(context, piece.Body, piece.Renderer, piece.Filter, piece.Rim, piece.RimRenderer, piece.RimFilter, rawTint, piece.Kind == 2))
                     {
                         piece.Retained = true; RetainedDebris++; LiveDebris--;
-                        piece.Body = piece.Rim = null; piece.Renderer = piece.RimRenderer = null; piece.Filter = null;
+                        piece.Body = piece.Rim = null; piece.Renderer = piece.RimRenderer = null; piece.Filter = piece.RimFilter = null;
                     }
                 }
             }
@@ -686,13 +705,13 @@ namespace ZeroEngine.Render
 
         private void PrepareStrands()
         {
-            if (!strandRoot) strandRoot = MakeRenderer("Viscous blood threads", out strandRenderer);
+            if (!strandRoot) strandRoot = MakeRenderer("Viscous blood threads", out strandRenderer, out strandFilter);
             if (!strandMesh)
             {
                 strandMesh = new Mesh { name = "Pixel plasma threads", hideFlags = HideFlags.HideAndDontSave };
                 strandMesh.MarkDynamic();
             }
-            strandRoot.GetComponent<MeshFilter>().sharedMesh = strandMesh;
+            strandFilter.sharedMesh = strandMesh;
             strandRenderer.sharedMaterial = resources.DropMaterial;
         }
 

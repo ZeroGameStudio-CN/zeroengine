@@ -198,6 +198,7 @@ namespace ZeroEngine.Render
 
         private readonly StreamSource[] streams = new StreamSource[StreamLimit];
         private readonly List<MutedSub> mutedSubs = new(16);
+        private readonly List<ParticleSystem> psScratch = new(8);
         private readonly WetZone[] zones = new WetZone[ZoneLimit];
         private readonly FloorPatch[] patches = new FloorPatch[FloorPatchLimit];
         private readonly ParticleSystem.Particle[] buffer = new ParticleSystem.Particle[1024];
@@ -218,7 +219,13 @@ namespace ZeroEngine.Render
         {
             if (!root) return false;
             bool added = Track(root.transform.Find("DeathBloodParticle"), fluid) | Track(root.transform.Find("DeathChunkParticle"), fluid);
-            if (!added) foreach (var ps in root.GetComponentsInChildren<ParticleSystem>(false)) added |= TrackSystem(ps, fluid);
+            if (!added)
+            {
+                psScratch.Clear();
+                root.GetComponentsInChildren(false, psScratch);
+                for (int i = 0; i < psScratch.Count; i++) added |= TrackSystem(psScratch[i], fluid);
+                psScratch.Clear();
+            }
             return added;
         }
 
@@ -464,7 +471,8 @@ namespace ZeroEngine.Render
         private static readonly int FlightId = Shader.PropertyToID("_FlightProgress"), ParamsId = Shader.PropertyToID("_DecalParams"),
             TimingId = Shader.PropertyToID("_DecalTiming"), WallClipId = Shader.PropertyToID("_WallClipRect"), WallDepthId = Shader.PropertyToID("_WallDepthParams"),
             QuadSizeId = Shader.PropertyToID("_QuadSize"), PigmentId = Shader.PropertyToID("_PigmentColor"), TrailId = Shader.PropertyToID("_Trail"), InkId = Shader.PropertyToID("_Ink"),
-            CullModeId = Shader.PropertyToID("_CullMode"), ZTestModeId = Shader.PropertyToID("_ZTestMode"), ProjParamsId = Shader.PropertyToID("_ProjParams");
+            CullModeId = Shader.PropertyToID("_CullMode"), ZTestModeId = Shader.PropertyToID("_ZTestMode"), ProjParamsId = Shader.PropertyToID("_ProjParams"),
+            InkUvRectId = Shader.PropertyToID("_InkUvRect");
 
         private sealed class Cloud
         {
@@ -747,6 +755,7 @@ namespace ZeroEngine.Render
             m.SetVector(ParamsId, new Vector4(6f, 1f, 0f, 1f));
             m.SetFloat(CullModeId, (float)CullMode.Front);
             m.SetFloat(ZTestModeId, (float)CompareFunction.GreaterEqual);
+            m.SetVector(InkUvRectId, new Vector4(0f, 0f, 1f, 1f));
             m.SetVector(QuadSizeId, new Vector4(w * PixelBloodInk.Unit, h * PixelBloodInk.Unit, 0f, 0f));
             r = MakeRenderer(name, volumeCube, m, layer, order);
         }
@@ -777,25 +786,20 @@ namespace ZeroEngine.Render
             c.Burst.Intersect(wallCenter, wallRot, clip, OnSurface);
             if (c.Burst.HitCount == 0) return;
             wallScratch.Paint(c.Burst, wallCenter, wallRot, !isDeath);
-            if (isSideWall || backdropProbe != null)
-            {
-                int alive = 0;
-                for (int y = 0; y < BloodWallImpacts.Height; y++)
-                for (int x = 0; x < BloodWallImpacts.Width; x++)
-                {
-                    int idx = y * BloodWallImpacts.Width + x; if (wallScratch.Cells[idx].a == 0) continue;
-                    if (!OnSurface(wallCenter + wallRot * (new Vector3(x + 0.5f - BloodWallImpacts.Width * 0.5f, y + 0.5f - BloodWallImpacts.Height * 0.5f, 0f) * PixelBloodInk.Unit)))
-                        wallScratch.Cells[idx] = default; else alive++;
-                }
-                if (alive == 0) return;
-            }
+            int wMinX = wallScratch.PaintedMinX, wMaxX = wallScratch.PaintedMaxX;
+            int wMinY = wallScratch.PaintedMinY, wMaxY = wallScratch.PaintedMaxY;
+            if (wMaxX < wMinX || wMaxY < wMinY) return;
+            if ((isSideWall || backdropProbe != null) && !TrimWallCells(wallCenter, wallRot, OnSurface, ref wMinX, ref wMaxX, ref wMinY, ref wMaxY))
+                return;
 
             EnsureVolumeReceiver(ref c.WallRenderer, ref c.WallMat, ref c.WallTex, "Wall fluid impact", BloodWallImpacts.Width, BloodWallImpacts.Height, WallRenderQueue, "Background", 10);
             c.WallTex.SetPixels32(wallScratch.Cells); c.WallTex.Apply(false, false);
             float wd = Mathf.Max(0f, wallCenter.z - origin.z); c.WallDepth = wd;
             float volDepth = Mathf.Min(3.4f, Mathf.Max(0.75f, wd - 0.55f) * 2f);
-            c.WallRenderer.transform.SetPositionAndRotation(wallCenter, wallRot);
-            c.WallRenderer.transform.localScale = new Vector3(qW, qH, volDepth);
+            ComputeTightWallVolume(wallCenter, wallRot, qW, qH, wMinX, wMaxX, wMinY, wMaxY, out Vector3 fitWallCenter, out Vector2 fitWallSize, out Vector4 wallUvRect);
+            c.WallRenderer.transform.SetPositionAndRotation(fitWallCenter, wallRot);
+            c.WallRenderer.transform.localScale = new Vector3(fitWallSize.x, fitWallSize.y, volDepth);
+            c.WallMat.SetVector(InkUvRectId, wallUvRect);
             c.WallMat.SetVector(WallClipId, clip);
             c.WallMat.SetVector(WallDepthId, new Vector4(wd, Mathf.Clamp01(wd / Mathf.Max(5.5f, fadeEnd)), paletteOverride, fadeEnd));
             c.WallMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
@@ -804,6 +808,26 @@ namespace ZeroEngine.Render
             c.WallMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dir.x)); c.WallMat.SetFloat(FlightId, 0f);
             c.WallRenderer.enabled = true;
             LastDepth = wd; WallImpacts += wallScratch.Impacts; WallRuns += wallScratch.Runs; if (isDeath) DeathWalls++; else HitWalls++;
+        }
+
+        private bool TrimWallCells(Vector3 wallCenter, Quaternion wallRot, Func<Vector3, bool> onSurface,
+            ref int minX, ref int maxX, ref int minY, ref int maxY)
+        {
+            int alive = 0, tMinX = BloodWallImpacts.Width, tMaxX = -1, tMinY = BloodWallImpacts.Height, tMaxY = -1;
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                int idx = y * BloodWallImpacts.Width + x;
+                if (wallScratch.Cells[idx].a == 0) continue;
+                Vector3 cellWorld = wallCenter + wallRot * (new Vector3(x + 0.5f - BloodWallImpacts.Width * 0.5f, y + 0.5f - BloodWallImpacts.Height * 0.5f, 0f) * PixelBloodInk.Unit);
+                if (!onSurface(cellWorld)) { wallScratch.Cells[idx] = default; continue; }
+                alive++;
+                if (x < tMinX) tMinX = x; if (x > tMaxX) tMaxX = x;
+                if (y < tMinY) tMinY = y; if (y > tMaxY) tMaxY = y;
+            }
+            if (alive == 0) return false;
+            minX = tMinX; maxX = tMaxX; minY = tMinY; maxY = tMaxY;
+            return true;
         }
 
         private void AttachFloorVolume(Cloud c, Vector3 origin, float cx, float floorY, float renderFloorY, bool verified, float sMin, float sMax, float minZ, float maxZ,
@@ -838,8 +862,10 @@ namespace ZeroEngine.Render
             float qW = BloodFloorImpacts.Width * PixelBloodInk.Unit, qD = BloodFloorImpacts.Depth * PixelBloodInk.Unit;
             EnsureVolumeReceiver(ref c.FloorRenderer, ref c.FloorMat, ref c.FloorTex, "Floor fluid impact", BloodFloorImpacts.Width, BloodFloorImpacts.Depth, FloorRenderQueue, "Platform", 8);
             c.FloorTex.SetPixels32(floorScratch.Cells); c.FloorTex.Apply(false, false);
-            c.FloorRenderer.transform.SetPositionAndRotation(new Vector3(center.x, (boxMinY + boxMaxY) * 0.5f, center.z), Quaternion.identity);
-            c.FloorRenderer.transform.localScale = new Vector3(qW, boxHeight, qD);
+            ComputeTightFloorVolume(center, qW, qD, boxMinY, boxMaxY, isDeath, floorScratch, out Vector3 fitFloorCenter, out Vector3 fitFloorScale, out Vector4 floorUvRect);
+            c.FloorRenderer.transform.SetPositionAndRotation(fitFloorCenter, Quaternion.identity);
+            c.FloorRenderer.transform.localScale = fitFloorScale;
+            c.FloorMat.SetVector(InkUvRectId, floorUvRect);
             c.FloorMat.SetVector(WallClipId, UnclippedRect);
             c.FloorMat.SetVector(WallDepthId, new Vector4(0f, 0f, paletteOverride, fadeEnd));
             c.FloorMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
@@ -854,6 +880,38 @@ namespace ZeroEngine.Render
                 LastFloorSpanZ = floorScratch.PaintedMaxZ - floorScratch.PaintedMinZ;
                 if (isDeath) Contacts.RegisterOwnedFloorPatch(c.SlotIndex, center, floorY, floorScratch, flightEnd, now, now + c.Hold + c.Fade * 0.5f, c.Fluid, boxMinY, boxHeight, renderFloorY);
             }
+        }
+
+        private static void ComputeTightWallVolume(Vector3 wallCenter, Quaternion wallRot, float qW, float qH,
+            int minX, int maxX, int minY, int maxY, out Vector3 fitCenter, out Vector2 fitSize, out Vector4 uvRect)
+        {
+            int x0 = Mathf.Max(0, minX - 1), x1 = Mathf.Min(BloodWallImpacts.Width - 1, maxX + 1);
+            int y0 = Mathf.Max(0, minY - 1), y1 = Mathf.Min(BloodWallImpacts.Height - 1, maxY + 1);
+            float u0 = x0 / (float)BloodWallImpacts.Width, uSpan = Mathf.Max(4f / BloodWallImpacts.Width, (x1 - x0 + 1) / (float)BloodWallImpacts.Width);
+            float v0 = y0 / (float)BloodWallImpacts.Height, vSpan = Mathf.Max(4f / BloodWallImpacts.Height, (y1 - y0 + 1) / (float)BloodWallImpacts.Height);
+            if (u0 + uSpan > 1f) u0 = 1f - uSpan;
+            if (v0 + vSpan > 1f) v0 = 1f - vSpan;
+            float ox = (u0 + uSpan * 0.5f - 0.5f) * qW, oy = (v0 + vSpan * 0.5f - 0.5f) * qH;
+            fitCenter = wallCenter + wallRot * new Vector3(ox, oy, 0f);
+            fitSize = new Vector2(qW * uSpan, qH * vSpan);
+            uvRect = new Vector4(u0, v0, uSpan, vSpan);
+        }
+
+        private static void ComputeTightFloorVolume(Vector3 center, float qW, float qD, float boxMinY, float boxMaxY, bool isDeath,
+            BloodFloorImpacts stain, out Vector3 fitCenter, out Vector3 fitScale, out Vector4 uvRect)
+        {
+            float fullMinX = center.x - qW * 0.5f, fullMaxX = center.x + qW * 0.5f;
+            float fullMinZ = center.z - qD * 0.5f, fullMaxZ = center.z + qD * 0.5f;
+            float pad = isDeath ? 0.25f : 0.125f;
+            float minX = Mathf.Clamp(stain.PaintedMinX - pad, fullMinX, fullMaxX - 0.25f);
+            float maxX = Mathf.Clamp(stain.PaintedMaxX + pad, minX + 0.25f, fullMaxX);
+            float minZ = Mathf.Clamp(stain.PaintedMinZ - pad, fullMinZ, fullMaxZ - 0.25f);
+            float maxZ = Mathf.Clamp(stain.PaintedMaxZ + pad, minZ + 0.25f, fullMaxZ);
+            float minY = Mathf.Clamp(stain.PaintedMinY - (isDeath ? 0.85f : 0.48f), boxMinY, boxMaxY - 0.30f);
+            float maxY = Mathf.Clamp(stain.PaintedMaxY + 0.48f, minY + 0.30f, boxMaxY);
+            fitCenter = new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
+            fitScale = new Vector3(maxX - minX, maxY - minY, maxZ - minZ);
+            uvRect = new Vector4((minX - fullMinX) / qW, (minZ - fullMinZ) / qD, (maxX - minX) / qW, (maxZ - minZ) / qD);
         }
 
         private int SweepLowerStepHits(Cloud c, BloodGeometryProbe probe, Transform room, Vector3 origin, float upperFloorY, int exclMask, Func<Renderer, bool> isExcl,
@@ -1137,7 +1195,9 @@ namespace ZeroEngine.Render
 
         private static void UploadAir(MeshRenderer r, Mesh m, List<Vector3> v, List<Vector2> u, List<Color32> c, List<int> tr)
         {
-            if (!r) return; r.enabled = v.Count > 0; if (!r.enabled) return;
+            if (!r) return;
+            if (v.Count == 0) { if (r.enabled) { r.enabled = false; m.Clear(); } return; }
+            r.enabled = true;
             m.Clear(); m.SetVertices(v); m.SetUVs(0, u); m.SetColors(c); m.SetTriangles(tr, 0);
         }
 

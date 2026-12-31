@@ -687,5 +687,60 @@ namespace ZeroEngine.Render.Tests
                 Object.DestroyImmediate(room);
             }
         }
+
+        [Test]
+        public void TightFitProjectionVolumes_ShrinkUnusedBoxBounds_AndPreserveOrganicScatterRandomness()
+        {
+            var burst = new BloodDepthBurst();
+            burst.Launch(new Vector3(0f, 1.0f, 0f), Vector2.right, 317u, 0f, hasValidFloor: true, floorMinZ: -4.4f, floorMaxZ: 3.2f);
+            burst.ResolveFloorHits(_ => true);
+            int n = 0;
+            double sumX = 0, sumZ = 0, sumXX = 0, sumZZ = 0, sumXZ = 0;
+            float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+            for (int i = BloodDepthBurst.BaseDeathCount; i < burst.ActiveCount; i++)
+            {
+                var d = burst.Drops[i];
+                if (d.Outcome != BloodDropOutcome.Floor) continue;
+                var p = d.At(d.End);
+                n++; sumX += p.x; sumZ += p.z; sumXX += p.x * p.x; sumZZ += p.z * p.z; sumXZ += p.x * p.z;
+                if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+            }
+            Assert.That(n, Is.GreaterThan(40));
+            Assert.That(maxZ - minZ, Is.GreaterThan(3.5f), "Organic multi-lobe splatter must span wide Z organically.");
+            double cov = sumXZ - sumX * sumZ / n;
+            double varX = sumXX - sumX * sumX / n, varZ = sumZZ - sumZ * sumZ / n;
+            double corr = System.Math.Abs(cov / System.Math.Sqrt(System.Math.Max(1e-6, varX * varZ)));
+            Assert.That(corr, Is.LessThan(0.45), $"X/Z floor scatter must not collapse onto a diagonal line (|r|={corr:F3}).");
+
+            var hitBurst = new BloodDepthBurst();
+            hitBurst.LaunchHit(new Vector3(0f, 1.0f, 0f), Vector2.right, 99u, 0f, intensity: 0.5f, hasValidFloor: true, floorMinZ: -2.5f, floorMaxZ: 2.5f);
+            hitBurst.ResolveFloorHits(_ => true);
+            var root = new GameObject("ZE_TightVolRoot");
+            using var ctx = new BloodVisualContext(BloodVisualResourcesLoader.Load())
+            {
+                ResidueParent = root.transform,
+                TerrainMask = ~0,
+            };
+            try
+            {
+                var tracks = ctx.GetOrCreateFluidTracks(root.transform);
+                tracks.EmitSprayWithProbes(new Vector3(0f, 1.0f, 0f), Vector2.right, 99u, true, 0f, false, 0.5f, BloodFluidProfile.Blood, 0f,
+                    null, (float wx, float fy, float rz, out float lo, out float hi) => { lo = -4f; hi = 4f; return true; }, null);
+                var fr = root.GetComponentsInChildren<MeshRenderer>(true);
+                MeshRenderer floorR = null;
+                for (int i = 0; i < fr.Length; i++) if (fr[i].name == "Floor fluid impact" && fr[i].enabled) { floorR = fr[i]; break; }
+                Assert.That(floorR, Is.Not.Null);
+                float fullArea = (BloodFloorImpacts.Width * PixelBloodInk.Unit) * (BloodFloorImpacts.Depth * PixelBloodInk.Unit);
+                float tightArea = floorR.transform.localScale.x * floorR.transform.localScale.z;
+                Assert.That(tightArea, Is.LessThan(fullArea * 0.45f), $"Tight-fit hit volume must shrink wasted XZ overdraw area ({tightArea:F2} vs full {fullArea:F2}).");
+                var uvRect = floorR.sharedMaterial.GetVector("_InkUvRect");
+                Assert.That(uvRect.z, Is.GreaterThan(0.01f).And.LessThan(0.95f));
+                Assert.That(uvRect.w, Is.GreaterThan(0.01f).And.LessThan(0.95f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
     }
 }
