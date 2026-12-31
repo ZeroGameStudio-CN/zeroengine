@@ -41,6 +41,7 @@ namespace ZeroEngine.Pool
         private readonly List<Action<GameObject>> _broadcastListeners = new(4);
         private readonly List<int> _scratchBucketIds = new(16);
         private readonly Predicate<GameObject> _isDestroyedPredicate = static go => !go;
+        private static readonly Func<Object, Predicate<Object>, bool> PredicateAdapter = static (obj, pred) => pred(obj);
         private readonly Action<int, GameObject> _removeSlotMappingCallback;
         private readonly Action<Exception> _handleCallbackException;
 
@@ -74,6 +75,7 @@ namespace ZeroEngine.Pool
         public Action<GameObject, Object> OnRentBeforeInitialize { get; set; }
         public Action<GameObject, Vector3, Quaternion, Transform, long> CustomPoseApplier { get; set; }
         public Action<GameObject, bool> CustomActivator { get; set; }
+        public Action<GameObject> CustomDeactivator { get; set; }
         public Action<GameObject, Object, int> OnAfterPrepareSpawn { get; set; }
         public Action<GameObject, bool> OnBeforeReturnCleanup { get; set; }
         public Action<GameObject, Object> OnBeforeReturnNotify { get; set; }
@@ -196,28 +198,36 @@ namespace ZeroEngine.Pool
         public T TrySpawnFromBucket<T, TState>(int bucketId, Vector3 position, Quaternion rotation, Transform parent,
             bool activateOnSpawn, TState state, Action<T, TState> initialize, Object sourceForHooks, out PoolSpawnLease lease,
             Predicate<GameObject> isRetiredOrStale = null, Predicate<Object> isCompatible = null, bool knownTweenFree = false) where T : Object =>
-            TrySpawnFromBucket(bucketId, position, rotation, parent, activateOnSpawn, state, initialize, sourceForHooks, out lease, out _, isRetiredOrStale, isCompatible, knownTweenFree);
+            TrySpawnFromBucket(bucketId, position, rotation, parent, activateOnSpawn, state, initialize, sourceForHooks, out lease, out _, isRetiredOrStale, isCompatible != null ? PredicateAdapter : null, isCompatible, knownTweenFree);
 
         public T TrySpawnFromBucket<T, TState>(int bucketId, Vector3 position, Quaternion rotation, Transform parent,
             bool activateOnSpawn, TState state, Action<T, TState> initialize, Object sourceForHooks, out PoolSpawnLease lease, out bool checkoutAborted,
-            Predicate<GameObject> isRetiredOrStale = null, Predicate<Object> isCompatible = null, bool knownTweenFree = false) where T : Object
+            Predicate<GameObject> isRetiredOrStale = null, Predicate<Object> isCompatible = null, bool knownTweenFree = false) where T : Object =>
+            TrySpawnFromBucket(bucketId, position, rotation, parent, activateOnSpawn, state, initialize, sourceForHooks, out lease, out checkoutAborted, isRetiredOrStale, isCompatible != null ? PredicateAdapter : null, isCompatible, knownTweenFree);
+
+        public T TrySpawnFromBucket<T, TState, TFilterState>(int bucketId, Vector3 position, Quaternion rotation, Transform parent,
+            bool activateOnSpawn, TState state, Action<T, TState> initialize, Object sourceForHooks, out PoolSpawnLease lease, out bool checkoutAborted,
+            Predicate<GameObject> isRetiredOrStale, Func<Object, TFilterState, bool> isCompatible, TFilterState filterState, bool knownTweenFree = false) where T : Object
         {
             lease = default; checkoutAborted = false;
             if (_disposed || !_buckets.IsLive(bucketId)) return null;
             List<int> retired = null;
             int slotIndex = isRetiredOrStale == null && isCompatible == null
                 ? (TryDequeueValidIdle(bucketId, out int s) ? s : -1)
-                : ScanCompatibleSlot<T>(bucketId, dequeue: true, isRetiredOrStale, isCompatible, out _, out retired);
+                : ScanCompatibleSlot<T, TFilterState>(bucketId, dequeue: true, isRetiredOrStale, isCompatible, filterState, out _, out retired);
             if (slotIndex < 0) { if (retired != null) DestroyDetachedList(retired, null, null); return null; }
             var spawned = CompleteCheckout(slotIndex, bucketId, sourceForHooks, fromPool: true, position, rotation, parent, activateOnSpawn, state, initialize, knownTweenFree, GetTime(), out lease, retired);
             if (!spawned) checkoutAborted = true;
             return spawned;
         }
 
-        public T TryPeekCompatible<T>(int bucketId, Predicate<GameObject> isRetiredOrStale = null, Predicate<Object> isCompatible = null) where T : Object
+        public T TryPeekCompatible<T>(int bucketId, Predicate<GameObject> isRetiredOrStale = null, Predicate<Object> isCompatible = null) where T : Object =>
+            TryPeekCompatible<T, Predicate<Object>>(bucketId, isRetiredOrStale, isCompatible != null ? PredicateAdapter : null, isCompatible);
+
+        public T TryPeekCompatible<T, TFilterState>(int bucketId, Predicate<GameObject> isRetiredOrStale, Func<Object, TFilterState, bool> isCompatible, TFilterState filterState) where T : Object
         {
             if (_disposed || !_buckets.IsLive(bucketId) || _buckets.GetIdleCount(bucketId) == 0) return null;
-            ScanCompatibleSlot<T>(bucketId, dequeue: false, isRetiredOrStale, isCompatible, out T match, out var retired);
+            ScanCompatibleSlot<T, TFilterState>(bucketId, dequeue: false, isRetiredOrStale, isCompatible, filterState, out T match, out var retired);
             if (retired != null) DestroyDetachedList(retired, null, null);
             return match;
         }
@@ -271,8 +281,8 @@ namespace ZeroEngine.Pool
             return created;
         }
 
-        private int ScanCompatibleSlot<T>(int bucketId, bool dequeue, Predicate<GameObject> isRetiredOrStale,
-            Predicate<Object> isCompatible, out T match, out List<int> retired) where T : Object
+        private int ScanCompatibleSlot<T, TFilterState>(int bucketId, bool dequeue, Predicate<GameObject> isRetiredOrStale,
+            Func<Object, TFilterState, bool> isCompatible, TFilterState filterState, out T match, out List<int> retired) where T : Object
         {
             match = null; retired = null;
             int remaining = _buckets.GetIdleCount(bucketId), selected = -1;
@@ -285,7 +295,7 @@ namespace ZeroEngine.Pool
                 if (go.activeSelf || (slot.Flags & (PoolSlotFlags.Active | PoolSlotFlags.CheckoutReserved | PoolSlotFlags.Returning)) != 0) continue;
                 if (isRetiredOrStale != null && isRetiredOrStale(go)) { (retired ??= new()).Add(slotIndex); continue; }
                 var typedObj = slot.TypedReturnObject as Object ?? go;
-                bool ok = typedObj is T && (isCompatible == null || isCompatible(typedObj));
+                bool ok = typedObj is T && (isCompatible == null || isCompatible(typedObj, filterState));
                 if (ok && dequeue) { selected = slotIndex; break; }
                 if (ok && match == null) match = (T)typedObj;
                 slot.Flags |= PoolSlotFlags.Idle; _buckets.EnqueueIdle(bucketId, slotIndex, 0f, touch: false);
@@ -520,7 +530,7 @@ namespace ZeroEngine.Pool
 
         private void DeactivateCore(GameObject go, bool runReturnCleanup, bool knownTweenFree)
         {
-            if (go.activeSelf) go.SetActive(false);
+            if (go.activeSelf) { if (CustomDeactivator != null) CustomDeactivator(go); else go.SetActive(false); }
             if (runReturnCleanup && OnBeforeReturnCleanup != null && go) OnBeforeReturnCleanup(go, knownTweenFree);
             var lifecycles = _lifecycleSnapshot;
             for (int i = 0; i < lifecycles.Length && go; i++) lifecycles[i].PrepareReturn(go);
