@@ -12,6 +12,7 @@ namespace ZeroEngine.Display.UI
     [DisallowMultipleComponent]
     public sealed class CursorPixelTetherGraphic : MaskableGraphic
     {
+        private const int MaxCorePixels = 512;
         private readonly List<Vector2Int> _corePixels = new List<Vector2Int>(32);
         private readonly List<Vector2Int> _outlinePixels = new List<Vector2Int>(64);
         private readonly HashSet<long> _coreSet = new HashSet<long>();
@@ -63,6 +64,16 @@ namespace ZeroEngine.Display.UI
             {
                 ClearPath();
                 return;
+            }
+
+            for (int i = 0; i < nodeCount; i++)
+            {
+                if (float.IsNaN(nodes[i].x) || float.IsInfinity(nodes[i].x) ||
+                    float.IsNaN(nodes[i].y) || float.IsInfinity(nodes[i].y))
+                {
+                    ClearPath();
+                    return;
+                }
             }
 
             int clampedScale = Mathf.Clamp(pixelScale, 1, 6);
@@ -162,7 +173,8 @@ namespace ZeroEngine.Display.UI
 
             int cx = x0;
             int cy = y0;
-            while (true)
+            int budget = MaxCorePixels;
+            while (budget-- > 0 && _corePixels.Count < MaxCorePixels)
             {
                 TryAddCore(cx, cy);
                 if (cx == x1 && cy == y1)

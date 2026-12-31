@@ -707,6 +707,105 @@ namespace ZeroEngine.Display.Tests
             }
         }
 
+        [Test]
+        public void CursorService_AccessoryElasticityToggle_UpdatesPresenterAndPersistsIndependently()
+        {
+            Texture2D f0 = CreateTex(32, 32);
+            Sprite charm = CreateSprite(32, 32);
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                "CharmV",
+                new[]
+                {
+                    new CursorStyleEntry("Yue", new CursorLocalizedText("月"), directFrames: new[] { f0 }),
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("Sys"), useSystemCursor: true),
+                },
+                Array.Empty<CursorParticleEntry>(),
+                new[]
+                {
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryNoneId, new CursorLocalizedText("None"), isDisabledAccessory: true),
+                    new CursorAccessoryEntry("CharmV", new CursorLocalizedText("V"), directFrames: new[] { charm }),
+                });
+
+            var store = new InMemoryCursorSettingsStore();
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            var accessories = new FakeAccessoryPresenter();
+
+            using (var service = new CursorService(backend, settingsStore: store, accessoryPresenter: accessories))
+            {
+                service.Initialize(catalog);
+                Assert.That(service.AccessoryElasticityEnabled, Is.True);
+                Assert.That(accessories.LastElasticityEnabled, Is.True);
+                Assert.That(service.GetTabSettingTitle("en-US"), Is.EqualTo("Cursor"));
+                Assert.That(service.GetElasticitySettingTitle("en-US"), Is.EqualTo("Accessory Physics"));
+
+                Assert.That(service.SetAccessoryElasticityEnabled(false, persist: true), Is.True);
+                Assert.That(service.AccessoryElasticityEnabled, Is.False);
+                Assert.That(accessories.LastElasticityEnabled, Is.False);
+                Assert.That(service.AnimationsEnabled, Is.True);
+                Assert.That(store.TryLoad(out CursorPreferences saved), Is.True);
+                Assert.That(saved.AccessoryElasticityEnabled, Is.False);
+                Assert.That(saved.AnimationsEnabled, Is.True);
+
+                Assert.That(service.SetAccessoryElasticityEnabled(true, persist: true), Is.True);
+                Assert.That(service.AccessoryElasticityEnabled, Is.True);
+                Assert.That(accessories.LastElasticityEnabled, Is.True);
+            }
+        }
+
+        [Test]
+        public void CursorService_PoisedAnimationSequence_SkipsRedundantHardwareSetCursorOnRepeatedHoldFrames()
+        {
+            Texture2D f0 = CreateTex(32, 32);
+            Texture2D f1 = CreateTex(32, 32);
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                "",
+                new[]
+                {
+                    new CursorStyleEntry(
+                        "Yue",
+                        new CursorLocalizedText("月"),
+                        directFrames: new[] { f0, f1, f0, f0, f0 },
+                        frameInterval: 0.05f),
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("Sys"), useSystemCursor: true),
+                },
+                Array.Empty<CursorParticleEntry>(),
+                Array.Empty<CursorAccessoryEntry>());
+
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            using (var service = new CursorService(backend))
+            {
+                service.Initialize(catalog);
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(1));
+                Assert.That(backend.LastTexture, Is.SameAs(f0));
+
+                service.Tick(0.05f); // -> f1
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(2));
+                Assert.That(backend.LastTexture, Is.SameAs(f1));
+
+                service.Tick(0.05f); // -> f0 (first rest frame)
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(3));
+                Assert.That(backend.LastTexture, Is.SameAs(f0));
+
+                service.Tick(0.05f); // -> f0 (repeated hold frame -> must skip OS SetCursor!)
+                service.Tick(0.05f); // -> f0 (repeated hold frame -> must skip OS SetCursor!)
+                service.Tick(0.05f); // -> wraps to index 0 (f0 -> still same reference, skip!)
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(3));
+                Assert.That(backend.LastTexture, Is.SameAs(f0));
+
+                service.Tick(0.05f); // -> f1 again!
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(4));
+                Assert.That(backend.LastTexture, Is.SameAs(f1));
+            }
+        }
+
         private Texture2D CreateTex(int width, int height)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -884,8 +983,10 @@ namespace ZeroEngine.Display.Tests
             public Sprite[] LastClickFrames { get; private set; }
             public int ClickCount { get; private set; }
             public bool LastAnimationsEnabled { get; private set; } = true;
+            public bool LastElasticityEnabled { get; private set; } = true;
 
             public void SetAnimationsEnabled(bool enabled) => LastAnimationsEnabled = enabled;
+            public void SetElasticityEnabled(bool enabled) => LastElasticityEnabled = enabled;
 
             public void Show(
                 CursorAccessoryProfile profile,

@@ -189,33 +189,46 @@ namespace ZeroEngine.Display
     public readonly struct CursorPreferences : IEquatable<CursorPreferences>
     {
         public CursorPreferences(string styleId, string particlePresetId)
-            : this(styleId, particlePresetId, string.Empty, true)
+            : this(styleId, particlePresetId, string.Empty, true, true)
         {
         }
 
         public CursorPreferences(string styleId, string particlePresetId, string accessoryId)
-            : this(styleId, particlePresetId, accessoryId, true)
+            : this(styleId, particlePresetId, accessoryId, true, true)
         {
         }
 
         public CursorPreferences(string styleId, string particlePresetId, string accessoryId, bool animationsEnabled)
+            : this(styleId, particlePresetId, accessoryId, animationsEnabled, true)
+        {
+        }
+
+        public CursorPreferences(
+            string styleId,
+            string particlePresetId,
+            string accessoryId,
+            bool animationsEnabled,
+            bool accessoryElasticityEnabled)
         {
             StyleId = styleId ?? string.Empty;
             ParticlePresetId = particlePresetId ?? string.Empty;
             AccessoryId = accessoryId ?? string.Empty;
             AnimationsEnabled = animationsEnabled;
+            AccessoryElasticityEnabled = accessoryElasticityEnabled;
         }
 
         public string StyleId { get; }
         public string ParticlePresetId { get; }
         public string AccessoryId { get; }
         public bool AnimationsEnabled { get; }
+        public bool AccessoryElasticityEnabled { get; }
 
         public bool Equals(CursorPreferences other) =>
             string.Equals(StyleId, other.StyleId, StringComparison.Ordinal) &&
             string.Equals(ParticlePresetId, other.ParticlePresetId, StringComparison.Ordinal) &&
             string.Equals(AccessoryId, other.AccessoryId, StringComparison.Ordinal) &&
-            AnimationsEnabled == other.AnimationsEnabled;
+            AnimationsEnabled == other.AnimationsEnabled &&
+            AccessoryElasticityEnabled == other.AccessoryElasticityEnabled;
 
         public override bool Equals(object obj) => obj is CursorPreferences other && Equals(other);
 
@@ -227,7 +240,8 @@ namespace ZeroEngine.Display
                 int h2 = ParticlePresetId != null ? StringComparer.Ordinal.GetHashCode(ParticlePresetId) : 0;
                 int h3 = AccessoryId != null ? StringComparer.Ordinal.GetHashCode(AccessoryId) : 0;
                 int h4 = AnimationsEnabled.GetHashCode();
-                return (((((h1 * 397) ^ h2) * 397) ^ h3) * 397) ^ h4;
+                int h5 = AccessoryElasticityEnabled.GetHashCode();
+                return (((((((h1 * 397) ^ h2) * 397) ^ h3) * 397) ^ h4) * 397) ^ h5;
             }
         }
     }
@@ -275,17 +289,20 @@ namespace ZeroEngine.Display
         private readonly string _particleKey;
         private readonly string _accessoryKey;
         private readonly string _animationsKey;
+        private readonly string _elasticityKey;
 
         public PlayerPrefsCursorSettingsStore(
             string styleKey = "ZeroEngine.Display.Cursor.StyleId",
             string particleKey = "ZeroEngine.Display.Cursor.ParticlePresetId",
             string accessoryKey = "ZeroEngine.Display.Cursor.AccessoryId",
-            string animationsKey = "ZeroEngine.Display.Cursor.AnimationsEnabled")
+            string animationsKey = "ZeroEngine.Display.Cursor.AnimationsEnabled",
+            string elasticityKey = "ZeroEngine.Display.Cursor.AccessoryElasticityEnabled")
         {
             _styleKey = string.IsNullOrWhiteSpace(styleKey) ? "ZeroEngine.Display.Cursor.StyleId" : styleKey;
             _particleKey = string.IsNullOrWhiteSpace(particleKey) ? "ZeroEngine.Display.Cursor.ParticlePresetId" : particleKey;
             _accessoryKey = string.IsNullOrWhiteSpace(accessoryKey) ? "ZeroEngine.Display.Cursor.AccessoryId" : accessoryKey;
             _animationsKey = string.IsNullOrWhiteSpace(animationsKey) ? "ZeroEngine.Display.Cursor.AnimationsEnabled" : animationsKey;
+            _elasticityKey = string.IsNullOrWhiteSpace(elasticityKey) ? "ZeroEngine.Display.Cursor.AccessoryElasticityEnabled" : elasticityKey;
         }
 
         public bool TryLoad(out CursorPreferences preferences)
@@ -294,7 +311,8 @@ namespace ZeroEngine.Display
             bool hasParticle = PlayerPrefs.HasKey(_particleKey);
             bool hasAccessory = PlayerPrefs.HasKey(_accessoryKey);
             bool hasAnimations = PlayerPrefs.HasKey(_animationsKey);
-            if (!hasStyle && !hasParticle && !hasAccessory && !hasAnimations)
+            bool hasElasticity = PlayerPrefs.HasKey(_elasticityKey);
+            if (!hasStyle && !hasParticle && !hasAccessory && !hasAnimations && !hasElasticity)
             {
                 preferences = default;
                 return false;
@@ -304,7 +322,8 @@ namespace ZeroEngine.Display
                 hasStyle ? PlayerPrefs.GetString(_styleKey, string.Empty) : string.Empty,
                 hasParticle ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty,
                 hasAccessory ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty,
-                !hasAnimations || PlayerPrefs.GetInt(_animationsKey, 1) != 0);
+                !hasAnimations || PlayerPrefs.GetInt(_animationsKey, 1) != 0,
+                !hasElasticity || PlayerPrefs.GetInt(_elasticityKey, 1) != 0);
             return true;
         }
 
@@ -314,6 +333,7 @@ namespace ZeroEngine.Display
             PlayerPrefs.SetString(_particleKey, preferences.ParticlePresetId ?? string.Empty);
             PlayerPrefs.SetString(_accessoryKey, preferences.AccessoryId ?? string.Empty);
             PlayerPrefs.SetInt(_animationsKey, preferences.AnimationsEnabled ? 1 : 0);
+            PlayerPrefs.SetInt(_elasticityKey, preferences.AccessoryElasticityEnabled ? 1 : 0);
             PlayerPrefs.Save();
         }
     }
@@ -564,5 +584,6 @@ namespace ZeroEngine.Display
         void TriggerClick();
         void Hide();
         void SetAnimationsEnabled(bool enabled) { }
+        void SetElasticityEnabled(bool enabled) { }
     }
 }

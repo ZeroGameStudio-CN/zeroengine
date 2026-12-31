@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.5.0] - 2026-12-31
+- Added independent **`CursorService.AccessoryElasticityEnabled` / `SetAccessoryElasticityEnabled(bool, bool)`** toggle (`CursorPreferences.AccessoryElasticityEnabled`, `ICursorAccessoryPresenter.SetElasticityEnabled`, `CursorAccessoryOverlay.SetElasticityEnabled`) and localized `TabSettingTitle` / `ElasticitySettingTitle` on `CursorCatalogAsset` & `CursorService`.
+- Hardened `CursorAccessoryOverlay` and `CursorPixelTetherGraphic` against pointer teleports and NaN/Infinity coordinates, capping Verlet cord mesh generation at 512 core pixels.
+- Upgraded `CursorParticleOverlay` to a 64-particle zero-GC pool with circular radial scatter, pointer wake carryover, exponential velocity drag, micro-stardust scale variety, and eased sizing/fade curves.
+- Deduplicated consecutive identical hardware cursor frames in `CursorService.Tick` (`_lastAppliedFrame`) so poised multi-frame spin loops skip redundant OS `SetCursor` calls during resting hold frames.
+
 ## [2.4.0] - 2026-12-29
 - Added **zero-GC pixel-perfect Verlet physics tether (`CursorPixelTetherGraphic`)** inside `CursorAccessoryOverlay` and `CursorAccessoryProfile` (`TetherEnabled`, `TetherStartOffset`, `TetherHandOffset`, `TetherSegments`, `TetherSegmentLength`, `TetherGravity`, `TetherDamping`, `TetherRestPull`, `TetherCoreColor`, `TetherHighlightColor`, `TetherOutlineColor`, `ClickCooldownSeconds`):
   - Snaps every Bresenham cord segment and 1-art-pixel dark outline strictly onto the integer `PixelScale` grid in a single UI draw call.

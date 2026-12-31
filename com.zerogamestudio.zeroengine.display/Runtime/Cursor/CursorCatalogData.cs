@@ -20,10 +20,12 @@ namespace ZeroEngine.Display
         [SerializeField] private bool requirePixelPerfect;
 
         [Header("Setting Labels")]
+        [SerializeField] private CursorLocalizedText tabSettingTitle = new CursorLocalizedText("Cursor");
         [SerializeField] private CursorLocalizedText styleSettingTitle = new CursorLocalizedText("Cursor Style");
         [SerializeField] private CursorLocalizedText particleSettingTitle = new CursorLocalizedText("Cursor Particles");
         [SerializeField] private CursorLocalizedText accessorySettingTitle = new CursorLocalizedText("Cursor Accessory");
         [SerializeField] private CursorLocalizedText animationSettingTitle = new CursorLocalizedText("Cursor Animation");
+        [SerializeField] private CursorLocalizedText elasticitySettingTitle = new CursorLocalizedText("Accessory Physics");
 
         [Header("Catalog Entries")]
         [SerializeField] private List<CursorStyleEntry> styles = new List<CursorStyleEntry>();
@@ -34,10 +36,12 @@ namespace ZeroEngine.Display
         public string DefaultParticlePresetId => defaultParticlePresetId ?? string.Empty;
         public string DefaultAccessoryId => defaultAccessoryId ?? string.Empty;
         public bool RequirePixelPerfect => requirePixelPerfect;
+        public CursorLocalizedText TabSettingTitle => tabSettingTitle;
         public CursorLocalizedText StyleSettingTitle => styleSettingTitle;
         public CursorLocalizedText ParticleSettingTitle => particleSettingTitle;
         public CursorLocalizedText AccessorySettingTitle => accessorySettingTitle;
         public CursorLocalizedText AnimationSettingTitle => animationSettingTitle;
+        public CursorLocalizedText ElasticitySettingTitle => elasticitySettingTitle;
 
         public IReadOnlyList<CursorStyleEntry> Styles =>
             styles ?? (IReadOnlyList<CursorStyleEntry>)Array.Empty<CursorStyleEntry>();
@@ -47,6 +51,9 @@ namespace ZeroEngine.Display
 
         public IReadOnlyList<CursorAccessoryEntry> Accessories =>
             accessories ?? (IReadOnlyList<CursorAccessoryEntry>)Array.Empty<CursorAccessoryEntry>();
+
+        public string GetTabSettingTitle(string languageCode) =>
+            tabSettingTitle?.Resolve(languageCode, "Cursor") ?? "Cursor";
 
         public string GetStyleSettingTitle(string languageCode) =>
             styleSettingTitle?.Resolve(languageCode, "Cursor Style") ?? "Cursor Style";
@@ -59,6 +66,9 @@ namespace ZeroEngine.Display
 
         public string GetAnimationSettingTitle(string languageCode) =>
             animationSettingTitle?.Resolve(languageCode, "Cursor Animation") ?? "Cursor Animation";
+
+        public string GetElasticitySettingTitle(string languageCode) =>
+            elasticitySettingTitle?.Resolve(languageCode, "Accessory Physics") ?? "Accessory Physics";
 
         public void ConfigureRuntime(
             string defaultStyle,

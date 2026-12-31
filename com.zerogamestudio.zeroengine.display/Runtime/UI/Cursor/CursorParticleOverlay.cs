@@ -11,12 +11,14 @@ namespace ZeroEngine.Display.UI
     [DisallowMultipleComponent]
     public sealed class CursorParticleOverlay : MonoBehaviour, ICursorParticlePresenter
     {
-        public const int DefaultPoolSize = 40;
+        public const int DefaultPoolSize = 64;
         public const int OverlaySortingOrder = 32000;
         public static readonly Vector2 DefaultReferenceResolution = new Vector2(1920f, 1080f);
         private const float MinimumEffectiveSpawnInterval = 0.012f;
         private const float StationaryPixelThreshold = 1.5f;
         private const float ReferenceFastSpeedPxPerSec = 900f;
+        private const float VelocityDragPerSecond = 2.2f;
+        private const float MaxPointerCarrySpeed = 320f;
 
         private ParticleView[] _particles;
         private Canvas _overlayCanvas;
@@ -27,6 +29,8 @@ namespace ZeroEngine.Display.UI
         private float _spawnCooldown;
         private bool _hasPreviousPosition;
         private Vector2 _previousScreenPosition;
+        private bool _hasPreviousLocalPosition;
+        private Vector2 _previousLocalPosition;
         private uint _randomState = 0x9e3779b9u;
         private bool _isPlaying;
 
@@ -82,6 +86,7 @@ namespace ZeroEngine.Display.UI
 
             _spawnCooldown = 0f;
             _hasPreviousPosition = false;
+            _hasPreviousLocalPosition = false;
             ClearParticles();
         }
 
@@ -92,6 +97,7 @@ namespace ZeroEngine.Display.UI
             _spriteOverride = null;
             _spawnCooldown = 0f;
             _hasPreviousPosition = false;
+            _hasPreviousLocalPosition = false;
             ClearParticles();
             if (_overlayCanvas != null)
                 _overlayCanvas.gameObject.SetActive(false);
@@ -146,20 +152,14 @@ namespace ZeroEngine.Display.UI
 
             UpdateParticles(unscaledDeltaTime);
 
-            if (!applicationFocused || !pointerSample.IsAvailable)
+            if (!applicationFocused || !pointerSample.IsAvailable || !IsScreenPositionWithinBounds(pointerSample.ScreenPosition))
             {
                 _hasPreviousPosition = false;
+                _hasPreviousLocalPosition = false;
                 return;
             }
 
             Vector2 screenPos = pointerSample.ScreenPosition;
-            if (Screen.width > 0 && Screen.height > 0 &&
-                (screenPos.x < 0f || screenPos.x > Screen.width || screenPos.y < 0f || screenPos.y > Screen.height))
-            {
-                _hasPreviousPosition = false;
-                return;
-            }
-
             if (pointerSample.PrimaryPressedThisFrame)
                 TriggerClickBurst(screenPos);
 
@@ -168,6 +168,10 @@ namespace ZeroEngine.Display.UI
             _hasPreviousPosition = true;
 
             bool isStationary = moveDistance < StationaryPixelThreshold;
+            if (!TryScreenToOverlayLocal(screenPos, out Vector2 localPosition))
+                return;
+
+            Vector2 pointerVelocity = UpdatePointerVelocity(localPosition, isStationary, unscaledDeltaTime);
             if (isStationary && _profile.IdleSpawnMultiplier <= 0.0001f)
                 return;
 
@@ -176,11 +180,27 @@ namespace ZeroEngine.Display.UI
             if (_spawnCooldown > 0f)
                 return;
 
-            if (!TryScreenToOverlayLocal(screenPos, out Vector2 localPosition))
-                return;
-
-            EmitSingle(localPosition, _profile, velocityOverride: null, colorOverride: null, sizeScale: isStationary ? 0.85f : 1f);
+            float dustMix = Next01() < 0.30f ? Mathf.Lerp(0.56f, 0.76f, Next01()) : Mathf.Lerp(0.90f, 1.14f, Next01());
+            float trailScale = (isStationary ? 0.80f : 1f) * dustMix;
+            EmitSingle(localPosition, _profile, velocityOverride: null, colorOverride: null, sizeScale: trailScale, pointerVelocity: pointerVelocity);
             _spawnCooldown = effectiveInterval;
+        }
+
+        private static bool IsScreenPositionWithinBounds(Vector2 screenPos)
+        {
+            if (Screen.width <= 0 || Screen.height <= 0)
+                return true;
+            return screenPos.x >= 0f && screenPos.x <= Screen.width && screenPos.y >= 0f && screenPos.y <= Screen.height;
+        }
+
+        private Vector2 UpdatePointerVelocity(Vector2 localPosition, bool isStationary, float unscaledDeltaTime)
+        {
+            Vector2 velocity = Vector2.zero;
+            if (_hasPreviousLocalPosition && !isStationary && unscaledDeltaTime > 0.0001f)
+                velocity = Vector2.ClampMagnitude((localPosition - _previousLocalPosition) / unscaledDeltaTime, MaxPointerCarrySpeed);
+            _previousLocalPosition = localPosition;
+            _hasPreviousLocalPosition = true;
+            return velocity;
         }
 
         public static float ComputeEffectiveSpawnInterval(
@@ -300,7 +320,8 @@ namespace ZeroEngine.Display.UI
             CursorParticleProfile profile,
             Vector2? velocityOverride,
             Color? colorOverride,
-            float sizeScale)
+            float sizeScale,
+            Vector2 pointerVelocity = default)
         {
             if (_particles == null || _particles.Length == 0)
                 return;
@@ -309,12 +330,24 @@ namespace ZeroEngine.Display.UI
             _nextParticleIndex = (_nextParticleIndex + 1) % _particles.Length;
 
             float size = Mathf.Lerp(profile.MinSize, profile.MaxSize, Next01()) * sizeScale;
+            float scatterAngle = Next01() * Mathf.PI * 2f;
+            float scatterRadius = Mathf.Sqrt(Next01()) * profile.Jitter;
             particle.Position = cursorPosition + profile.Offset + new Vector2(
-                Mathf.Lerp(-profile.Jitter, profile.Jitter, Next01()),
-                Mathf.Lerp(-profile.Jitter, profile.Jitter, Next01()));
-            particle.Velocity = velocityOverride ?? new Vector2(
-                Mathf.Lerp(profile.MinVelocity.x, profile.MaxVelocity.x, Next01()),
-                Mathf.Lerp(profile.MinVelocity.y, profile.MaxVelocity.y, Next01()));
+                Mathf.Cos(scatterAngle) * scatterRadius,
+                Mathf.Sin(scatterAngle) * scatterRadius);
+
+            if (velocityOverride.HasValue)
+            {
+                particle.Velocity = velocityOverride.Value;
+            }
+            else
+            {
+                Vector2 baseVel = new Vector2(
+                    Mathf.Lerp(profile.MinVelocity.x, profile.MaxVelocity.x, Next01()),
+                    Mathf.Lerp(profile.MinVelocity.y, profile.MaxVelocity.y, Next01()));
+                float wakeFactor = profile.AlignToVelocity ? 0.22f : -0.10f;
+                particle.Velocity = baseVel + pointerVelocity * wakeFactor;
+            }
             particle.Gravity = profile.Gravity;
             particle.Drift = profile.Drift;
             particle.Phase = Next01() * Mathf.PI * 2f;
@@ -367,6 +400,8 @@ namespace ZeroEngine.Display.UI
                 }
 
                 float normalizedAge = particle.Age / particle.Lifetime;
+                float drag = Mathf.Exp(-VelocityDragPerSecond * deltaTime);
+                particle.Velocity *= drag;
                 particle.Velocity.y += particle.Gravity * deltaTime;
                 particle.Position += particle.Velocity * deltaTime;
                 particle.Position.x +=
@@ -377,11 +412,11 @@ namespace ZeroEngine.Display.UI
                 else
                     particle.Rotation += particle.RotationSpeed * deltaTime;
 
-                float size = Mathf.Lerp(particle.StartSize, particle.EndSize, normalizedAge);
+                float size = Mathf.Lerp(particle.StartSize, particle.EndSize, normalizedAge * normalizedAge);
                 float fadeIn = particle.FadeInFraction <= 0f
                     ? 1f
                     : Mathf.SmoothStep(0f, 1f, normalizedAge / particle.FadeInFraction);
-                float fadeOut = 1f - Mathf.SmoothStep(0.25f, 1f, normalizedAge);
+                float fadeOut = 1f - Mathf.SmoothStep(0.45f, 1f, normalizedAge);
                 Color color = particle.Color;
                 color.a *= fadeIn * fadeOut;
 

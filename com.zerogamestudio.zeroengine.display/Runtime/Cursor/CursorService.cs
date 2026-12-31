@@ -35,6 +35,7 @@ namespace ZeroEngine.Display
         private string _selectedParticlePresetId = string.Empty;
         private string _selectedAccessoryId = string.Empty;
         private bool _animationsEnabled = true;
+        private bool _accessoryElasticityEnabled = true;
         private string _effectiveStyleId = string.Empty;
         private string _effectiveParticlePresetId = string.Empty;
         private string _effectiveAccessoryId = string.Empty;
@@ -60,6 +61,7 @@ namespace ZeroEngine.Display
         private Vector2 _lastPointerScreenPosition;
         private float _pointerStationarySeconds;
         private bool _hardwareStyleApplied;
+        private Texture2D _lastAppliedFrame;
 
         // Particle runtime state
         private int _particleLoadVersion;
@@ -125,6 +127,7 @@ namespace ZeroEngine.Display
         public string SelectedParticlePresetId => _selectedParticlePresetId;
         public string SelectedAccessoryId => _selectedAccessoryId;
         public bool AnimationsEnabled => _animationsEnabled;
+        public bool AccessoryElasticityEnabled => _accessoryElasticityEnabled;
         public string EffectiveStyleId => _effectiveStyleId;
         public string EffectiveParticlePresetId => _effectiveParticlePresetId;
         public string EffectiveAccessoryId => _effectiveAccessoryId;
@@ -166,10 +169,12 @@ namespace ZeroEngine.Display
                     if (!string.IsNullOrWhiteSpace(saved.AccessoryId))
                         _selectedAccessoryId = saved.AccessoryId;
                     _animationsEnabled = saved.AnimationsEnabled;
+                    _accessoryElasticityEnabled = saved.AccessoryElasticityEnabled;
                 }
             }
 
             _accessoryPresenter?.SetAnimationsEnabled(_animationsEnabled);
+            _accessoryPresenter?.SetElasticityEnabled(_accessoryElasticityEnabled);
             EnsureDefaultsAssigned();
             Reconcile();
             NotifyAvailabilityIfChanged(previousAvailable);
@@ -298,6 +303,7 @@ namespace ZeroEngine.Display
                 try
                 {
                     _hardwareBackend.SetCursor(_activeFrames[0], _activeHotspot, CursorMode.Auto);
+                    _lastAppliedFrame = _activeFrames[0];
                 }
                 catch (Exception ex)
                 {
@@ -306,6 +312,30 @@ namespace ZeroEngine.Display
                     LogApplyFailureOnce(ex.Message);
                 }
             }
+
+            Changed?.Invoke();
+            return true;
+        }
+
+        /// <summary>
+        /// Enables or disables elastic tether/follow physics on the cursor accessory independently of sprite frame animations.
+        /// </summary>
+        public bool SetAccessoryElasticityEnabled(bool enabled, bool persist = true)
+        {
+            if (_disposed)
+                return false;
+
+            if (_accessoryElasticityEnabled == enabled)
+            {
+                if (persist)
+                    SavePreferences();
+                return true;
+            }
+
+            _accessoryElasticityEnabled = enabled;
+            _accessoryPresenter?.SetElasticityEnabled(_accessoryElasticityEnabled);
+            if (persist)
+                SavePreferences();
 
             Changed?.Invoke();
             return true;
@@ -434,9 +464,13 @@ namespace ZeroEngine.Display
                 return;
             }
 
+            if (ReferenceEquals(frame, _lastAppliedFrame))
+                return;
+
             try
             {
                 _hardwareBackend.SetCursor(frame, _activeHotspot, CursorMode.Auto);
+                _lastAppliedFrame = frame;
             }
             catch (Exception ex)
             {
@@ -582,6 +616,13 @@ namespace ZeroEngine.Display
             return _effectiveAccessoryId ?? string.Empty;
         }
 
+        public string GetTabSettingTitle(string languageCode)
+        {
+            return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
+                ? catalog.GetTabSettingTitle(languageCode)
+                : "Cursor";
+        }
+
         public string GetStyleSettingTitle(string languageCode)
         {
             return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
@@ -610,6 +651,13 @@ namespace ZeroEngine.Display
                 : "Cursor Animation";
         }
 
+        public string GetElasticitySettingTitle(string languageCode)
+        {
+            return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
+                ? catalog.GetElasticitySettingTitle(languageCode)
+                : "Accessory Physics";
+        }
+
         public string GetDiagnosticStatus()
         {
             string overrideText = _featureEnabledOverride.HasValue
@@ -621,7 +669,7 @@ namespace ZeroEngine.Display
                    $"style={_effectiveStyleId} (selected={_selectedStyleId}), " +
                    $"accessory={_effectiveAccessoryId} (selected={_selectedAccessoryId}, showing={IsAccessoryShowing}, motion={AccessoryMotionState}), " +
                    $"particle={_effectiveParticlePresetId} (selected={_selectedParticlePresetId}), " +
-                   $"animations={_animationsEnabled}, state={_stateStack.ActiveState}, pointerIdle={_isPointerIdle}, particlesPlaying={AreParticlesPlaying}.";
+                   $"animations={_animationsEnabled}, elasticity={_accessoryElasticityEnabled}, state={_stateStack.ActiveState}, pointerIdle={_isPointerIdle}, particlesPlaying={AreParticlesPlaying}.";
         }
 
         public void Dispose()
@@ -664,7 +712,12 @@ namespace ZeroEngine.Display
 
         private void SavePreferences()
         {
-            _settingsStore?.Save(new CursorPreferences(_selectedStyleId, _selectedParticlePresetId, _selectedAccessoryId, _animationsEnabled));
+            _settingsStore?.Save(new CursorPreferences(
+                _selectedStyleId,
+                _selectedParticlePresetId,
+                _selectedAccessoryId,
+                _animationsEnabled,
+                _accessoryElasticityEnabled));
         }
 
         private void Reconcile()
@@ -971,6 +1024,7 @@ namespace ZeroEngine.Display
             try
             {
                 _hardwareBackend.SetCursor(baseFrame, hotspot, CursorMode.Auto);
+                _lastAppliedFrame = baseFrame;
                 _hardwareStyleApplied = true;
                 _activeHotspot = hotspot;
                 _activeFrameInterval = frameInterval;
@@ -1066,6 +1120,7 @@ namespace ZeroEngine.Display
             try
             {
                 _hardwareBackend.SetCursor(seq[0], _activeHotspot, CursorMode.Auto);
+                _lastAppliedFrame = seq[0];
             }
             catch (Exception ex)
             {
@@ -1465,6 +1520,7 @@ namespace ZeroEngine.Display
             try
             {
                 _accessoryPresenter?.SetAnimationsEnabled(_animationsEnabled);
+                _accessoryPresenter?.SetElasticityEnabled(_accessoryElasticityEnabled);
                 _accessoryPresenter?.Show(profile, activeFrames, idleFrames, clickFrames);
                 _appliedAccessoryCacheKey = cacheKey;
             }
@@ -1491,6 +1547,7 @@ namespace ZeroEngine.Display
             _hasLastPointerSample = false;
             _pointerStationarySeconds = 0f;
             _hardwareStyleApplied = false;
+            _lastAppliedFrame = null;
             _activeFrameIndex = 0;
             _animationTimer = 0f;
             _activeFrames = Array.Empty<Texture2D>();
