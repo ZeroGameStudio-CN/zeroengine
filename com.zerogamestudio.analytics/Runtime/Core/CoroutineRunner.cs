@@ -61,6 +61,8 @@ namespace ZGS.Analytics
             if (AnalyticsBootstrap.IsAutomationIsolated)
                 return;
 
+            ExceptionReporter.TryDrainPendingUnobservedTaskExceptionsOnMainThread();
+
             bool explicitFlush = Interlocked.Exchange(ref _pendingMainThreadFlush, 0) != 0;
             if (!explicitFlush && Time.realtimeSinceStartupAsDouble < _nextFlush)
                 return;
@@ -84,7 +86,7 @@ namespace ZGS.Analytics
         {
             get
             {
-                if (!IsMainThread())
+                if (!IsMainThread() || !Application.isPlaying)
                     return null;
                 if (_instance == null)
                 {

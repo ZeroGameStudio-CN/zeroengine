@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -42,6 +43,11 @@ namespace ZGS.Analytics
         private const int RecurringFailureBackoffMs = 5000;
         private const int MaxConsecutiveReplayFailures = 2;
         private const int MaxTerminallyHandledTrackedFiles = 64;
+        private const int MaxPendingUnobservedTaskExceptions = 8;
+        private const int MaxExceptionUnwrapDepth = 8;
+        private const int MaxResourceKeyLength = 128;
+        private const int MaxResourceOperationLength = 64;
+        private const int MaxResourceFrameTokenLength = 80;
         private const long MinValidUnixMs = 1577836800000L; // 2020-01-01T00:00:00Z
         private const long MaxFutureToleranceMs = 86_400_000L; // 1 day
         private const int MaxPendingAgeDays = 14;
@@ -69,7 +75,27 @@ namespace ZGS.Analytics
             public long RecurringRetryAfterTicks;
         }
 
+        private readonly struct PendingUnobservedTaskRecord
+        {
+            public readonly long SessionGen;
+            public readonly string ExceptionType;
+            public readonly string Message;
+            public readonly string StackTrace;
+
+            public PendingUnobservedTaskRecord(long sessionGen, string exceptionType, string message, string stackTrace)
+            {
+                SessionGen = sessionGen;
+                ExceptionType = exceptionType;
+                Message = message;
+                StackTrace = stackTrace;
+            }
+        }
+
         private static readonly object Sync = new();
+        private static readonly object UnobservedTaskSync = new();
+        private static readonly List<PendingUnobservedTaskRecord> PendingUnobservedTasks =
+            new(MaxPendingUnobservedTaskExceptions);
+        private static int pendingUnobservedTaskCount;
         private static readonly Dictionary<string, StackReportState> ReportedStacks =
             new(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> TerminallyHandledPendingFiles =
@@ -106,6 +132,15 @@ namespace ZGS.Analytics
             RegexOptions.Compiled);
         private static readonly Regex StackHashPattern = new(
             @"\A[0-9a-f]{16}\z",
+            RegexOptions.Compiled);
+        private static readonly Regex ResourceUnsafePathPattern = new(
+            @"(?i)(?:^[a-z]:[/\\]|^\\\\|^/(?:Users|home|private|var|tmp|opt|mnt|Volumes|storage|data|sdcard|Android|proc|etc|System)/)",
+            RegexOptions.Compiled);
+        private static readonly Regex ResourceOpBadCharsPattern = new(
+            @"[^A-Za-z0-9_.-]+",
+            RegexOptions.Compiled);
+        private static readonly Regex ResourceFrameBadCharsPattern = new(
+            @"[^A-Za-z0-9_./-]+",
             RegexOptions.Compiled);
 
         private static int reportCount;
@@ -293,11 +328,16 @@ namespace ZGS.Analytics
             if (!wasEnabled)
             {
                 Interlocked.Increment(ref sessionGeneration);
+                ClearPendingUnobservedTaskExceptions();
                 lock (Sync)
                 {
                     ReportedStacks.Clear();
                     reportCount = 0;
                 }
+            }
+            else if (!cloned.EnableUnobservedTaskExceptionCapture)
+            {
+                ClearPendingUnobservedTaskExceptions();
             }
             enabled = true;
             workerSpoolEnabled = activeOptions.EnableWorkerFatalSpool;
@@ -307,6 +347,11 @@ namespace ZGS.Analytics
                 try { currentScene = SceneManager.GetActiveScene().name ?? string.Empty; }
                 catch { currentScene = string.Empty; }
                 RefreshMainThreadSnapshot();
+                if (cloned.EnableUnobservedTaskExceptionCapture && !AnalyticsBootstrap.IsAutomationIsolated)
+                {
+                    try { _ = CoroutineRunner.Instance; }
+                    catch { }
+                }
             }
             RegisterListeners();
         }
@@ -568,6 +613,126 @@ namespace ZGS.Analytics
             }
         }
 
+        /// <summary>
+        /// Drains unobserved background Task exceptions buffered from the CLR finalizer thread
+        /// onto the Unity main thread. Uses a single volatile read when empty (zero locks/allocs).
+        /// </summary>
+        public static int TryDrainPendingUnobservedTaskExceptionsOnMainThread()
+        {
+            if (Volatile.Read(ref pendingUnobservedTaskCount) == 0)
+                return 0;
+            if (!enabled)
+                return 0;
+            if (mainThreadId == 0 && CoroutineRunner.IsMainThread())
+            {
+                mainThreadId = Thread.CurrentThread.ManagedThreadId;
+                RefreshMainThreadSnapshot();
+            }
+            if (!IsKnownMainThread())
+                return 0;
+            if (!(activeOptions?.EnableUnobservedTaskExceptionCapture ?? true))
+            {
+                ClearPendingUnobservedTaskExceptions();
+                return 0;
+            }
+
+            PendingUnobservedTaskRecord[] drained;
+            lock (UnobservedTaskSync)
+            {
+                if (PendingUnobservedTasks.Count == 0)
+                {
+                    Volatile.Write(ref pendingUnobservedTaskCount, 0);
+                    return 0;
+                }
+                drained = PendingUnobservedTasks.ToArray();
+                PendingUnobservedTasks.Clear();
+                Volatile.Write(ref pendingUnobservedTaskCount, 0);
+            }
+
+            long currentGen = Volatile.Read(ref sessionGeneration);
+            int reported = 0;
+            for (int i = 0; i < drained.Length; i++)
+            {
+                PendingUnobservedTaskRecord item = drained[i];
+                if (item.SessionGen != currentGen || !enabled || !(activeOptions?.EnableUnobservedTaskExceptionCapture ?? true))
+                    continue;
+                if (TryReportInternal(item.Message, item.StackTrace, fatal: false, item.ExceptionType, item.SessionGen)
+                    == ExceptionSubmissionOutcome.Enqueued)
+                {
+                    reported++;
+                }
+            }
+            return reported;
+        }
+
+        /// <summary>
+        /// Reports a non-fatal resource / Addressables / asset load failure through the unified
+        /// sanitization, key-based dedup, quota, build-identity, and mute-policy pipeline.
+        /// </summary>
+        public static ExceptionSubmissionOutcome ReportResourceLoadFailure(
+            string exceptionType,
+            string operationName,
+            string assetKey,
+            string detail = null,
+            IReadOnlyDictionary<string, object> extraProperties = null)
+        {
+            if (!enabled || reporting)
+                return ExceptionSubmissionOutcome.Disabled;
+
+            try
+            {
+                string safeType = NormalizeExceptionType(exceptionType);
+                if (string.Equals(safeType, "unknown", StringComparison.Ordinal))
+                    safeType = "ResourceLoadException";
+                string safeKey = SanitizeResourceKey(assetKey);
+                string safeOp = SanitizeResourceOperation(operationName);
+                string safeDetail = Truncate(Sanitize(detail), MaxMessageLength);
+
+                // Exclude operationName from syntheticStack when assetKey yields a valid frame token
+                // so chained load ops (e.g. CompletedOperation + ChainOperation) collapse into 1 report.
+                string frameToken = !string.Equals(safeKey, "unknown", StringComparison.Ordinal)
+                    ? SanitizeResourceFrameToken(safeKey)
+                    : "unknown";
+                if (string.Equals(frameToken, "unknown", StringComparison.Ordinal))
+                    frameToken = SanitizeResourceFrameToken(safeOp);
+                string syntheticStack = "ZGS.Analytics.ResourceLoadFailure." + frameToken + " ()";
+
+                string message = !string.Equals(safeKey, "unknown", StringComparison.Ordinal)
+                    ? $"{safeType}: resource load failed (key={safeKey}, op={safeOp})"
+                    : $"{safeType}: resource load failed (op={safeOp})";
+                if (!string.IsNullOrEmpty(safeDetail))
+                    message += ": " + safeDetail;
+
+                var merged = new Dictionary<string, object>(4 + (extraProperties?.Count ?? 0))
+                {
+                    ["resource_key"] = safeKey,
+                    ["resource_operation"] = safeOp
+                };
+                if (extraProperties != null)
+                {
+                    foreach (var kv in extraProperties)
+                    {
+                        if (!string.IsNullOrEmpty(kv.Key) && kv.Value != null && !merged.ContainsKey(kv.Key))
+                            merged[kv.Key] = kv.Value;
+                    }
+                }
+
+                return ReportCustomException(
+                    exceptionType: safeType,
+                    message: message,
+                    syntheticStack: syntheticStack,
+                    fatal: false,
+                    recurring: false,
+                    occurrenceCount: 1,
+                    durable: false,
+                    extraProperties: merged);
+            }
+            catch
+            {
+                return ExceptionSubmissionOutcome.TransientFailure;
+            }
+        }
+
         public static Dictionary<string, object> EnsureExceptionCodeRevision(
             string eventName,
             Dictionary<string, object> parameters,
@@ -603,6 +768,8 @@ namespace ZGS.Analytics
             Application.logMessageReceived += HandleLogMessage;
             AppDomain.CurrentDomain.UnhandledException -= HandleUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += HandleUnhandledException;
+            TaskScheduler.UnobservedTaskException -= HandleUnobservedTaskException;
+            TaskScheduler.UnobservedTaskException += HandleUnobservedTaskException;
             SceneManager.activeSceneChanged -= HandleActiveSceneChanged;
             SceneManager.activeSceneChanged += HandleActiveSceneChanged;
         }
@@ -612,7 +779,176 @@ namespace ZGS.Analytics
             listenersRegistered = false;
             Application.logMessageReceived -= HandleLogMessage;
             AppDomain.CurrentDomain.UnhandledException -= HandleUnhandledException;
+            TaskScheduler.UnobservedTaskException -= HandleUnobservedTaskException;
             SceneManager.activeSceneChanged -= HandleActiveSceneChanged;
+            ClearPendingUnobservedTaskExceptions();
+        }
+
+        private static void ClearPendingUnobservedTaskExceptions()
+        {
+            lock (UnobservedTaskSync)
+            {
+                PendingUnobservedTasks.Clear();
+                Volatile.Write(ref pendingUnobservedTaskCount, 0);
+            }
+        }
+
+        private static void HandleUnobservedTaskException(object sender, UnobservedTaskExceptionEventArgs args)
+        {
+            try
+            {
+                if (!enabled || args?.Exception == null)
+                    return;
+                // Capture sessionGeneration BEFORE reading activeOptions so a concurrent Disable/Enable
+                // cannot invoke Session 1 callbacks or stamp Session 1 exceptions with Session 2's generation.
+                long capturedGen = Volatile.Read(ref sessionGeneration);
+                ExceptionReportingOptions capturedOpts = activeOptions;
+                if (capturedOpts != null && !capturedOpts.EnableUnobservedTaskExceptionCapture)
+                    return;
+                try { args.SetObserved(); } catch { }
+                EnqueueUnobservedTaskExceptionCore(args.Exception, capturedOpts, capturedGen);
+            }
+            catch
+            {
+                // Never throw on the CLR finalizer thread.
+            }
+        }
+
+        private static bool EnqueueUnobservedTaskExceptionCore(
+            Exception rawException,
+            ExceptionReportingOptions opts,
+            long capturedGen)
+        {
+            if (!enabled || rawException == null)
+                return false;
+            if (opts != null && !opts.EnableUnobservedTaskExceptionCapture)
+                return false;
+
+            Exception unwrapped = UnwrapUnobservedException(rawException);
+            if (unwrapped == null)
+                return false;
+
+            string exceptionType = SafeGetUnhandledExceptionType(unwrapped, unwrapped, opts);
+            string message = SafeGetUnhandledExceptionMessage(unwrapped, unwrapped, opts);
+            string stackTrace = SafeGetUnhandledExceptionStackTrace(unwrapped);
+
+            if (!enabled || Volatile.Read(ref sessionGeneration) != capturedGen)
+                return false;
+
+            lock (UnobservedTaskSync)
+            {
+                if (!enabled ||
+                    Volatile.Read(ref sessionGeneration) != capturedGen ||
+                    !(activeOptions?.EnableUnobservedTaskExceptionCapture ?? true))
+                {
+                    return false;
+                }
+                if (PendingUnobservedTasks.Count >= MaxPendingUnobservedTaskExceptions)
+                    return false;
+                PendingUnobservedTasks.Add(new PendingUnobservedTaskRecord(
+                    capturedGen,
+                    exceptionType,
+                    message,
+                    stackTrace));
+                Volatile.Write(ref pendingUnobservedTaskCount, PendingUnobservedTasks.Count);
+                return true;
+            }
+        }
+
+        internal static Exception UnwrapUnobservedException(Exception exception, int depth = 0)
+        {
+            if (exception == null)
+                return null;
+            if (depth > MaxExceptionUnwrapDepth)
+                return exception;
+            if (exception is OperationCanceledException)
+                return null;
+            if (exception is AggregateException aggregate)
+            {
+                var inners = aggregate.InnerExceptions;
+                if (inners == null || inners.Count == 0)
+                    return exception;
+                for (int i = 0; i < inners.Count; i++)
+                {
+                    Exception candidate = UnwrapUnobservedException(inners[i], depth + 1);
+                    if (candidate != null)
+                        return candidate;
+                }
+                return null;
+            }
+            return exception;
+        }
+
+        private static bool ContainsUnsafeResourcePathOrUri(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return false;
+            if (value[0] == '/' || value[0] == '\\')
+                return true;
+            if (value.IndexOf("://", StringComparison.Ordinal) >= 0 ||
+                value.IndexOf('\\') >= 0 ||
+                value.IndexOf('?') >= 0 ||
+                value.IndexOf('#') >= 0 ||
+                value.IndexOf("..", StringComparison.Ordinal) >= 0 ||
+                value.IndexOf('\r') >= 0 ||
+                value.IndexOf('\n') >= 0 ||
+                value.IndexOf('\t') >= 0)
+            {
+                return true;
+            }
+            if (ResourceUnsafePathPattern.IsMatch(value) ||
+                WindowsPath.IsMatch(value) ||
+                UnixPath.IsMatch(value))
+            {
+                return true;
+            }
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (ch < 32 || ch == 127)
+                    return true;
+            }
+            return false;
+        }
+
+        internal static string SanitizeResourceKey(string rawKey)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey))
+                return "unknown";
+            string trimmed = rawKey.Trim();
+            if (ContainsUnsafeResourcePathOrUri(trimmed))
+                return "unknown";
+            return trimmed.Length <= MaxResourceKeyLength
+                ? trimmed
+                : trimmed.Substring(0, MaxResourceKeyLength);
+        }
+
+        internal static string SanitizeResourceOperation(string rawOp)
+        {
+            if (string.IsNullOrWhiteSpace(rawOp))
+                return "ResourceLoad";
+            string trimmed = rawOp.Trim();
+            if (ContainsUnsafeResourcePathOrUri(trimmed))
+                return "ResourceLoad";
+            string cleaned = ResourceOpBadCharsPattern.Replace(trimmed, "_").Trim('_', '.');
+            if (cleaned.Length == 0)
+                return "ResourceLoad";
+            return cleaned.Length <= MaxResourceOperationLength
+                ? cleaned
+                : cleaned.Substring(0, MaxResourceOperationLength);
+        }
+
+        private static string SanitizeResourceFrameToken(string raw)
+        {
+            string cleaned = ResourceFrameBadCharsPattern.Replace((raw ?? string.Empty).Trim(), "_");
+            while (cleaned.IndexOf("..", StringComparison.Ordinal) >= 0)
+                cleaned = cleaned.Replace("..", "_");
+            cleaned = cleaned.Trim('_', '.', '/');
+            if (cleaned.Length == 0)
+                return "unknown";
+            return cleaned.Length <= MaxResourceFrameTokenLength
+                ? cleaned
+                : cleaned.Substring(0, MaxResourceFrameTokenLength);
         }
 
         private static void HandleActiveSceneChanged(Scene previous, Scene next)
@@ -1309,6 +1645,12 @@ namespace ZGS.Analytics
 
         internal static void InvokeUnhandledExceptionForTests(Exception exception) =>
             HandleUnhandledException(null, new UnhandledExceptionEventArgs(exception, isTerminating: true));
+
+        internal static bool EnqueueUnobservedTaskExceptionForTests(Exception exception)
+        {
+            long capturedGen = Volatile.Read(ref sessionGeneration);
+            return EnqueueUnobservedTaskExceptionCore(exception, activeOptions, capturedGen);
+        }
 
         internal static ExceptionSubmissionOutcome ReportForTests(
             string message,
@@ -2336,6 +2678,7 @@ namespace ZGS.Analytics
                 MaxReportsPerSession = source.MaxReportsPerSession,
                 RecurringReportThreshold = source.RecurringReportThreshold,
                 EnableWorkerFatalSpool = source.EnableWorkerFatalSpool,
+                EnableUnobservedTaskExceptionCapture = source.EnableUnobservedTaskExceptionCapture,
                 ContextProvider = source.ContextProvider,
                 WorkerContextProvider = source.WorkerContextProvider,
                 ExceptionTypeUnwrapper = source.ExceptionTypeUnwrapper,

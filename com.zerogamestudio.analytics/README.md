@@ -10,8 +10,10 @@ Consolidated online telemetry and player services suite: Analytics, Leaderboards
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 4.1.0
+**版本**: 4.3.0
 **Unity**: 6000.6+
+
+4.3.0 在 `ExceptionReporter` 与 `CoroutineRunner` 内置跨项目通用异常捕获能力：默认自动订阅 `TaskScheduler.UnobservedTaskException`（CLR 终结器线程安全有界队列，每帧零分配 `Volatile.Read` 快速路径在主线程自动排空，跳过纯取消异常并保留非取消外层超时异常与深层嵌套 fail-open），并新增 `ExceptionReporter.ReportResourceLoadFailure(...)`（按规范资源键去重折叠链式加载失败、拒绝本机路径/查询串/`..` 且避免短用户名误伤、产出对齐 Zero OS `_FRAME` 的稳定自有帧并遵守 `X-ZGS-Exception-Policy` 静默策略）。
 
 4.1.0 新增跨项目共享托管异常采集与服务端驱动旧版静默机制：`AnalyticsBootstrap.ConfigureCodeRevision` 与 `EnableExceptionReporting`、`ExceptionReporter`（统一堆栈脱敏/深层自有帧保留/指纹去重/复发升级/Worker 线程有界落盘及保留原始 `app_version`+`code_revision` 的跨版本重放）、`ExceptionPolicyStore` 与 `POST /events/v2/batch` 能力协商头 `X-ZGS-Exception-Policy-Capabilities: 1` / `X-ZGS-Client-Revision` 及响应策略头 `X-ZGS-Exception-Policy`（支持精准退役构建短 TTL 软静默、显式 `allow` 回滚恢复与逐项 `422 obsolete_exception_build` 终态清理），并统一 `ZGSServerProvider.LogError` 的规范 `app_exception` 字段。
 
@@ -320,6 +322,10 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v4.3.0
+- [ExceptionReporting] `ExceptionReporter` 默认内置 `TaskScheduler.UnobservedTaskException` 终结器安全有界队列（最大 8 条，可通过 `ExceptionReportingOptions.EnableUnobservedTaskExceptionCapture` 关闭），并在 `CoroutineRunner.Update` 中以单次 `Volatile.Read` 零分配快速路径自动排空至主线程上报；自动过滤纯 `OperationCanceledException` / 全取消 `AggregateException`，保留包裹取消异常的非取消外层异常（如 `IOException`）并对超过 8 层的深嵌套 fail-open。
+- [ExceptionReporting] 新增 `ExceptionReporter.ReportResourceLoadFailure(exceptionType, operationName, assetKey, detail, extraProperties)`，统一覆盖 Addressables / Resources / AssetBundle 等非阻断资源加载失败：按规范化 `assetKey` 折叠链式加载失败、拒绝 OS 绝对路径 / `?` / `..` 且不误伤短用户名、生成与 Zero OS `_FRAME` 兼容的 `ZGS.Analytics.ResourceLoadFailure.<token> ()` 帧并遵守会话配额与 `X-ZGS-Exception-Policy` 静默策略。
 
 ### v4.1.0
 - [ExceptionReporting] 新增 `ExceptionReporter`、`ExceptionReportingOptions`、`ExceptionVersionNormalizer` 与 `ExceptionPolicyStore`，提供全项目复用的托管异常采集、路径/用户名脱敏、深层自有帧保留、规范堆栈指纹去重、会话配额（瞬态失败自动回滚配额与去重）、复发升级与按 `<appId>/<buildPurpose>` 分区隔离的 Worker 线程崩溃有界落盘重放（写端 64 KiB 预算、完整保存并重放原始 `app_version` 与 `code_revision`、严格 `appId` 归属校验与可选旧目录迁移 `EnableLegacyUnpartitionedReplay`）。

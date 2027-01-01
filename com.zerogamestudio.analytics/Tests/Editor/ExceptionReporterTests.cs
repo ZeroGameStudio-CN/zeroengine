@@ -1225,6 +1225,183 @@ namespace ZGS.Analytics.Tests.Editor
             }
         }
 
+        private static Exception CreateThrownException(string message, int site)
+        {
+            try
+            {
+                if (site == 0) ThrowSiteA(message);
+                else if (site == 1) ThrowSiteB(message);
+                else ThrowSiteC(message);
+            }
+            catch (Exception ex) { return ex; }
+            return new Exception(message);
+        }
+
+        private static void ThrowSiteA(string msg) => throw new IOException(msg, new TaskCanceledException("inner timeout"));
+        private static void ThrowSiteB(string msg) => throw new InvalidOperationException(msg);
+        private static void ThrowSiteC(string msg) => throw new ArgumentException(msg);
+
+        [Test]
+        public void UnobservedTaskQueue_UnwrapsFiltersCapsAndDrainsSafelyOnMainThread()
+        {
+            ExceptionReporter.Enable(CreateOptions());
+            ExceptionReporter.ConfigureMainThreadForTests(
+                Thread.CurrentThread.ManagedThreadId,
+                _tempDir,
+                isEditor: false,
+                appVersion: "EA 0.8.2",
+                codeRevision: "20818");
+
+            // 1. Pure cancellation & all-cancellation AggregateException are dropped
+            Assert.IsFalse(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(new TaskCanceledException("canceled")));
+            Assert.IsFalse(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(
+                new AggregateException(new OperationCanceledException("c1"), new TaskCanceledException("c2"))));
+
+            // 2. Non-cancellation wrapper around TaskCanceledException (e.g. IOException timeout) MUST be preserved!
+            var timeoutWrapper = CreateThrownException("socket timeout", 0);
+            Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(new AggregateException(timeoutWrapper)));
+
+            // 3. Deep AggregateException chain (> 8 levels) MUST fail open (never silently return null)
+            Exception deep = CreateThrownException("deep root cause", 1);
+            for (int i = 0; i < 10; i++)
+                deep = new AggregateException(deep);
+            Assert.IsNotNull(ExceptionReporter.UnwrapUnobservedException(deep));
+            Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(deep));
+
+            // 4. Distinct thrown stack + bounded queue cap (max 8 entries total -> 6 more succeed, 9th dropped)
+            Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(CreateThrownException("distinct arg fault", 2)));
+            for (int i = 0; i < 5; i++)
+                Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(new Exception($"bg error {i}")));
+            Assert.IsFalse(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(new Exception("overflow 9th")));
+
+            // 5. Main-thread drain emits all distinct queued stacks (> 1) and empties queue
+            int drained = ExceptionReporter.TryDrainPendingUnobservedTaskExceptionsOnMainThread();
+            Assert.GreaterOrEqual(drained, 3, "Distinct thrown stacks must each drain into app_exception");
+            Assert.AreEqual(0, ExceptionReporter.TryDrainPendingUnobservedTaskExceptionsOnMainThread(), "Second drain must be empty no-op");
+            Assert.IsTrue(_captured.Any(e => e.EventName == "app_exception" && (string)e.Props["exception_type"] == "System.IO.IOException"));
+
+            // 6. Session generation isolation across Disable()/Enable() discards stale Session 1 items
+            _captured.Clear();
+            Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(CreateThrownException("stale session 1", 1)));
+            ExceptionReporter.Disable();
+            ExceptionReporter.Enable(CreateOptions());
+            ExceptionReporter.ConfigureMainThreadForTests(
+                Thread.CurrentThread.ManagedThreadId, _tempDir, isEditor: false, appVersion: "EA 0.8.2", codeRevision: "20818");
+            Assert.AreEqual(0, ExceptionReporter.TryDrainPendingUnobservedTaskExceptionsOnMainThread(), "Disable+Enable must discard previous session queue");
+
+            // 7. Re-enabling with opt-out (without Disable) clears buffered queue and prevents further capture
+            Assert.IsTrue(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(CreateThrownException("queued before opt-out", 1)));
+            var optOut = CreateOptions();
+            optOut.EnableUnobservedTaskExceptionCapture = false;
+            ExceptionReporter.Enable(optOut);
+            Assert.AreEqual(0, ExceptionReporter.TryDrainPendingUnobservedTaskExceptionsOnMainThread(), "Enable(optOut) must clear pending queue");
+            Assert.IsFalse(ExceptionReporter.EnqueueUnobservedTaskExceptionForTests(new InvalidOperationException("disabled")));
+
+            // 8. EditMode CoroutineRunner guard & FeedbackUploadQueue null-runner guard
+            Assert.IsNull(CoroutineRunner.Instance, "CoroutineRunner.Instance must return null in EditMode");
+            Assert.DoesNotThrow(() => FeedbackUploadQueue.StartBackgroundProcessing());
+        }
+
+        [Test]
+        public void ReportResourceLoadFailure_DedupesChainedOpsSanitizesPathsAndHonorsMutePolicy()
+        {
+            ExceptionReporter.Enable(CreateOptions());
+            ExceptionReporter.ConfigureMainThreadForTests(
+                Thread.CurrentThread.ManagedThreadId,
+                _tempDir,
+                isEditor: false,
+                appVersion: "EA 0.8.2",
+                codeRevision: "20818",
+                storeChannel: "steam");
+
+            // 1. Chained loader failures for the same asset key collapse into 1 non-durable app_exception
+            var first = ExceptionReporter.ReportResourceLoadFailure(
+                "InvalidKeyException",
+                "CompletedOperation",
+                "Audio/CatBar4",
+                "missing addressables key CatBar4");
+            var second = ExceptionReporter.ReportResourceLoadFailure(
+                "InvalidKeyException",
+                "ChainOperation",
+                "Audio/CatBar4",
+                "outer chain failed");
+            Assert.AreEqual(ExceptionSubmissionOutcome.Enqueued, first);
+            Assert.AreEqual(ExceptionSubmissionOutcome.SuppressedByQuotaOrDedup, second);
+            Assert.AreEqual(1, _captured.Count);
+            Assert.AreEqual("Audio/CatBar4", _captured[0].Props["resource_key"]);
+            Assert.AreEqual("CompletedOperation", _captured[0].Props["resource_operation"]);
+            Assert.IsFalse(_captured[0].Options.Durable);
+            Assert.AreEqual("ZGS.Analytics.ResourceLoadFailure.Audio/CatBar4 ()", _captured[0].Props["stack_top"]);
+
+            // 2. OS paths, file:// / jar:file:// URIs, fragments, queries, and embedded paths are rejected cleanly
+            foreach (string badKey in new[] {
+                "C:\\Users\\alice\\secret.ogg",
+                "/Users/bob/secret.ogg",
+                "file:///C:/Users/alice/secret.ogg",
+                "file:///Users/bob/secret.ogg",
+                "jar:file:///data/app/a.apk!/x",
+                "\\Users\\alice\\secret.ogg",
+                "bundle(C:\\Users\\alice\\secret.ogg)",
+                "Audio/CatBar4?token=123",
+                "Audio/CatBar4#secret=1",
+                "Audio/../secret"
+            })
+            {
+                Assert.AreEqual("unknown", ExceptionReporter.SanitizeResourceKey(badKey), $"Must reject unsafe key: {badKey}");
+            }
+            Assert.AreEqual("CatBar4", ExceptionReporter.SanitizeResourceKey("CatBar4"));
+            Assert.AreEqual("CatBar4", ExceptionReporter.Sanitize("CatBar4", "ar"));
+            Assert.AreEqual("ResourceLoad", ExceptionReporter.SanitizeResourceOperation("LoadBundle(C:\\Users\\alice\\foo.ab)"));
+
+            var unsafeRes = ExceptionReporter.ReportResourceLoadFailure(
+                null,
+                "LoadBundle(C:\\Users\\alice\\foo.ab)",
+                "file:///C:/Users/alice/secret.ogg",
+                "failed reading C:\\Users\\alice\\secret.ogg");
+            Assert.AreEqual(ExceptionSubmissionOutcome.Enqueued, unsafeRes);
+            Assert.AreEqual("ResourceLoadException", _captured[1].Props["exception_type"]);
+            Assert.AreEqual("unknown", _captured[1].Props["resource_key"]);
+            Assert.AreEqual("ResourceLoad", _captured[1].Props["resource_operation"]);
+            StringAssert.DoesNotContain("alice", (string)_captured[1].Props["message"]);
+            StringAssert.DoesNotContain("alice", (string)_captured[1].Props["stack_top"]);
+            Assert.AreEqual("ZGS.Analytics.ResourceLoadFailure.ResourceLoad ()", _captured[1].Props["stack_top"]);
+
+            // 3. Leading-dot keys & pure non-ASCII keys never emit '..' and fall back to safeOp cleanly
+            Assert.AreEqual(ExceptionSubmissionOutcome.Enqueued,
+                ExceptionReporter.ReportResourceLoadFailure("InvalidKeyException", "...Load", ".manifest"));
+            Assert.AreEqual("ZGS.Analytics.ResourceLoadFailure.manifest ()", _captured[2].Props["stack_top"]);
+            StringAssert.DoesNotContain("..", (string)_captured[2].Props["stack_top"]);
+
+            Assert.AreEqual(ExceptionSubmissionOutcome.Enqueued,
+                ExceptionReporter.ReportResourceLoadFailure("InvalidKeyException", "LoadLocalizedAsset", "中文资源"));
+            Assert.AreEqual("ZGS.Analytics.ResourceLoadFailure.LoadLocalizedAsset ()", _captured[3].Props["stack_top"]);
+
+            // 4. Throwing extraProperties never escapes ReportResourceLoadFailure
+            var throwingExtras = new ThrowingReadOnlyDictionary();
+            Assert.AreEqual(ExceptionSubmissionOutcome.TransientFailure,
+                ExceptionReporter.ReportResourceLoadFailure("InvalidKeyException", "LoadAsset", "Audio/ThrowTest", extraProperties: throwingExtras));
+
+            // 5. Server mute policy suppresses ReportResourceLoadFailure without consuming quota
+            var build = new ExceptionBuildIdentity("POB", "EA 0.8.2", "20818", "", "WindowsPlayer", "pc", "steam", false);
+            string muteHeader = "{\"schema\":1,\"generation\":30,\"app_id\":\"POB\",\"environment\":\"release\",\"platform_group\":\"*\",\"store_channel\":\"steam\",\"app_version\":\"0.8.2\",\"code_revision\":\"20818\",\"action\":\"mute_app_exception\",\"ttl_seconds\":300}";
+            Assert.IsTrue(ExceptionPolicyStore.ApplyHeader(muteHeader, build));
+            var muted = ExceptionReporter.ReportResourceLoadFailure("InvalidKeyException", "LoadAsset", "Audio/BossTheme");
+            Assert.AreEqual(ExceptionSubmissionOutcome.MutedByPolicy, muted);
+            Assert.AreEqual(4, _captured.Count);
+        }
+
+        private sealed class ThrowingReadOnlyDictionary : IReadOnlyDictionary<string, object>
+        {
+            public object this[string key] => throw new InvalidOperationException("boom");
+            public IEnumerable<string> Keys => throw new InvalidOperationException("boom");
+            public IEnumerable<object> Values => throw new InvalidOperationException("boom");
+            public int Count => throw new InvalidOperationException("boom");
+            public bool ContainsKey(string key) => throw new InvalidOperationException("boom");
+            public IEnumerator<KeyValuePair<string, object>> GetEnumerator() => throw new InvalidOperationException("boom");
+            public bool TryGetValue(string key, out object value) => throw new InvalidOperationException("boom");
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => throw new InvalidOperationException("boom");
+        }
+
         private sealed class AlwaysAcceptAuxiliaryProvider : IAnalyticsEnqueueProvider
         {
             public int Calls { get; private set; }

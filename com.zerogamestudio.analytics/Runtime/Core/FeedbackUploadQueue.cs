@@ -153,8 +153,12 @@ namespace ZGS.Analytics
             if (_backgroundRunning || !AnalyticsConfig.IsEffectiveUploadConfigured)
                 return;
 
+            var runner = CoroutineRunner.Instance;
+            if (runner == null)
+                return;
+
             _backgroundRunning = true;
-            CoroutineRunner.Instance.StartCoroutine(BackgroundProcessLoop());
+            runner.StartCoroutine(BackgroundProcessLoop());
         }
 
         /// <summary>

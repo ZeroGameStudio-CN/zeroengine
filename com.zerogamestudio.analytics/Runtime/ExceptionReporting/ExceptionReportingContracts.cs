@@ -135,6 +135,9 @@ namespace ZGS.Analytics
         /// <summary>Whether worker-thread unhandled exceptions may spool to disk in non-Editor builds.</summary>
         public bool EnableWorkerFatalSpool { get; set; } = true;
 
+        /// <summary>Whether TaskScheduler.UnobservedTaskException is captured into a bounded finalizer-safe queue and drained on main thread.</summary>
+        public bool EnableUnobservedTaskExceptionCapture { get; set; } = true;
+
         /// <summary>Optional main-thread callback returning game-specific run/mod/debug context.</summary>
         public Func<ExceptionContextSnapshot> ContextProvider { get; set; }
 
