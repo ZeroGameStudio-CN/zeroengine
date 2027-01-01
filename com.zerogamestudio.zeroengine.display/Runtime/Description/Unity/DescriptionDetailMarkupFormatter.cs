@@ -51,32 +51,14 @@ namespace ZeroEngine.Description.Unity
             string secHeaderHex = DescriptionMarkupRenderer.ToHex(theme.EffectiveSectionHeaderColor);
 
             var sb = new StringBuilder(384);
-            bool hasLeadingOrSections = false;
-
-            // 1. Host-supplied leading supplement lines (e.g. Buff .Details extra narrative)
-            if (slots.LeadingDetailSupplements != null)
-            {
-                for (int i = 0; i < slots.LeadingDetailSupplements.Count; i++)
-                {
-                    string sup = slots.LeadingDetailSupplements[i];
-                    if (string.IsNullOrWhiteSpace(sup)) continue;
-                    if (sb.Length > 0) sb.Append(rowGap);
-                    string text = inlineCfg.PreventNumberUnitOrphans
-                        ? DescriptionMarkupRenderer.PreventShortUnitOrphans(sup.Trim())
-                        : sup.Trim();
-                    sb.Append("<indent=").Append(indentPx).Append("><line-indent=-").Append(indentPx)
-                      .Append("><size=").Append(rowSize).Append("%><color=").Append(bulletHex)
-                      .Append(">·</color> <color=").Append(primaryHex).Append('>').Append(text)
-                      .Append("</color></size></line-indent></indent>");
-                    hasLeadingOrSections = true;
-                }
-            }
+            bool hasLeadingOrSections = AppendLeadingSupplements(
+                sb, slots.LeadingDetailSupplements, inlineCfg, indentPx, rowSize, bulletHex, primaryHex, rowGap);
 
             // 2. Structured sections by CategoryId
             var sections = detailProjection?.Sections;
             var glossary = FilterGlossaryEntries(detailProjection?.Glossary, slots.ExcludeGlossaryCanonicalKey);
             int nonEmptySectionCount = CountNonEmptySections(sections);
-            bool multiGroup = (nonEmptySectionCount > 1) || (nonEmptySectionCount > 0 && glossary.Count > 0);
+            bool multiGroup = (nonEmptySectionCount > 1) || ((nonEmptySectionCount > 0 || hasLeadingOrSections) && glossary.Count > 0);
             bool showHeaders = compCfg.ShowSectionHeaders && multiGroup;
 
             if (sections != null)
@@ -85,12 +67,6 @@ namespace ZeroEngine.Description.Unity
                 {
                     var sec = sections[s];
                     if (sec == null || !sec.HasContent) continue;
-
-                    bool isBuildSources = StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.BuildSources);
-                    bool isKeyDiff = StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.KeyDifference);
-                    bool isBreakdown = isKeyDiff
-                        || StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.ActionBreakdown)
-                        || StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.FormulaBreakdown);
 
                     if (sb.Length > 0)
                     {
@@ -106,49 +82,9 @@ namespace ZeroEngine.Description.Unity
                           .Append(headerGap);
                     }
 
-                    if (sec.Rows != null && sec.Rows.Count > 0)
-                    {
-                        if (isBuildSources)
-                        {
-                            AppendBuildSourceRows(sb, sec.Rows, rowSize, secondaryHex, sepHex, primaryHex, compCfg.BuildSourceArrow, rowGap);
-                        }
-                        else if (isKeyDiff && slots.GroupKeyDiffRows)
-                        {
-                            Func<int, string> hitsFormatter = slots.KeyDiffHitsCountFormatter;
-                            if (hitsFormatter == null && !string.IsNullOrWhiteSpace(slots.LocaleCode))
-                            {
-                                string loc = slots.LocaleCode;
-                                var ov = slots.LabelTemplateOverride;
-                                string tid = slots.LabelTableId;
-                                hitsFormatter = count => DescriptionLabelCatalog.FormatHitsCount(count, loc, ov, tid);
-                            }
-                            var grouped = GroupNumericKeyDiffRows(sec.Rows, hitsFormatter);
-                            AppendBreakdownRows(sb, grouped, theme, compCfg, indentPx, rowSize, secSize, bulletHex, primaryHex, secondaryHex, rowGap);
-                        }
-                        else if (isBreakdown)
-                        {
-                            AppendBreakdownRows(sb, sec.Rows, theme, compCfg, indentPx, rowSize, secSize, bulletHex, primaryHex, secondaryHex, rowGap);
-                        }
-                        else
-                        {
-                            AppendGenericRows(sb, sec.Rows, theme, rowSize, secSize, primaryHex, secondaryHex, rowGap);
-                        }
-                    }
-                    else if (sec.Spans != null && sec.Spans.Count > 0)
-                    {
-                        string rendered = DescriptionMarkupRenderer.RenderInlineSpansPreservingMarkup(
-                            sec.Spans,
-                            theme,
-                            outerDefaultColor: theme.EffectiveDetailPrimaryTextColor,
-                            maxNoBreakTokenLength: inlineCfg.MaxNoBreakTokenLength,
-                            useThemeBoldForSemanticRefs: false,
-                            boldValues: true,
-                            useRgbaColorTags: false);
-                        if (inlineCfg.PreventNumberUnitOrphans)
-                            rendered = DescriptionMarkupRenderer.PreventShortUnitOrphans(rendered);
-                        sb.Append("<size=").Append(rowSize).Append("%>").Append(rendered).Append("</size>");
-                    }
-
+                    AppendSectionContent(
+                        sb, sec, theme, inlineCfg, compCfg, slots, indentPx, rowSize, secSize,
+                        bulletHex, primaryHex, secondaryHex, sepHex, rowGap);
                     hasLeadingOrSections = true;
                 }
             }
@@ -162,16 +98,7 @@ namespace ZeroEngine.Description.Unity
                       .Append(writer.WriteDivider(DescriptionDividerKind.Section))
                       .Append('\n');
 
-                    string glossaryTitle = !string.IsNullOrWhiteSpace(slots.GlossarySectionTitle)
-                        ? slots.GlossarySectionTitle
-                        : (!string.IsNullOrWhiteSpace(slots.LocaleCode)
-                            ? DescriptionLabelCatalog.Resolve(
-                                DescriptionLabelKeys.SectionGlossary,
-                                slots.LocaleCode,
-                                slots.LabelTemplateOverride,
-                                slots.LabelTableId)
-                            : null);
-
+                    string glossaryTitle = ResolveGlossarySectionTitle(slots);
                     if (showHeaders && !string.IsNullOrWhiteSpace(glossaryTitle))
                     {
                         sb.Append("<size=").Append(headerSize).Append("%><color=").Append(secHeaderHex)
@@ -194,6 +121,114 @@ namespace ZeroEngine.Description.Unity
             }
 
             return sb.ToString();
+        }
+
+        private static bool AppendLeadingSupplements(
+            StringBuilder sb,
+            IReadOnlyList<string> supplements,
+            DescriptionInlineLayoutSettings inlineCfg,
+            int indentPx,
+            int rowSize,
+            string bulletHex,
+            string primaryHex,
+            string rowGap)
+        {
+            if (supplements == null) return false;
+            bool appended = false;
+            for (int i = 0; i < supplements.Count; i++)
+            {
+                string sup = supplements[i];
+                if (string.IsNullOrWhiteSpace(sup)) continue;
+                if (sb.Length > 0) sb.Append(rowGap);
+                string text = inlineCfg.PreventNumberUnitOrphans
+                    ? DescriptionMarkupRenderer.PreventShortUnitOrphans(sup.Trim())
+                    : sup.Trim();
+                sb.Append("<indent=").Append(indentPx).Append("><line-indent=-").Append(indentPx)
+                  .Append("><size=").Append(rowSize).Append("%><color=").Append(bulletHex)
+                  .Append(">·</color> <color=").Append(primaryHex).Append('>').Append(text)
+                  .Append("</color></size></line-indent></indent>");
+                appended = true;
+            }
+            return appended;
+        }
+
+        private static void AppendSectionContent(
+            StringBuilder sb,
+            DescriptionSection sec,
+            DescriptionThemeAsset theme,
+            DescriptionInlineLayoutSettings inlineCfg,
+            DescriptionCompanionLayoutConfig compCfg,
+            DescriptionPresentationSlots slots,
+            int indentPx,
+            int rowSize,
+            int secSize,
+            string bulletHex,
+            string primaryHex,
+            string secondaryHex,
+            string sepHex,
+            string rowGap)
+        {
+            bool isBuildSources = StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.BuildSources);
+            bool isKeyDiff = StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.KeyDifference);
+            bool isBreakdown = isKeyDiff
+                || StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.ActionBreakdown)
+                || StringComparer.OrdinalIgnoreCase.Equals(sec.CategoryId, SectionCategoryIds.FormulaBreakdown);
+
+            if (sec.Rows != null && sec.Rows.Count > 0)
+            {
+                if (isBuildSources)
+                {
+                    AppendBuildSourceRows(sb, sec.Rows, rowSize, secondaryHex, sepHex, primaryHex, compCfg.BuildSourceArrow, rowGap);
+                }
+                else if (isKeyDiff && slots.GroupKeyDiffRows)
+                {
+                    Func<int, string> hitsFormatter = slots.KeyDiffHitsCountFormatter;
+                    if (hitsFormatter == null && !string.IsNullOrWhiteSpace(slots.LocaleCode))
+                    {
+                        string loc = slots.LocaleCode;
+                        var ov = slots.LabelTemplateOverride;
+                        string tid = slots.LabelTableId;
+                        hitsFormatter = count => DescriptionLabelCatalog.FormatHitsCount(count, loc, ov, tid);
+                    }
+                    var grouped = GroupNumericKeyDiffRows(sec.Rows, hitsFormatter);
+                    AppendBreakdownRows(sb, grouped, theme, compCfg, indentPx, rowSize, secSize, bulletHex, primaryHex, secondaryHex, rowGap);
+                }
+                else if (isBreakdown)
+                {
+                    AppendBreakdownRows(sb, sec.Rows, theme, compCfg, indentPx, rowSize, secSize, bulletHex, primaryHex, secondaryHex, rowGap);
+                }
+                else
+                {
+                    AppendGenericRows(sb, sec.Rows, theme, rowSize, secSize, primaryHex, secondaryHex, rowGap);
+                }
+            }
+            else if (sec.Spans != null && sec.Spans.Count > 0)
+            {
+                string rendered = DescriptionMarkupRenderer.RenderInlineSpansPreservingMarkup(
+                    sec.Spans,
+                    theme,
+                    outerDefaultColor: theme.EffectiveDetailPrimaryTextColor,
+                    maxNoBreakTokenLength: inlineCfg.MaxNoBreakTokenLength,
+                    useThemeBoldForSemanticRefs: false,
+                    boldValues: true,
+                    useRgbaColorTags: false);
+                if (inlineCfg.PreventNumberUnitOrphans)
+                    rendered = DescriptionMarkupRenderer.PreventShortUnitOrphans(rendered);
+                sb.Append("<size=").Append(rowSize).Append("%>").Append(rendered).Append("</size>");
+            }
+        }
+
+        private static string ResolveGlossarySectionTitle(DescriptionPresentationSlots slots)
+        {
+            if (!string.IsNullOrWhiteSpace(slots.GlossarySectionTitle))
+                return slots.GlossarySectionTitle;
+            if (string.IsNullOrWhiteSpace(slots.LocaleCode))
+                return null;
+            return DescriptionLabelCatalog.Resolve(
+                DescriptionLabelKeys.SectionGlossary,
+                slots.LocaleCode,
+                slots.LabelTemplateOverride,
+                slots.LabelTableId);
         }
 
         public static string FormatGlossaryEntries(

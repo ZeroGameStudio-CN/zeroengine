@@ -89,5 +89,38 @@ namespace ZeroEngine.Description.Unity.UI.Tests
             Assert.That(InlineChrome.GetBinding(companion.Body), Is.Not.Null);
             Object.DestroyImmediate(companion.gameObject);
         }
+
+        [Test]
+        public void AbilityCardComposer_WithZeroEngineUiInlineWriter_EmitsNativePillsAndDividers()
+        {
+            var pres = AbilityCardRichTextComposer.Compose(new AbilityCardComposeInput
+            {
+                TitleMarkup = "傲慢之血 II",
+                StatModifiersMarkup = "-20% 生命上限",
+                LocaleCode = "zh-CN",
+                Sections = new[]
+                {
+                    new AbilityCardSectionSpec
+                    {
+                        Title = "技能",
+                        Metadata = new AbilityMetadataSpec(
+                            cooldownSeconds: 10f,
+                            activationCost: 40f,
+                            castConditions: AbilityCastConditionFlags.Instant | AbilityCastConditionFlags.UsableWhileStunned),
+                        RawBodyFallback = "获得5秒霸体。"
+                    },
+                    new AbilityCardSectionSpec
+                    {
+                        Title = "被动",
+                        RawBodyFallback = "获得自负。"
+                    }
+                }
+            }, _theme, _layout, ZeroEngineUiInlineWriter.Shared);
+
+            Assert.That(InlineMarkup.ContainsDividers(pres.SummaryMarkup), Is.True);
+            Assert.That(InlineMarkup.ContainsPills(pres.SummaryMarkup), Is.True);
+            Assert.That(pres.SummaryMarkup, Does.Contain("瞬发"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("受击可放"));
+        }
     }
 }

@@ -441,6 +441,11 @@ namespace ZeroEngine.Description.Unity
                 MakeRole("semantic.tag.highlighted", "#F4C972", "#FACC1534", "#F4C972D8", bold: true),
                 MakeRole("semantic.synergy", "#67E8F9", "#06B6D42B", "#22D3EEB8", bold: true),
                 MakeRole("semantic.risk", "#FFD6DA", "#4A1218F2", "#F44E5CE0", bold: true),
+                // Ability metadata roles
+                MakeRole("semantic.ability.metric", "#CBD5E1", "#14181FE0", "#94A3B86C", bold: false),
+                MakeRole("semantic.ability.cost", "#E2E8F0", "#14181FE0", "#94A3B86C", bold: false),
+                MakeRole("semantic.ability.condition", "#9CE4FC", "#13222BE2", "#58C2EA8E", bold: true),
+                MakeRole("semantic.ability.condition.highlight", "#FFE59E", "#2C2312E4", "#F4C458A2", bold: true),
                 // Rarity roles
                 MakeRole("rarity.common", "#E2E8F0", "#33415538", "#94A3B890", bold: true),
                 MakeRole("rarity.uncommon", "#6EE7B7", "#05966930", "#34D399B0", bold: true),

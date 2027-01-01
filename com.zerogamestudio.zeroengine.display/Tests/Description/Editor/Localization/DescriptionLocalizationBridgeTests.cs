@@ -235,6 +235,8 @@ namespace ZeroEngine.Description.Localization.Tests
                 var report = LocalizationAuditService.RunAudit(manifest, dir);
                 Assert.That(report.Findings.Any(f => f.GateId == LocalizationAuditGateId.PlaceholderAndSemantic && f.RuleCode == "missing-semantic-ref" && f.EntryKey == "Slash"), Is.True);
                 Assert.That(report.Findings.Any(f => f.GateId == LocalizationAuditGateId.RequiredKeyContract && f.RuleCode == "required-key-missing" && f.EntryKey == DescriptionLabelKeys.SectionGlossary), Is.True);
+                Assert.That(report.Findings.Any(f => f.GateId == LocalizationAuditGateId.RequiredKeyContract && f.EntryKey == DescriptionLabelKeys.AbilityConditionInstant), Is.False,
+                    "Optional ability condition keys must NOT expand Gate 4 required-key enforcement on existing host tables.");
             }
             finally
             {

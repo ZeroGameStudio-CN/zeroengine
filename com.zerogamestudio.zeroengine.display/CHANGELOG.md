@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.6.0] - 2027-01-01
+- Added pure-C# `ZeroEngine.Description.AbilityMetadataProjector` (`AbilityMetadataSpec`, `AbilityCastConditionFlags`, `AbilityMetricItem`, `AbilityMetricMarkupStyle`) with 15-locale built-in ability cooldown, cost, and exceptional cast-condition labels (`Instant`, `ActionCancel`, `UsableWhileStunned`) and host `ITemplateSource` override precedence while preserving the existing 14-key Gate 4 `AllRequiredKeys` contract.
+- Added `ZeroEngine.Description.Unity.AbilityCardRichTextComposer` (`AbilityCardSectionSpec`, `AbilityCardComposeInput`) for theme- and layout-driven V2 multi-section ability/class cards with numeric heading metrics, dedicated 9-slice cast-condition pill strips, hairline section dividers, and `DescriptionDetailMarkupFormatter` supplement/glossary delegation.
+- Added default `semantic.ability.*` theme roles and `ability-meta` chip-group admission in full detail/inspector policies.
+
 ## [2.5.3] - 2027-01-01
 - Rebuilt `Plugins/macOS/WallpaperMacOS.bundle` universal (`x86_64` + `arm64`) binary with `-mmacosx-version-min=12.0` (previously `26.0`), fixing `dlopen` load failures on macOS 12–15.
 

@@ -224,5 +224,123 @@ namespace ZeroEngine.Description.Tests
             Assert.That(ruMarkup, Does.Contain("Термины"));
             Assert.That(ruMarkup, Does.Contain("3 удара"));
         }
+
+        [Test]
+        public void AbilityCardComposer_RendersStructuredDividersNumericMetricsAndCastConditionPills()
+        {
+            var input = new AbilityCardComposeInput
+            {
+                TitleMarkup = "<size=132%><b>暴食之血 II</b></size>",
+                StatModifiersMarkup = "+20% 生命上限  -10 幸运",
+                LocaleCode = "zh-CN",
+                Sections = new[]
+                {
+                    new AbilityCardSectionSpec
+                    {
+                        Title = "技能",
+                        TitleIconAnchor = "class-skill",
+                        TitleIconSpace = "<space=1.5em>",
+                        Metadata = new AbilityMetadataSpec(
+                            cooldownSeconds: 4f,
+                            castConditions: AbilityCastConditionFlags.Instant | AbilityCastConditionFlags.ActionCancel),
+                        BodySpans = new[] { new InlineSpan(InlineSpanKind.Plain, "流失15%当前生命值。") }
+                    },
+                    new AbilityCardSectionSpec
+                    {
+                        Title = "必杀",
+                        TitleIconAnchor = "class-ult",
+                        TitleIconSpace = "<space=1.5em>",
+                        Metadata = new AbilityMetadataSpec(
+                            activationCost: 80f,
+                            resourceIconAnchor: "blood-energy",
+                            resourceIconSpace: "<space=1.05em>",
+                            castConditions: AbilityCastConditionFlags.Instant | AbilityCastConditionFlags.ActionCancel | AbilityCastConditionFlags.UsableWhileStunned),
+                        BodySpans = new[] { new InlineSpan(InlineSpanKind.Plain, "立刻生成1个高阶食物。") }
+                    }
+                },
+                DetailSupplements = new[] { "额外说明：食物可回复血能。" },
+                GlossaryEntries = new[]
+                {
+                    new GlossaryEntry(
+                        new SemanticRef("ability", "Devour"),
+                        "暴食",
+                        AbilityMetadataProjector.RoleCondition,
+                        new[] { new InlineSpan(InlineSpanKind.Plain, "移动中直接触发") })
+                }
+            };
+
+            var pres = AbilityCardRichTextComposer.Compose(input, _theme, _layout);
+
+            Assert.That(pres.TitleMarkup, Does.Contain("暴食之血 II"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("+20% 生命上限"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("<link=\"class-skill\">"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("冷却 "));
+            Assert.That(pres.SummaryMarkup, Does.Contain("<b>4</b>"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("<link=\"blood-energy\">消耗</link><space=1.05em>"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("<b>80</b>"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("瞬发"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("受击可放"));
+            Assert.That(pres.SummaryMarkup, Does.Contain("</nobr> <nobr>"));
+            Assert.That(pres.HasDetails, Is.True);
+            Assert.That(pres.DetailsMarkup, Does.Contain("额外说明"));
+            Assert.That(pres.DetailsMarkup, Does.Contain("术语"));
+            Assert.That(pres.DetailsMarkup, Does.Contain("暴食"));
+            Assert.That(pres.DetailsMarkup, Does.Contain("移动中直接触发"));
+        }
+
+        [Test]
+        public void AbilityCardComposer_HandlesNullThemeStatOnlyCardsAndUnsafeTitleAnchors()
+        {
+            var statOnly = AbilityCardRichTextComposer.Compose(new AbilityCardComposeInput
+            {
+                TitleMarkup = "<b>Stat Only</b>",
+                StatModifiersMarkup = "+10% HP",
+                LocaleCode = "en-US",
+                Sections = new[]
+                {
+                    new AbilityCardSectionSpec { Metadata = new AbilityMetadataSpec() }
+                }
+            });
+
+            Assert.That(statOnly.SummaryMarkup, Is.EqualTo("<size=88%>+10% HP</size>"));
+            Assert.That(statOnly.SummaryMarkup, Does.Not.Contain("───"));
+
+            var unsafeAnchor = AbilityCardRichTextComposer.Compose(new AbilityCardComposeInput
+            {
+                TitleMarkup = "<b>Ability</b>",
+                LocaleCode = "en-US",
+                Sections = new[]
+                {
+                    new AbilityCardSectionSpec
+                    {
+                        Title = "Skill",
+                        TitleIconAnchor = "bad\"anchor><size=999>",
+                        TitleIconSpace = "<space=1.5em>",
+                        Metadata = new AbilityMetadataSpec(
+                            cooldownSeconds: 5f,
+                            castConditions: AbilityCastConditionFlags.Instant | AbilityCastConditionFlags.UsableWhileStunned),
+                        BodySpans = new[] { new InlineSpan(InlineSpanKind.Plain, "Strike.") }
+                    }
+                }
+            }, theme: null, layout: null);
+
+            Assert.That(unsafeAnchor.SummaryMarkup, Does.Not.Contain("<link=\"bad"));
+            Assert.That(unsafeAnchor.SummaryMarkup, Does.Contain("Instant"));
+            Assert.That(unsafeAnchor.SummaryMarkup, Does.Contain("Usable in Stun"));
+            Assert.That(unsafeAnchor.SummaryMarkup, Does.Contain("<b>5</b>"));
+
+            var runtimeTheme = DescriptionThemeAsset.CreateRuntimeDefault();
+            try
+            {
+                Assert.That(runtimeTheme.TryGetRoleStyle(AbilityMetadataProjector.RoleMetric, out _), Is.True);
+                Assert.That(runtimeTheme.TryGetRoleStyle(AbilityMetadataProjector.RoleCost, out _), Is.True);
+                Assert.That(runtimeTheme.TryGetRoleStyle(AbilityMetadataProjector.RoleCondition, out _), Is.True);
+                Assert.That(runtimeTheme.TryGetRoleStyle(AbilityMetadataProjector.RoleConditionHighlight, out _), Is.True);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(runtimeTheme);
+            }
+        }
     }
 }

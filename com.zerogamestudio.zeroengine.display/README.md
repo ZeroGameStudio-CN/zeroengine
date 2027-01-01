@@ -90,13 +90,14 @@ Engine-agnostic semantic template compilation, multi-language grammar primitives
   - Core contracts: `SemanticRef`, `ValueRef`, `MessagePlan`, `ResolvedValue`, `DescriptionDocument`, `DescriptionRegistry`, `DescriptionDiagnostic`, `DependencySet`.
   - Multi-language grammar primitives (auto-delegating to `ZeroEngine.Localization.Core` when installed, with compact calibrated standalone fallback): Korean postpositions `{ko:을/를}`, French elision `{fr:de}`, CLDR cardinal plurals `{plural:0|one=#...|other=#...}`, and dynamic input hints `{input:expand|fallback=[Alt]}`.
   - 15-locale `DescriptionLabelCatalog` & `DescriptionLabelKeys` (including `nl-NL`, strict `zh-CN` vs `zh-TW` separation) with host `ITemplateSource` override precedence.
+  - `AbilityMetadataProjector` (`AbilityMetadataSpec`, `AbilityCastConditionFlags`, `AbilityMetricItem`, `AbilityMetricMarkupStyle`): unified pure-C# projection of ability cooldowns, activation/sustained costs, and exceptional cast conditions (`Instant`, `ActionCancel`, `UsableWhileStunned`) to structured chips or inline TMP heading markup.
   - Shared `DescriptionTemplateValidator` for runtime and CI localization quality gates.
 - **`ZeroEngine.Description.Localization` & `ZeroEngine.Description.Localization.Editor` (`Runtime/Description/Localization`, `Editor/Description/Localization`)**: Auto-enabled when `com.zerogamestudio.zeroengine.localization >= 2.3.0` (`ZEROENGINE_LOCALIZATION_CORE`); provides single-source linguistics binding, `LocalizationCatalogTemplateSource`, `DescriptionLocalizationContextFactory`, `GlossarySemanticNamespaceHandler` (`{term:<ConceptId>}`), and `[InitializeOnLoad]` zero-glue Gate 4 + Gate 6 registration into `LocalizationAuditService`.
-- **`ZeroEngine.Description.Unity` (`Runtime/Description/Unity`)**: Data-driven `DescriptionThemeAsset`, `DescriptionLayoutAsset`, TMP `DescriptionMarkupRenderer` (CJK + European short-unit `<nobr>`), `DescriptionDetailMarkupFormatter` (auto-resolves 15-locale glossary headers & pluralized hit counts), auto-wrapping uGUI `DescriptionChipStripView`, and structured `DescriptionDocumentCardView`.
+- **`ZeroEngine.Description.Unity` (`Runtime/Description/Unity`)**: Data-driven `DescriptionThemeAsset`, `DescriptionLayoutAsset`, TMP `DescriptionMarkupRenderer` (CJK + European short-unit `<nobr>`), `DescriptionRichTextComposer`, `AbilityCardRichTextComposer` (multi-section ability/class cards with numeric heading metrics, dedicated 9-slice cast-condition pill rows, and theme dividers), `DescriptionDetailMarkupFormatter` (auto-resolves 15-locale glossary headers & pluralized hit counts), auto-wrapping uGUI `DescriptionChipStripView`, and structured `DescriptionDocumentCardView`.
 
 ## Version
 
-`2.1.0` (`com.zerogamestudio.zeroengine.display`) - Multi-language description grammar primitives, 15-locale `DescriptionLabelCatalog`, single-source `ZeroEngine.Description.Localization` bridge, and zero-glue Editor auto-wiring.
+`2.6.0` (`com.zerogamestudio.zeroengine.display`) - Multi-language description grammar primitives, 15-locale `DescriptionLabelCatalog`, `AbilityMetadataProjector`, V2 `AbilityCardRichTextComposer`, single-source `ZeroEngine.Description.Localization` bridge, and zero-glue Editor auto-wiring.
 
 ---
 
