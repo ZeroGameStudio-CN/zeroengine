@@ -2,6 +2,11 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.5.3 · Align cohort pin & pixel-exact parity regression tests with ZeroEngine Render 1.5.3
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.5.3` (scoped geometry shortlists, 2D ground cache, lazy floor columns, dirty-rect trimming, and zero-LOH burst emitter pooling).
+- Adds `BloodFluidTracksTests` regression coverage for nested/invalidated `QueryScope` parity and 24,576-pixel byte-for-byte floor impact equivalence.
+
 ## 1.5.2 · Align cohort pin with ZeroEngine Render 1.5.2
 
 - Requires `com.zerogamestudio.zeroengine.render` `1.5.2` (lower-step `BloodGeometryProbe` caching & zero-allocation hot-path fix).

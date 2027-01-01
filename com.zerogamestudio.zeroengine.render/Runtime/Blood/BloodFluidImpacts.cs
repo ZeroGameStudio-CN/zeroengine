@@ -380,7 +380,13 @@ namespace ZeroEngine.Render
 
         public void Paint(BloodDepthBurst burst, Vector3 center, Quaternion rotation, bool isHit)
         {
-            Array.Clear(Cells, 0, Cells.Length);
+            if (PaintedMaxX >= PaintedMinX && PaintedMaxY >= PaintedMinY)
+            {
+                int spanX = PaintedMaxX - PaintedMinX + 1;
+                for (int y = PaintedMinY; y <= PaintedMaxY; y++)
+                    Array.Clear(Cells, y * Width + PaintedMinX, spanX);
+            }
+            else Array.Clear(Cells, 0, Cells.Length);
             Impacts = Runs = 0; state = 1871;
             PaintedMinX = Width; PaintedMaxX = -1; PaintedMinY = Height; PaintedMaxY = -1;
             var inv = Quaternion.Inverse(rotation);
@@ -463,8 +469,17 @@ namespace ZeroEngine.Render
     {
         public const int Width = 128, Depth = 192;
         public readonly Color32[] Cells = new Color32[Width * Depth];
-        private readonly bool[] colSupported = new bool[Width];
+        private readonly byte[] colState = new byte[Width];
         private readonly float[] colMinZ = new float[Width], colMaxZ = new float[Width];
+        private Vector3 lazyCenter;
+        private float lazyFloorY, lazyRefZ;
+        private BloodGeometryProbe.FloorSpanProbe lazyProbe;
+        private int dirtyMinX = Width, dirtyMaxX = -1, dirtyMinZ = Depth, dirtyMaxZ = -1;
+        public int DirtyMinX => dirtyMinX;
+        public int DirtyMaxX => dirtyMaxX;
+        public int DirtyMinZ => dirtyMinZ;
+        public int DirtyMaxZ => dirtyMaxZ;
+        public bool HasDirtyCells => dirtyMaxX >= dirtyMinX && dirtyMaxZ >= dirtyMinZ;
         public int Impacts { get; private set; }
         public int VisiblePixels { get; private set; }
         public int TrimmedPixels { get; private set; }
@@ -486,23 +501,40 @@ namespace ZeroEngine.Render
             c.r = (byte)Mathf.Min(255, c.r + weight);
             if (c.a == 0 || encodedY > c.b) c.b = encodedY;
             c.a = (byte)Mathf.Min(maxAlpha, 166 + c.r / 2);
+            if (x < dirtyMinX) dirtyMinX = x; if (x > dirtyMaxX) dirtyMaxX = x;
+            if (z < dirtyMinZ) dirtyMinZ = z; if (z > dirtyMaxZ) dirtyMaxZ = z;
+        }
+
+        public void BeginLazySupportColumns(Vector3 floorCenter, float floorY, float refZ, BloodGeometryProbe.FloorSpanProbe probe)
+        {
+            Array.Clear(colState, 0, Width);
+            lazyCenter = floorCenter; lazyFloorY = floorY; lazyRefZ = refZ; lazyProbe = probe;
+        }
+
+        public void ClearLazySupportProbe() => lazyProbe = null;
+
+        private bool EnsureColumnSupported(int ix)
+        {
+            byte st = colState[ix];
+            if (st != 0) return st == 2;
+            if (lazyProbe == null) { colState[ix] = 1; colMinZ[ix] = colMaxZ[ix] = 0f; return false; }
+            float wx = lazyCenter.x + (ix + 0.5f - Width * 0.5f) * PixelBloodInk.Unit;
+            if (lazyProbe(wx, lazyFloorY, lazyRefZ, out float minZ, out float maxZ) && maxZ - minZ >= PixelBloodInk.Unit)
+            { colState[ix] = 2; colMinZ[ix] = minZ; colMaxZ[ix] = maxZ; return true; }
+            colState[ix] = 1; colMinZ[ix] = colMaxZ[ix] = 0f; return false;
         }
 
         public void BuildSupportColumns(Vector3 floorCenter, float floorY, float refZ, BloodGeometryProbe.FloorSpanProbe probe)
         {
-            for (int ix = 0; ix < Width; ix++)
-            {
-                float wx = floorCenter.x + (ix + 0.5f - Width * 0.5f) * PixelBloodInk.Unit;
-                if (probe != null && probe(wx, floorY, refZ, out float minZ, out float maxZ) && maxZ - minZ >= PixelBloodInk.Unit)
-                { colSupported[ix] = true; colMinZ[ix] = minZ; colMaxZ[ix] = maxZ; }
-                else { colSupported[ix] = false; colMinZ[ix] = colMaxZ[ix] = 0f; }
-            }
+            BeginLazySupportColumns(floorCenter, floorY, refZ, probe);
+            for (int ix = 0; ix < Width; ix++) EnsureColumnSupported(ix);
+            lazyProbe = null;
         }
 
         public bool IsWorldPointSupported(Vector3 floorCenter, float wx, float wz)
         {
             int ix = Mathf.FloorToInt((wx - floorCenter.x) * PixelBloodInk.Ppu + Width * 0.5f);
-            if ((uint)ix >= Width || !colSupported[ix]) return false;
+            if ((uint)ix >= Width || !EnsureColumnSupported(ix)) return false;
             float halfU = PixelBloodInk.Unit * 0.5f;
             return wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix];
         }
@@ -547,7 +579,13 @@ namespace ZeroEngine.Render
         public void PaintUnifiedVolume(BloodDepthBurst burst, Vector3 floorCenter, bool isHit, float floorY, float renderFloorY, float boxMinY, float boxHeight,
             float flightDuration, BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
         {
-            Array.Clear(Cells, 0, Cells.Length);
+            if (HasDirtyCells)
+            {
+                int spanX = dirtyMaxX - dirtyMinX + 1;
+                for (int z = dirtyMinZ; z <= dirtyMaxZ; z++)
+                    Array.Clear(Cells, z * Width + dirtyMinX, spanX);
+            }
+            dirtyMinX = Width; dirtyMaxX = -1; dirtyMinZ = Depth; dirtyMaxZ = -1;
             Impacts = VisiblePixels = TrimmedPixels = 0;
             PaintedMinX = PaintedMinY = PaintedMinZ = float.PositiveInfinity;
             PaintedMaxX = PaintedMaxY = PaintedMaxZ = float.NegativeInfinity;
@@ -571,12 +609,13 @@ namespace ZeroEngine.Render
         private void TrimUnifiedCells(Vector3 floorCenter, float floorY, float renderFloorY, float boxMinY, float boxHeight,
             BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
         {
+            if (!HasDirtyCells) return;
             float halfW = Width * 0.5f, halfD = Depth * 0.5f, halfU = PixelBloodInk.Unit * 0.5f;
-            for (int iz = 0; iz < Depth; iz++)
+            for (int iz = dirtyMinZ; iz <= dirtyMaxZ; iz++)
             {
                 float wz = floorCenter.z + (iz + 0.5f - halfD) * PixelBloodInk.Unit;
                 int row = iz * Width;
-                for (int ix = 0; ix < Width; ix++)
+                for (int ix = dirtyMinX; ix <= dirtyMaxX; ix++)
                 {
                     int idx = row + ix;
                     if (Cells[idx].a == 0) continue;
@@ -596,7 +635,7 @@ namespace ZeroEngine.Render
             BloodGeometryProbe.FloorPointProbe upperPoint, BloodGeometryProbe.FloorPointProbe lowerPoint)
         {
             if (Mathf.Abs(cellY - renderFloorY) <= 0.26f)
-                return colSupported[ix] && wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix] && (upperPoint == null || upperPoint(wx, floorY, wz));
+                return EnsureColumnSupported(ix) && wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix] && (upperPoint == null || upperPoint(wx, floorY, wz));
             return lowerPoint == null || lowerPoint(wx, cellY, wz);
         }
     }

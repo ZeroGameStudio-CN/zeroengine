@@ -355,10 +355,12 @@ namespace ZeroEngine.Render
             Array.Fill(fp.CellReadyAt, float.PositiveInfinity);
             float dur = Mathf.Max(0.05f, flightDur);
             bool filterY = boxHeight > 0.05f;
-            for (int iz = 0; iz < BloodFloorImpacts.Depth; iz++)
+            int z0 = stain.HasDirtyCells ? stain.DirtyMinZ : 0, z1 = stain.HasDirtyCells ? stain.DirtyMaxZ : BloodFloorImpacts.Depth - 1;
+            int x0 = stain.HasDirtyCells ? stain.DirtyMinX : 0, x1 = stain.HasDirtyCells ? stain.DirtyMaxX : BloodFloorImpacts.Width - 1;
+            for (int iz = z0; iz <= z1; iz++)
             {
                 int gz = Mathf.Clamp(Mathf.FloorToInt(((iz + 0.5f) / BloodFloorImpacts.Depth) * PatchGridD), 0, PatchGridD - 1), row = iz * BloodFloorImpacts.Width;
-                for (int ix = 0; ix < BloodFloorImpacts.Width; ix++)
+                for (int ix = x0; ix <= x1; ix++)
                 {
                     var cell = stain.Cells[row + ix];
                     if (cell.a == 0) continue;
@@ -510,6 +512,19 @@ namespace ZeroEngine.Render
         private readonly List<Vector2> backUv = new(2048), frontUv = new(768);
         private readonly List<Color32> backCols = new(2048), frontCols = new(768);
         private readonly List<int> backTris = new(3072), frontTris = new(1152);
+        private readonly SurfaceProbe cachedBackdropProbe;
+        private readonly BloodGeometryProbe.FloorSpanProbe cachedSpanProbe;
+        private readonly BloodGeometryProbe.FloorPointProbe cachedUpperPointProbe, cachedLowerPointProbe;
+        private readonly Func<Vector3, bool> cachedWallOnSurface, cachedFloorDropAccept;
+        private BloodGeometryProbe activeProbe;
+        private Transform activeRoom;
+        private Func<Renderer, bool> activeIsExcl;
+        private SurfaceProbe activeBackdropProbe;
+        private BloodGeometryProbe.FloorPointProbe activeUpperPointProbe;
+        private int activeTerrainMask, activeExclMask;
+        private Vector3 activeOrigin, activeProbeCenter, activeWallPlanePt, activeWallNormal;
+        private float activeFloorY, activeWallMaxDist, activeSideMinZ, activeSideMaxZ, activeWallSurfY0, activeWallSurfY1;
+        private bool activeIsSideWall;
 
         public readonly BloodFluidContacts Contacts = new();
         public readonly BloodFootstepAudioTracker Audio = new();
@@ -570,9 +585,45 @@ namespace ZeroEngine.Render
             frontAirMat = MakeMat(pixel16Shader, "Fluid air (front)", FrontAirRenderQueue); frontAirMat.SetVector(ParamsId, new Vector4(5f, 0f, 0f, 1f));
             backAirRenderer = MakeRenderer("Moving fluid back", backMesh, backAirMat, "Background", 20);
             frontAirRenderer = MakeRenderer("Moving fluid front", frontMesh, frontAirMat, "Particles", 5);
+            cachedBackdropProbe = ProbeBackdropCallback;
+            cachedSpanProbe = SpanProbeCallback;
+            cachedUpperPointProbe = UpperPointProbeCallback;
+            cachedLowerPointProbe = LowerPointProbeCallback;
+            cachedWallOnSurface = WallOnSurfaceCallback;
+            cachedFloorDropAccept = FloorDropAcceptCallback;
             Contacts.Mute2DPuddleSubEmitters = depthEnabled;
             RefreshPalette(owner != null && owner.UseInkPalette);
         }
+
+        private bool ProbeBackdropCallback(Vector3 p, float reach, out float z, out Vector3 n, out Quaternion r, out Vector4 c)
+        {
+            z = float.PositiveInfinity; n = Vector3.back; r = Quaternion.identity; c = UnclippedRect;
+            return activeProbe != null && activeProbe.TryProbeBackdropPoint(activeRoom, p, reach, activeExclMask, activeIsExcl, out z, out n, out r, out c, refreshCache: false, exactPointOnly: true);
+        }
+
+        private bool SpanProbeCallback(float x, float fy, float refZ, out float mn, out float mx)
+        {
+            mn = mx = 0f;
+            return activeProbe != null && activeProbe.TryProbeFloorSpanOrVerified2D(activeRoom, x, fy, refZ, activeTerrainMask, activeExclMask, activeIsExcl, out mn, out mx, refreshCache: false);
+        }
+
+        private bool UpperPointProbeCallback(float wx, float fy, float wz) =>
+            activeProbe == null || activeProbe.IsFloorPixelSupported(activeRoom, wx, fy, wz, activeOrigin.z, activeTerrainMask, activeExclMask, activeIsExcl, refreshCache: false);
+
+        private bool LowerPointProbeCallback(float wx, float sy, float wz) =>
+            activeProbe.IsLowerStepPixelSupported(activeRoom, wx, sy, wz, activeExclMask, activeIsExcl, activeFloorY);
+
+        private bool WallOnSurfaceCallback(Vector3 p)
+        {
+            if (activeIsSideWall) return p.z >= activeSideMinZ && p.z <= activeSideMaxZ && p.y >= activeWallSurfY0 && p.y <= activeWallSurfY1;
+            if (activeBackdropProbe == null) return true;
+            return activeBackdropProbe(new Vector3(p.x, p.y, activeOrigin.z), activeWallMaxDist, out float hz, out var hn, out _, out _) &&
+                   Mathf.Abs(Vector3.Dot(new Vector3(p.x, p.y, hz) - activeWallPlanePt, activeWallNormal)) <= BloodGeometryProbe.PointVerifyDepthTolerance &&
+                   Vector3.Dot(hn.normalized, activeWallNormal) >= BloodGeometryProbe.PointVerifyNormalDot;
+        }
+
+        private bool FloorDropAcceptCallback(Vector3 p) =>
+            floorScratch.IsWorldPointSupported(activeProbeCenter, p.x, p.z) && (activeUpperPointProbe == null || activeUpperPointProbe(p.x, activeFloorY, p.z));
 
         private static Mesh CreateVolumeCubeMesh() => new()
         {
@@ -655,45 +706,43 @@ namespace ZeroEngine.Render
             bool foundWall = false, isSideWall = false;
             Vector3 wallCenter = default, wallNormal = Vector3.back; Quaternion wallRot = Quaternion.identity; Vector4 wallClip = UnclippedRect;
             float sideMinZ = float.NegativeInfinity, sideMaxZ = float.PositiveInfinity;
-            if (probe != null)
+            using var queryScope = probe != null ? probe.BeginQueryScope(room, exclMask, isExcl) : default;
+            activeProbe = probe; activeRoom = room; activeTerrainMask = terrainMask; activeExclMask = exclMask; activeIsExcl = isExcl; activeOrigin = origin;
+            try
             {
-                foundWall = probe.TryProbeWallSurface(room, origin, direction, maxDist, true, exclMask, isExcl, out wallCenter, out wallNormal, out wallRot, out wallClip);
-                if (!foundWall && probe.TryProbeSideWall(room, origin, direction, isDeath ? 3.2f : 2.5f, terrainMask, exclMask, isExcl, out var sPt, out var sN, out var sClip, out sideMinZ, out sideMaxZ))
-                { foundWall = isSideWall = true; wallCenter = sPt + Vector3.up * 0.25f; wallNormal = sN; wallRot = Quaternion.LookRotation(-sN, Vector3.up); wallClip = sClip; }
-            }
-
-            bool ProbeBackdrop(Vector3 p, float reach, out float z, out Vector3 n, out Quaternion r, out Vector4 c)
-            {
-                z = float.PositiveInfinity; n = Vector3.back; r = Quaternion.identity; c = UnclippedRect;
-                return probe != null && probe.TryProbeBackdropPoint(room, p, reach, exclMask, isExcl, out z, out n, out r, out c, refreshCache: false, exactPointOnly: true);
-            }
-            bool SpanProbe(float x, float fy, float refZ, out float mn, out float mx)
-            {
-                mn = mx = 0f;
-                return probe != null && probe.TryProbeFloorSpanOrVerified2D(room, x, fy, refZ, terrainMask, exclMask, isExcl, out mn, out mx, refreshCache: false);
-            }
-            bool PointProbe(float wx, float fy, float wz) => probe == null || probe.IsFloorPixelSupported(room, wx, fy, wz, origin.z, terrainMask, exclMask, isExcl, refreshCache: false);
-
-            float floorY = hasFloor ? fHit.y : origin.y - 1.35f;
-            float renderFloorY = floorY;
-            bool hasLowerSteps = false;
-            float lowerMinZ = origin.z - 2.0f;
-            if (hasFloor && probe != null)
-            {
-                if (probe.TryResolveVisualFloorTopY(room, origin.x, floorY, origin.z, exclMask, isExcl, out float visY, refreshCache: false))
-                    renderFloorY = Mathf.Max(floorY, visY);
-                if (isDeath)
+                if (probe != null)
                 {
-                    float upperMinZ = SpanProbe(origin.x, floorY, origin.z, out float uMin, out _) ? uMin : origin.z - 1.5f;
-                    hasLowerSteps = probe.TryFindLowerStepFrontZ(room, origin, direction, floorY, upperMinZ, exclMask, isExcl, out lowerMinZ, refreshCache: false);
+                    foundWall = probe.TryProbeWallSurface(room, origin, direction, maxDist, true, exclMask, isExcl, out wallCenter, out wallNormal, out wallRot, out wallClip);
+                    if (!foundWall && probe.TryProbeSideWall(room, origin, direction, isDeath ? 3.2f : 2.5f, terrainMask, exclMask, isExcl, out var sPt, out var sN, out var sClip, out sideMinZ, out sideMaxZ))
+                    { foundWall = isSideWall = true; wallCenter = sPt + Vector3.up * 0.25f; wallNormal = sN; wallRot = Quaternion.LookRotation(-sN, Vector3.up); wallClip = sClip; }
                 }
-            }
 
-            EmitResolved(origin, direction, ++sequence, hasFloor, floorY, renderFloorY, hasLowerSteps, lowerMinZ,
-                isDeath, intensity, fluid, context?.GameplayNow != null ? context.GameplayNow() : Time.time,
-                foundWall, isSideWall, wallCenter, wallNormal, wallRot, wallClip, sideMinZ, sideMaxZ, maxDist, DefaultFadeEnd,
-                isSideWall ? null : (SurfaceProbe)ProbeBackdrop, hasFloor ? (BloodGeometryProbe.FloorSpanProbe)SpanProbe : null, hasFloor ? (BloodGeometryProbe.FloorPointProbe)PointProbe : null,
-                room, exclMask, isExcl);
+                float floorY = hasFloor ? fHit.y : origin.y - 1.35f;
+                float renderFloorY = floorY;
+                bool hasLowerSteps = false;
+                float lowerMinZ = origin.z - 2.0f;
+                if (hasFloor && probe != null)
+                {
+                    if (probe.TryResolveVisualFloorTopY(room, origin.x, floorY, origin.z, exclMask, isExcl, out float visY, refreshCache: false))
+                        renderFloorY = Mathf.Max(floorY, visY);
+                    if (isDeath)
+                    {
+                        float upperMinZ = SpanProbeCallback(origin.x, floorY, origin.z, out float uMin, out _) ? uMin : origin.z - 1.5f;
+                        hasLowerSteps = probe.TryFindLowerStepFrontZ(room, origin, direction, floorY, upperMinZ, exclMask, isExcl, out lowerMinZ, refreshCache: false);
+                    }
+                }
+
+                EmitResolved(origin, direction, ++sequence, hasFloor, floorY, renderFloorY, hasLowerSteps, lowerMinZ,
+                    isDeath, intensity, fluid, context?.GameplayNow != null ? context.GameplayNow() : Time.time,
+                    foundWall, isSideWall, wallCenter, wallNormal, wallRot, wallClip, sideMinZ, sideMaxZ, maxDist, DefaultFadeEnd,
+                    isSideWall ? null : cachedBackdropProbe, hasFloor ? cachedSpanProbe : null, hasFloor ? cachedUpperPointProbe : null,
+                    room, exclMask, isExcl);
+            }
+            finally
+            {
+                activeProbe = null; activeRoom = null; activeIsExcl = null;
+                activeBackdropProbe = null; activeUpperPointProbe = null;
+            }
         }
 
         public void EmitSprayWithProbes(Vector3 origin, Vector2 direction, uint seed, bool hasValidFloor, float floorY, bool isDeath, float intensity,
@@ -767,47 +816,45 @@ namespace ZeroEngine.Render
             Vector4 surf = new(wallClip.x, Mathf.Max(wallClip.y, floorY + 0.015f), wallClip.z, wallClip.w);
             if (surf.z <= surf.x + 0.05f || surf.w <= surf.y + 0.05f) return;
             Vector3 pN = wallNormal.sqrMagnitude > 0.0001f ? wallNormal.normalized : Vector3.back, pPt = wallCenter - pN * 0.045f;
-
-            bool OnSurface(Vector3 p)
+            activeOrigin = origin; activeIsSideWall = isSideWall; activeSideMinZ = sideMinZ; activeSideMaxZ = sideMaxZ;
+            activeWallSurfY0 = surf.y; activeWallSurfY1 = surf.w; activeWallMaxDist = maxDist; activeWallNormal = pN; activeWallPlanePt = pPt;
+            activeBackdropProbe = backdropProbe;
+            try
             {
-                if (isSideWall) return p.z >= sideMinZ && p.z <= sideMaxZ && p.y >= surf.y && p.y <= surf.w;
-                if (backdropProbe == null) return true;
-                return backdropProbe(new Vector3(p.x, p.y, origin.z), maxDist, out float hz, out var hn, out _, out _) &&
-                       Mathf.Abs(Vector3.Dot(new Vector3(p.x, p.y, hz) - pPt, pN)) <= BloodGeometryProbe.PointVerifyDepthTolerance &&
-                       Vector3.Dot(hn.normalized, pN) >= BloodGeometryProbe.PointVerifyNormalDot;
+                if (!c.Burst.EstimateWallHitCenter(wallCenter, wallRot, surf, cachedWallOnSurface, out wallCenter)) return;
+                Vector3 ax = wallRot * Vector3.right, ay = wallRot * Vector3.up;
+                float hx = Mathf.Abs(ax.x) * (qW * 0.5f) + Mathf.Abs(ay.x) * (qH * 0.5f) + 0.05f, hy = Mathf.Abs(ax.y) * (qW * 0.5f) + Mathf.Abs(ay.y) * (qH * 0.5f) + 0.05f;
+                Vector4 clip = new(isSideWall ? surf.x : Mathf.Max(surf.x, wallCenter.x - hx), Mathf.Max(surf.y, wallCenter.y - hy),
+                                   isSideWall ? surf.z : Mathf.Min(surf.z, wallCenter.x + hx), Mathf.Min(surf.w, wallCenter.y + hy));
+                if (clip.z <= clip.x + 0.05f || clip.w <= clip.y + 0.05f) return;
+
+                c.Burst.Intersect(wallCenter, wallRot, clip, cachedWallOnSurface);
+                if (c.Burst.HitCount == 0) return;
+                wallScratch.Paint(c.Burst, wallCenter, wallRot, !isDeath);
+                int wMinX = wallScratch.PaintedMinX, wMaxX = wallScratch.PaintedMaxX;
+                int wMinY = wallScratch.PaintedMinY, wMaxY = wallScratch.PaintedMaxY;
+                if (wMaxX < wMinX || wMaxY < wMinY) return;
+                if ((isSideWall || backdropProbe != null) && !TrimWallCells(wallCenter, wallRot, cachedWallOnSurface, ref wMinX, ref wMaxX, ref wMinY, ref wMaxY))
+                    return;
+
+                EnsureVolumeReceiver(ref c.WallRenderer, ref c.WallMat, ref c.WallTex, "Wall fluid impact", BloodWallImpacts.Width, BloodWallImpacts.Height, WallRenderQueue, "Background", 10);
+                c.WallTex.GetRawTextureData<Color32>().CopyFrom(wallScratch.Cells); c.WallTex.Apply(false, false);
+                float wd = Mathf.Max(0f, wallCenter.z - origin.z); c.WallDepth = wd;
+                float volDepth = Mathf.Min(3.4f, Mathf.Max(0.75f, wd - 0.55f) * 2f);
+                ComputeTightWallVolume(wallCenter, wallRot, qW, qH, wMinX, wMaxX, wMinY, wMaxY, out Vector3 fitWallCenter, out Vector2 fitWallSize, out Vector4 wallUvRect);
+                c.WallRenderer.transform.SetPositionAndRotation(fitWallCenter, wallRot);
+                c.WallRenderer.transform.localScale = new Vector3(fitWallSize.x, fitWallSize.y, volDepth);
+                c.WallMat.SetVector(InkUvRectId, wallUvRect);
+                c.WallMat.SetVector(WallClipId, clip);
+                c.WallMat.SetVector(WallDepthId, new Vector4(wd, Mathf.Clamp01(wd / Mathf.Max(5.5f, fadeEnd)), paletteOverride, fadeEnd));
+                c.WallMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
+                c.WallMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex + 1f, 0f, 1f));
+                c.WallMat.SetVector(ProjParamsId, new Vector4(0f, 1f, 1f, 0f));
+                c.WallMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dir.x)); c.WallMat.SetFloat(FlightId, 0f);
+                c.WallRenderer.enabled = true;
+                LastDepth = wd; WallImpacts += wallScratch.Impacts; WallRuns += wallScratch.Runs; if (isDeath) DeathWalls++; else HitWalls++;
             }
-            if (!c.Burst.EstimateWallHitCenter(wallCenter, wallRot, surf, OnSurface, out wallCenter)) return;
-            Vector3 ax = wallRot * Vector3.right, ay = wallRot * Vector3.up;
-            float hx = Mathf.Abs(ax.x) * (qW * 0.5f) + Mathf.Abs(ay.x) * (qH * 0.5f) + 0.05f, hy = Mathf.Abs(ax.y) * (qW * 0.5f) + Mathf.Abs(ay.y) * (qH * 0.5f) + 0.05f;
-            Vector4 clip = new(isSideWall ? surf.x : Mathf.Max(surf.x, wallCenter.x - hx), Mathf.Max(surf.y, wallCenter.y - hy),
-                               isSideWall ? surf.z : Mathf.Min(surf.z, wallCenter.x + hx), Mathf.Min(surf.w, wallCenter.y + hy));
-            if (clip.z <= clip.x + 0.05f || clip.w <= clip.y + 0.05f) return;
-
-            c.Burst.Intersect(wallCenter, wallRot, clip, OnSurface);
-            if (c.Burst.HitCount == 0) return;
-            wallScratch.Paint(c.Burst, wallCenter, wallRot, !isDeath);
-            int wMinX = wallScratch.PaintedMinX, wMaxX = wallScratch.PaintedMaxX;
-            int wMinY = wallScratch.PaintedMinY, wMaxY = wallScratch.PaintedMaxY;
-            if (wMaxX < wMinX || wMaxY < wMinY) return;
-            if ((isSideWall || backdropProbe != null) && !TrimWallCells(wallCenter, wallRot, OnSurface, ref wMinX, ref wMaxX, ref wMinY, ref wMaxY))
-                return;
-
-            EnsureVolumeReceiver(ref c.WallRenderer, ref c.WallMat, ref c.WallTex, "Wall fluid impact", BloodWallImpacts.Width, BloodWallImpacts.Height, WallRenderQueue, "Background", 10);
-            c.WallTex.SetPixels32(wallScratch.Cells); c.WallTex.Apply(false, false);
-            float wd = Mathf.Max(0f, wallCenter.z - origin.z); c.WallDepth = wd;
-            float volDepth = Mathf.Min(3.4f, Mathf.Max(0.75f, wd - 0.55f) * 2f);
-            ComputeTightWallVolume(wallCenter, wallRot, qW, qH, wMinX, wMaxX, wMinY, wMaxY, out Vector3 fitWallCenter, out Vector2 fitWallSize, out Vector4 wallUvRect);
-            c.WallRenderer.transform.SetPositionAndRotation(fitWallCenter, wallRot);
-            c.WallRenderer.transform.localScale = new Vector3(fitWallSize.x, fitWallSize.y, volDepth);
-            c.WallMat.SetVector(InkUvRectId, wallUvRect);
-            c.WallMat.SetVector(WallClipId, clip);
-            c.WallMat.SetVector(WallDepthId, new Vector4(wd, Mathf.Clamp01(wd / Mathf.Max(5.5f, fadeEnd)), paletteOverride, fadeEnd));
-            c.WallMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
-            c.WallMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex + 1f, 0f, 1f));
-            c.WallMat.SetVector(ProjParamsId, new Vector4(0f, 1f, 1f, 0f));
-            c.WallMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dir.x)); c.WallMat.SetFloat(FlightId, 0f);
-            c.WallRenderer.enabled = true;
-            LastDepth = wd; WallImpacts += wallScratch.Impacts; WallRuns += wallScratch.Runs; if (isDeath) DeathWalls++; else HitWalls++;
+            finally { activeBackdropProbe = null; }
         }
 
         private bool TrimWallCells(Vector3 wallCenter, Quaternion wallRot, Func<Vector3, bool> onSurface,
@@ -835,50 +882,62 @@ namespace ZeroEngine.Render
             Transform room, int exclMask, Func<Renderer, bool> isExcl)
         {
             Vector3 probeCenter = new(cx, floorY, PixelBloodInk.Snap(origin.z));
-            floorScratch.BuildSupportColumns(probeCenter, floorY, origin.z, spanProbe);
-            c.Burst.ResolveFloorHits(p => floorScratch.IsWorldPointSupported(probeCenter, p.x, p.z) && (pointProbe == null || pointProbe(p.x, floorY, p.z)));
-
-            var probe = context?.GeometryProbe;
-            float minStepY = floorY, minStepZ = verified ? sMin : minZ, maxStepZ = verified ? sMax : maxZ;
-            int stepTiers = (hasLowerSteps && probe != null && room)
-                ? SweepLowerStepHits(c, probe, room, origin, floorY, exclMask, isExcl, ref minStepY, ref minStepZ, ref maxStepZ)
-                : 0;
-            if (c.Burst.FloorHitCount == 0 && stepTiers == 0) return;
-
-            float cz = PixelBloodInk.Snap(Mathf.Clamp((minStepZ + maxStepZ) * 0.5f, origin.z - 4.2f, origin.z + 2.4f));
-            Vector3 center = new(cx, floorY, cz);
-            float boxMinY = Mathf.Min(floorY, minStepY) - 0.85f;
-            float boxMaxY = renderFloorY + 0.55f;
-            float boxHeight = Mathf.Max(1.0f, boxMaxY - boxMinY);
-            float flightEnd = Mathf.Max(c.Burst.FlightDuration, c.MaxDropEnd);
-
-            BloodGeometryProbe.FloorPointProbe stepProbe = (stepTiers > 0 && probe != null && room)
-                ? (wx, sy, wz) => probe.IsLowerStepPixelSupported(room, wx, sy, wz, exclMask, isExcl, floorY)
-                : null;
-            floorScratch.PaintUnifiedVolume(c.Burst, center, !isDeath, floorY, renderFloorY, boxMinY, boxHeight, flightEnd, pointProbe, stepProbe);
-            FloorTrimmedPixels += floorScratch.TrimmedPixels;
-            if (floorScratch.VisiblePixels == 0) return;
-
-            float qW = BloodFloorImpacts.Width * PixelBloodInk.Unit, qD = BloodFloorImpacts.Depth * PixelBloodInk.Unit;
-            EnsureVolumeReceiver(ref c.FloorRenderer, ref c.FloorMat, ref c.FloorTex, "Floor fluid impact", BloodFloorImpacts.Width, BloodFloorImpacts.Depth, FloorRenderQueue, "Platform", 8);
-            c.FloorTex.SetPixels32(floorScratch.Cells); c.FloorTex.Apply(false, false);
-            ComputeTightFloorVolume(center, qW, qD, boxMinY, boxMaxY, isDeath, floorScratch, out Vector3 fitFloorCenter, out Vector3 fitFloorScale, out Vector4 floorUvRect);
-            c.FloorRenderer.transform.SetPositionAndRotation(fitFloorCenter, Quaternion.identity);
-            c.FloorRenderer.transform.localScale = fitFloorScale;
-            c.FloorMat.SetVector(InkUvRectId, floorUvRect);
-            c.FloorMat.SetVector(WallClipId, UnclippedRect);
-            c.FloorMat.SetVector(WallDepthId, new Vector4(0f, 0f, paletteOverride, fadeEnd));
-            c.FloorMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
-            c.FloorMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex * 17f + 3f, 0f, 1f));
-            c.FloorMat.SetVector(ProjParamsId, new Vector4(boxMinY, boxHeight, 0f, isDeath ? (hasLowerSteps ? 1f : 0.75f) : 0f));
-            c.FloorMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dirX)); c.FloorMat.SetFloat(FlightId, 0f);
-            c.FloorRenderer.enabled = true;
-
-            FloorReceivers++; LowerStepReceivers += stepTiers; FloorImpacts += floorScratch.Impacts;
-            if (floorScratch.PaintedMaxZ >= floorScratch.PaintedMinZ)
+            floorScratch.BeginLazySupportColumns(probeCenter, floorY, origin.z, spanProbe);
+            activeProbeCenter = probeCenter; activeFloorY = floorY; activeUpperPointProbe = pointProbe;
+            try
             {
-                LastFloorSpanZ = floorScratch.PaintedMaxZ - floorScratch.PaintedMinZ;
-                if (isDeath) Contacts.RegisterOwnedFloorPatch(c.SlotIndex, center, floorY, floorScratch, flightEnd, now, now + c.Hold + c.Fade * 0.5f, c.Fluid, boxMinY, boxHeight, renderFloorY);
+                c.Burst.ResolveFloorHits(cachedFloorDropAccept);
+
+                var probe = context?.GeometryProbe;
+                float minStepY = floorY, minStepZ = verified ? sMin : minZ, maxStepZ = verified ? sMax : maxZ;
+                int stepTiers = (hasLowerSteps && probe != null && room)
+                    ? SweepLowerStepHits(c, probe, room, origin, floorY, exclMask, isExcl, ref minStepY, ref minStepZ, ref maxStepZ)
+                    : 0;
+                if (c.Burst.FloorHitCount == 0 && stepTiers == 0) return;
+
+                float cz = PixelBloodInk.Snap(Mathf.Clamp((minStepZ + maxStepZ) * 0.5f, origin.z - 4.2f, origin.z + 2.4f));
+                Vector3 center = new(cx, floorY, cz);
+                float boxMinY = Mathf.Min(floorY, minStepY) - 0.85f;
+                float boxMaxY = renderFloorY + 0.55f;
+                float boxHeight = Mathf.Max(1.0f, boxMaxY - boxMinY);
+                float flightEnd = Mathf.Max(c.Burst.FlightDuration, c.MaxDropEnd);
+
+                BloodGeometryProbe.FloorPointProbe stepProbe = null;
+                if (stepTiers > 0 && probe != null && room)
+                {
+                    activeProbe = probe; activeRoom = room; activeExclMask = exclMask; activeIsExcl = isExcl;
+                    stepProbe = cachedLowerPointProbe;
+                }
+                floorScratch.PaintUnifiedVolume(c.Burst, center, !isDeath, floorY, renderFloorY, boxMinY, boxHeight, flightEnd, pointProbe, stepProbe);
+                FloorTrimmedPixels += floorScratch.TrimmedPixels;
+                if (floorScratch.VisiblePixels == 0) return;
+
+                float qW = BloodFloorImpacts.Width * PixelBloodInk.Unit, qD = BloodFloorImpacts.Depth * PixelBloodInk.Unit;
+                EnsureVolumeReceiver(ref c.FloorRenderer, ref c.FloorMat, ref c.FloorTex, "Floor fluid impact", BloodFloorImpacts.Width, BloodFloorImpacts.Depth, FloorRenderQueue, "Platform", 8);
+                c.FloorTex.GetRawTextureData<Color32>().CopyFrom(floorScratch.Cells); c.FloorTex.Apply(false, false);
+                ComputeTightFloorVolume(center, qW, qD, boxMinY, boxMaxY, isDeath, floorScratch, out Vector3 fitFloorCenter, out Vector3 fitFloorScale, out Vector4 floorUvRect);
+                c.FloorRenderer.transform.SetPositionAndRotation(fitFloorCenter, Quaternion.identity);
+                c.FloorRenderer.transform.localScale = fitFloorScale;
+                c.FloorMat.SetVector(InkUvRectId, floorUvRect);
+                c.FloorMat.SetVector(WallClipId, UnclippedRect);
+                c.FloorMat.SetVector(WallDepthId, new Vector4(0f, 0f, paletteOverride, fadeEnd));
+                c.FloorMat.SetVector(PigmentId, ToVec(c.Fluid.ResolveShaderPigment()));
+                c.FloorMat.SetVector(ParamsId, new Vector4(6f, c.SlotIndex * 17f + 3f, 0f, 1f));
+                c.FloorMat.SetVector(ProjParamsId, new Vector4(boxMinY, boxHeight, 0f, isDeath ? (hasLowerSteps ? 1f : 0.75f) : 0f));
+                c.FloorMat.SetVector(TimingId, new Vector4(0f, 1f, 0f, dirX)); c.FloorMat.SetFloat(FlightId, 0f);
+                c.FloorRenderer.enabled = true;
+
+                FloorReceivers++; LowerStepReceivers += stepTiers; FloorImpacts += floorScratch.Impacts;
+                if (floorScratch.PaintedMaxZ >= floorScratch.PaintedMinZ)
+                {
+                    LastFloorSpanZ = floorScratch.PaintedMaxZ - floorScratch.PaintedMinZ;
+                    if (isDeath) Contacts.RegisterOwnedFloorPatch(c.SlotIndex, center, floorY, floorScratch, flightEnd, now, now + c.Hold + c.Fade * 0.5f, c.Fluid, boxMinY, boxHeight, renderFloorY);
+                }
+            }
+            finally
+            {
+                floorScratch.ClearLazySupportProbe();
+                activeUpperPointProbe = null;
             }
         }
 
@@ -1057,6 +1116,7 @@ namespace ZeroEngine.Render
             if (probe != null && tMask != 0)
             {
                 Transform room = roomRoot ? roomRoot : context.ResidueParent; int excl = context.ExcludedWallMask; var isExcl = context.IsExcludedBackdropRenderer;
+                using var queryScope = probe.BeginQueryScope(room, excl, isExcl);
                 const float halfX = 0.44f;
                 BloodDeckProbeOutcome ProbeSpan(float cx, out float mn, out float mx)
                 {

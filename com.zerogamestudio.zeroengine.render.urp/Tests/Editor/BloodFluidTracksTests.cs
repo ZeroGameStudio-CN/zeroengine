@@ -742,5 +742,196 @@ namespace ZeroEngine.Render.Tests
                 Object.DestroyImmediate(root);
             }
         }
+
+        [Test]
+        public void GeometryProbe_QueryScope_MatchesUnscopedResults_HandlesNestingAndInvalidation()
+        {
+            var room = new GameObject("ZE_QueryScopeRoom");
+            var opaqueMat = MakeOpaqueMat();
+            try
+            {
+                GameObject MakeCube(string name, Vector3 pos, Vector3 scale)
+                {
+                    var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    go.name = name;
+                    go.transform.SetParent(room.transform, false);
+                    go.transform.position = pos;
+                    go.transform.localScale = scale;
+                    Object.DestroyImmediate(go.GetComponent<Collider>());
+                    go.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+                    return go;
+                }
+
+                MakeCube("WalkDeck_Upper", new Vector3(0f, -0.1f, 0f), new Vector3(16f, 0.2f, 4.4f));
+                var step = MakeCube("Step_Lower_01", new Vector3(0f, -1.1f, -3.5f), new Vector3(12f, 0.2f, 6.0f));
+                MakeCube("Prop_Excluded_Deco", new Vector3(1f, -1.1f, -4.0f), new Vector3(3f, 0.2f, 3.0f));
+                MakeCube("BrickWall_Back", new Vector3(0f, 2.0f, 4.0f), new Vector3(14f, 5.0f, 0.3f));
+                for (int i = 0; i < 90; i++)
+                    MakeCube($"Tile_{i}", new Vector3(-20f + (i % 15) * 3f, -2.5f, -6f + (i / 15) * 2f), new Vector3(2.5f, 0.2f, 1.8f));
+
+                var probe = new BloodGeometryProbe();
+                probe.BindRoot(room.transform);
+                Vector3 origin = new(0f, 1.0f, 0f);
+
+                var colU = probe.ProbeFloorColumn(room.transform, 0f, 0f, 0f, 0, 0, null, out float mnU, out float mxU, refreshCache: false);
+                bool topU = probe.TryResolveVisualFloorTopY(room.transform, 0f, 0f, 0f, 0, null, out float topYU, refreshCache: false);
+                bool lowerU = probe.TryFindLowerStepFrontZ(room.transform, origin, Vector2.right, 0f, mnU, 0, null, out float lowZU, refreshCache: false);
+                bool segU = probe.TryProbeLowerStepSurface(room.transform, new Vector3(0f, -0.5f, -5.0f), new Vector3(0f, -1.5f, -5.0f), 0f, 0, null, out var hitU, out float fracU);
+                bool pxExposedU = probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f);
+                bool pxBuriedU = probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -1.0f, 0, null, 0f);
+                bool floorPxU = probe.IsFloorPixelSupported(room.transform, 0f, 0f, 0f, 0f, 0, 0, null, refreshCache: false);
+                bool wallU = probe.TryProbeWallSurface(room.transform, origin, Vector2.right, 10f, true, 0, null, out var wPtU, out var wNU, out _, out var wClipU, refreshCache: false);
+
+                Assert.That(lowerU, Is.True);
+                Assert.That(pxExposedU, Is.True);
+                Assert.That(pxBuriedU, Is.False);
+                Assert.That(wallU, Is.True);
+
+                using (probe.BeginQueryScope(room.transform))
+                {
+                    using (probe.BeginQueryScope(room.transform))
+                    {
+                        Assert.That(probe.ProbeFloorColumn(room.transform, 0f, 0f, 0f, 0, 0, null, out float mnS, out float mxS, refreshCache: false), Is.EqualTo(colU));
+                        Assert.That(mnS, Is.EqualTo(mnU));
+                        Assert.That(mxS, Is.EqualTo(mxU));
+                        Assert.That(probe.TryResolveVisualFloorTopY(room.transform, 0f, 0f, 0f, 0, null, out float topYS, refreshCache: false), Is.EqualTo(topU));
+                        Assert.That(topYS, Is.EqualTo(topYU));
+                        Assert.That(probe.TryFindLowerStepFrontZ(room.transform, origin, Vector2.right, 0f, mnS, 0, null, out float lowZS, refreshCache: false), Is.EqualTo(lowerU));
+                        Assert.That(lowZS, Is.EqualTo(lowZU));
+                        Assert.That(probe.TryProbeLowerStepSurface(room.transform, new Vector3(0f, -0.5f, -5.0f), new Vector3(0f, -1.5f, -5.0f), 0f, 0, null, out var hitS, out float fracS), Is.EqualTo(segU));
+                        Assert.That(hitS, Is.EqualTo(hitU));
+                        Assert.That(fracS, Is.EqualTo(fracU));
+                        Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f), Is.EqualTo(pxExposedU));
+                        Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -1.0f, 0, null, 0f), Is.EqualTo(pxBuriedU));
+                        Assert.That(probe.IsFloorPixelSupported(room.transform, 0f, 0f, 0f, 0f, 0, 0, null, refreshCache: false), Is.EqualTo(floorPxU));
+                        Assert.That(probe.TryProbeWallSurface(room.transform, origin, Vector2.right, 10f, true, 0, null, out var wPtS, out var wNS, out _, out var wClipS, refreshCache: false), Is.EqualTo(wallU));
+                        Assert.That(wPtS, Is.EqualTo(wPtU));
+                        Assert.That(wNS, Is.EqualTo(wNU));
+                        Assert.That(wClipS, Is.EqualTo(wClipU));
+                    }
+
+                    // Outer scope remains active after inner scope disposal; mid-scope BindRoot refreshes snapshot cleanly.
+                    Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f), Is.True);
+                    step.SetActive(false);
+                    probe.BindRoot(room.transform);
+                    Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f), Is.False);
+                }
+
+                // Re-scan with active geometry, then verify consecutive scopes observe live SetActive toggles without rebinding.
+                step.SetActive(true);
+                probe.BindRoot(room.transform);
+                step.SetActive(false);
+                using (probe.BeginQueryScope(room.transform))
+                    Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f), Is.False);
+
+                step.SetActive(true);
+                using (probe.BeginQueryScope(room.transform))
+                    Assert.That(probe.IsLowerStepPixelSupported(room.transform, 0f, -1.0f, -5.0f, 0, null, 0f), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(opaqueMat);
+                Object.DestroyImmediate(room);
+            }
+        }
+
+        [Test]
+        public void FloorImpacts_LazySupportColumnsAndQueryScope_MatchEagerUnscopedBitForBit()
+        {
+            var room = new GameObject("ZE_ParityRoom");
+            var opaqueMat = MakeOpaqueMat();
+            try
+            {
+                var floor2D = new GameObject("Floor2D");
+                floor2D.transform.SetParent(room.transform, false);
+                floor2D.transform.position = new Vector3(0f, -0.5f, 0f);
+                floor2D.AddComponent<BoxCollider2D>().size = new Vector2(30f, 1f);
+
+                GameObject MakeCube(string name, Vector3 pos, Vector3 scale)
+                {
+                    var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    go.name = name;
+                    go.transform.SetParent(room.transform, false);
+                    go.transform.position = pos;
+                    go.transform.localScale = scale;
+                    Object.DestroyImmediate(go.GetComponent<Collider>());
+                    go.GetComponent<MeshRenderer>().sharedMaterial = opaqueMat;
+                    return go;
+                }
+
+                MakeCube("WalkDeck_Main", new Vector3(0f, -0.1f, 0f), new Vector3(18f, 0.2f, 4.4f));
+                MakeCube("LowerStep_Front", new Vector3(0f, -1.1f, -3.5f), new Vector3(14f, 0.2f, 6.0f));
+                MakeCube("Prop_Box", new Vector3(2f, -1.1f, -4.0f), new Vector3(2f, 0.2f, 2f));
+                for (int i = 0; i < 60; i++)
+                    MakeCube($"Deco_{i}", new Vector3(-15f + (i % 12) * 2.5f, -2.6f, -5f + (i / 12) * 1.8f), new Vector3(2f, 0.2f, 1.5f));
+                Physics2D.SyncTransforms();
+
+                var probeRef = new BloodGeometryProbe();
+                var probeOpt = new BloodGeometryProbe();
+                probeRef.BindRoot(room.transform);
+                probeOpt.BindRoot(room.transform);
+
+                var refImpacts = new BloodFloorImpacts();
+                var optImpacts = new BloodFloorImpacts();
+                var seeds = new uint[] { 17u, 99u, 4051u };
+                for (int s = 0; s < seeds.Length; s++)
+                {
+                    Vector3 origin = new((s - 1) * 1.5f, 1.0f, 0f);
+                    Vector2 dir = s % 2 == 0 ? Vector2.right : Vector2.left;
+                    float cx = PixelBloodInk.Snap(origin.x + (dir.x >= 0f ? 0.95f : -0.95f));
+                    Vector3 center = new(cx, 0f, -1.0f);
+                    Vector3 probeCenter = new(cx, 0f, 0f);
+
+                    var burstRef = new BloodDepthBurst();
+                    var burstOpt = new BloodDepthBurst();
+                    burstRef.Launch(origin, dir, seeds[s], 0f, true, -6.2f, 2.0f);
+                    burstOpt.Launch(origin, dir, seeds[s], 0f, true, -6.2f, 2.0f);
+
+                    bool RefSpan(float x, float fy, float rz, out float mn, out float mx) =>
+                        probeRef.TryProbeFloorSpanOrVerified2D(room.transform, x, fy, rz, ~0, 0, null, out mn, out mx, refreshCache: false);
+                    bool RefUpper(float wx, float fy, float wz) =>
+                        probeRef.IsFloorPixelSupported(room.transform, wx, fy, wz, 0f, ~0, 0, null, refreshCache: false);
+                    bool RefLower(float wx, float sy, float wz) =>
+                        probeRef.IsLowerStepPixelSupported(room.transform, wx, sy, wz, 0, null, 0f);
+
+                    refImpacts.BuildSupportColumns(probeCenter, 0f, 0f, RefSpan);
+                    burstRef.ResolveFloorHits(p => refImpacts.IsWorldPointSupported(probeCenter, p.x, p.z) && RefUpper(p.x, 0f, p.z));
+                    refImpacts.PaintUnifiedVolume(burstRef, center, false, 0f, 0f, -2.0f, 2.55f, burstRef.FlightDuration, RefUpper, RefLower);
+
+                    using (probeOpt.BeginQueryScope(room.transform))
+                    {
+                        bool OptSpan(float x, float fy, float rz, out float mn, out float mx) =>
+                            probeOpt.TryProbeFloorSpanOrVerified2D(room.transform, x, fy, rz, ~0, 0, null, out mn, out mx, refreshCache: false);
+                        bool OptUpper(float wx, float fy, float wz) =>
+                            probeOpt.IsFloorPixelSupported(room.transform, wx, fy, wz, 0f, ~0, 0, null, refreshCache: false);
+                        bool OptLower(float wx, float sy, float wz) =>
+                            probeOpt.IsLowerStepPixelSupported(room.transform, wx, sy, wz, 0, null, 0f);
+
+                        optImpacts.BeginLazySupportColumns(probeCenter, 0f, 0f, OptSpan);
+                        burstOpt.ResolveFloorHits(p => optImpacts.IsWorldPointSupported(probeCenter, p.x, p.z) && OptUpper(p.x, 0f, p.z));
+                        optImpacts.PaintUnifiedVolume(burstOpt, center, false, 0f, 0f, -2.0f, 2.55f, burstOpt.FlightDuration, OptUpper, OptLower);
+                        optImpacts.ClearLazySupportProbe();
+                    }
+
+                    Assert.That(optImpacts.Impacts, Is.EqualTo(refImpacts.Impacts));
+                    Assert.That(optImpacts.VisiblePixels, Is.EqualTo(refImpacts.VisiblePixels));
+                    Assert.That(optImpacts.TrimmedPixels, Is.EqualTo(refImpacts.TrimmedPixels));
+                    Assert.That(optImpacts.PaintedMinX, Is.EqualTo(refImpacts.PaintedMinX));
+                    Assert.That(optImpacts.PaintedMaxX, Is.EqualTo(refImpacts.PaintedMaxX));
+                    Assert.That(optImpacts.PaintedMinZ, Is.EqualTo(refImpacts.PaintedMinZ));
+                    Assert.That(optImpacts.PaintedMaxZ, Is.EqualTo(refImpacts.PaintedMaxZ));
+                    for (int i = 0; i < refImpacts.Cells.Length; i++)
+                    {
+                        if (!optImpacts.Cells[i].Equals(refImpacts.Cells[i]))
+                            Assert.Fail($"Pixel mismatch at seed={seeds[s]} index={i}: opt={optImpacts.Cells[i]} ref={refImpacts.Cells[i]}");
+                    }
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(opaqueMat);
+                Object.DestroyImmediate(room);
+            }
+        }
     }
 }

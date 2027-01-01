@@ -190,7 +190,7 @@ namespace ZeroEngine.Render
             for (int i = 0; i < MaxFloor; i++) floorSlots[i] = new DecalSlot { Kind = 0, ClipRect = UnclippedRect, Pigment = defPig };
             for (int i = 0; i < MaxWall; i++) wallSlots[i] = new DecalSlot { Kind = 1, ClipRect = UnclippedRect, Pigment = defPig };
             for (int i = 0; i < MaxFoot; i++) footSlots[i] = new DecalSlot { Kind = 2, ClipRect = UnclippedRect, Pigment = defPig };
-            owner.GeometryProbe.BindRoot(room, owner.ExcludedWallMask, owner.IsExcludedBackdropRenderer);
+            owner.GeometryProbe.EnsureBound(room, owner.ExcludedWallMask, owner.IsExcludedBackdropRenderer);
             enabled = false;
         }
 

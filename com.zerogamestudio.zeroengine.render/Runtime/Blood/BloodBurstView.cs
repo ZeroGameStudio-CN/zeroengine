@@ -25,6 +25,7 @@ namespace ZeroEngine.Render
         private readonly Drop[] debris = new Drop[DebrisCount];
         private readonly RaycastHit2D[] hits = new RaycastHit2D[4];
         private readonly List<GroundEmitter> groundEmitters = new();
+        private readonly List<GroundEmitter> groundEmitterPool = new();
         private readonly List<ParticleSystem> psScratch = new(8);
         private readonly Vector3[] jetsScratch = new Vector3[4];
         private MaterialPropertyBlock properties;
@@ -47,7 +48,8 @@ namespace ZeroEngine.Render
         private uint activeSeed;
         private BloodVisualContext context;
         private BloodVisualResources resources=>context.Resources;
-        private bool playing;
+        private BloodGeometryProbe.QueryScope advanceQueryScope;
+        private bool playing, inAdvance, hasAdvanceQueryScope;
         private float elapsed;
         public int LiveDrops { get; private set; }
         public int LandedDrops { get; private set; }
@@ -128,7 +130,6 @@ namespace ZeroEngine.Render
             terrain.SetLayerMask(context.TerrainMask);
             activeSeed = seed;
             var random = new System.Random(unchecked((int)(seed * 747796405u + 2891336453u)));
-            float Next(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
             sourceTint = CollectAuthoredEmittersAndTint();
             viewCamera = context.ViewCamera?.Invoke();
             // Authored spray keeps its own collision, visibility and lifetime throughout.
@@ -143,14 +144,14 @@ namespace ZeroEngine.Render
             var jets = jetsScratch;
             for (int i = 0; i < jets.Length; i++)
             {
-                float az = Next(0f, 6.2831853f);
-                float jz = (random.Next(2) == 0 ? -1f : 1f) * Next(2.8f, 6.5f) * Mathf.Lerp(0.65f, 1.15f, Mathf.Abs(Mathf.Sin(az)));
-                jets[i] = new Vector3((i - 1.5f + Next(-.65f, .65f)) * 4.0f + Next(-.8f, .8f), Next(4.6f, 8.6f), jz);
+                float az = NextRange(random, 0f, 6.2831853f);
+                float jz = (random.Next(2) == 0 ? -1f : 1f) * NextRange(random, 2.8f, 6.5f) * Mathf.Lerp(0.65f, 1.15f, Mathf.Abs(Mathf.Sin(az)));
+                jets[i] = new Vector3((i - 1.5f + NextRange(random, -.65f, .65f)) * 4.0f + NextRange(random, -.8f, .8f), NextRange(random, 4.6f, 8.6f), jz);
                 if (SprayDirection != Vector2.zero)
                 {
                     var across = new Vector2(-SprayDirection.y, SprayDirection.x);
-                    var forward = SprayDirection * Next(9.8f, 15.5f)
-                        + across * ((i - 1.5f + Next(-.65f, .65f)) * Next(1.9f, 2.9f)) + Vector2.up * Next(4.0f, 6.8f);
+                    var forward = SprayDirection * NextRange(random, 9.8f, 15.5f)
+                        + across * ((i - 1.5f + NextRange(random, -.65f, .65f)) * NextRange(random, 1.9f, 2.9f)) + Vector2.up * NextRange(random, 4.0f, 6.8f);
                     jets[i].x = forward.x;
                     jets[i].y = forward.y;
                 }
@@ -174,23 +175,23 @@ namespace ZeroEngine.Render
                 drop.RimRenderer.sharedMaterial = resources.ShadowMaterial;
                 drop.Body.gameObject.SetActive(true);
                 drop.Rim.gameObject.SetActive(false);
-                drop.Radius = i < 24 ? node == 0 ? Next(.14f, .25f) : node < 3 ? Next(.06f, .11f) : Next(.025f, .058f) : Next(.025f, .05f);
-                drop.Position = transform.position + new Vector3(Next(-.17f, .17f), Next(-.05f, .16f), Next(-.7f, .45f));
+                drop.Radius = i < 24 ? node == 0 ? NextRange(random, .14f, .25f) : node < 3 ? NextRange(random, .06f, .11f) : NextRange(random, .025f, .058f) : NextRange(random, .025f, .05f);
+                drop.Position = transform.position + new Vector3(NextRange(random, -.17f, .17f), NextRange(random, -.05f, .16f), NextRange(random, -.7f, .45f));
                 drop.Velocity = i < 24
-                    ? jets[i / 6] * (.78f + node * .11f + Next(-.06f, .06f)) + new Vector3(Next(-1f, 1f), Next(-.6f, .6f), Next(-.8f, .8f))
-                    : new Vector3(Next(-6.8f, 6.8f), Next(3.5f, 7.5f), Next(-4.8f, 4.2f));
+                    ? jets[i / 6] * (.78f + node * .11f + NextRange(random, -.06f, .06f)) + new Vector3(NextRange(random, -1f, 1f), NextRange(random, -.6f, .6f), NextRange(random, -.8f, .8f))
+                    : new Vector3(NextRange(random, -6.8f, 6.8f), NextRange(random, 3.5f, 7.5f), NextRange(random, -4.8f, 4.2f));
                 if (drop.Volume && node == 0) drop.Velocity.z *= 1.35f;
-                if (i < 24) drop.Position += jets[i / 6].normalized * node * Next(.025f, .06f);
-                drop.Life = Next(5f, 6.2f);
-                drop.Shade = drop.Volume ? Next(.76f, .94f) : node < 3 ? Next(.87f, 1f) : Next(.93f, 1f);
-                drop.Shape = new Vector3(Next(.55f, 1.35f), Next(.7f, 1.55f), Next(.5f, 1.2f));
-                drop.Rotation = drop.Volume ? Quaternion.Euler(Next(-70f,70f), Next(-150f,150f), Next(-90f,90f))
-                    : Quaternion.Euler(Next(-8f,8f), Next(-12f,12f), Next(-20f,20f));
-                drop.AngularVelocity = drop.Volume ? new Vector3(Next(-180f,180f), Next(-220f,220f), Next(-100f,100f))
-                    : new Vector3(0f, 0f, Next(-35f, 35f));
-                drop.StrandLife = Next(.32f, .56f);
-                drop.StrandLimit = Next(1.5f, 2.3f);
-                drop.StrandWidth = node > 0 && random.NextDouble() < .12 ? 0f : Next(.72f, 1.12f);
+                if (i < 24) drop.Position += jets[i / 6].normalized * node * NextRange(random, .025f, .06f);
+                drop.Life = NextRange(random, 5f, 6.2f);
+                drop.Shade = drop.Volume ? NextRange(random, .76f, .94f) : node < 3 ? NextRange(random, .87f, 1f) : NextRange(random, .93f, 1f);
+                drop.Shape = new Vector3(NextRange(random, .55f, 1.35f), NextRange(random, .7f, 1.55f), NextRange(random, .5f, 1.2f));
+                drop.Rotation = drop.Volume ? Quaternion.Euler(NextRange(random, -70f,70f), NextRange(random, -150f,150f), NextRange(random, -90f,90f))
+                    : Quaternion.Euler(NextRange(random, -8f,8f), NextRange(random, -12f,12f), NextRange(random, -20f,20f));
+                drop.AngularVelocity = drop.Volume ? new Vector3(NextRange(random, -180f,180f), NextRange(random, -220f,220f), NextRange(random, -100f,100f))
+                    : new Vector3(0f, 0f, NextRange(random, -35f, 35f));
+                drop.StrandLife = NextRange(random, .32f, .56f);
+                drop.StrandLimit = NextRange(random, 1.5f, 2.3f);
+                drop.StrandWidth = node > 0 && random.NextDouble() < .12 ? 0f : NextRange(random, .72f, 1.12f);
                 drop.ImpactAt = -1f;
                 drop.Bounces = 0;
                 drop.Settled = false;
@@ -203,10 +204,11 @@ namespace ZeroEngine.Render
                 context.OnDeathBurst(transform.position, direction, sourcePixelSize, seed);
         }
 
+        private static float NextRange(System.Random random, float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
+
         private void PrepareDebris(System.Random random)
         {
-            float Next(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
-            float baseAngle = Next(0f, 6.2831853f);
+            float baseAngle = NextRange(random, 0f, 6.2831853f);
             for (int i = 0; i < DebrisCount; i++)
             {
                 ref var piece = ref debris[i];
@@ -229,20 +231,20 @@ namespace ZeroEngine.Render
                 piece.RimRenderer.sharedMaterial = resources.ShadowMaterial;
                 piece.Body.gameObject.SetActive(true);
                 piece.Rim.gameObject.SetActive(false);
-                piece.Radius = bone ? Next(.12f, .19f) : Next(.14f, .23f);
-                piece.Position = transform.position + new Vector3(Next(-.16f, .16f), Next(.02f, .20f), Next(-.35f, .35f));
+                piece.Radius = bone ? NextRange(random, .12f, .19f) : NextRange(random, .14f, .23f);
+                piece.Position = transform.position + new Vector3(NextRange(random, -.16f, .16f), NextRange(random, .02f, .20f), NextRange(random, -.35f, .35f));
                 // Independent 360-degree jittered golden-angle azimuth + log-normal horizontal speed so chunks scatter naturally across all 4 quadrants.
-                float az = baseAngle + i * 2.3999632f + Next(-.55f, .55f);
-                float spd = Mathf.Clamp(Mathf.Exp(1.08f + Next(-.55f, .55f)), 1.6f, 5.8f);
-                piece.Velocity = new Vector3(Mathf.Cos(az) * spd, Next(3.2f, 6.8f), Mathf.Sin(az) * spd * Next(0.85f, 1.35f));
-                piece.Velocity += new Vector3(SprayDirection.x * Next(1.8f, 3.2f), Mathf.Clamp(SprayDirection.y, -.4f, .8f) * 2.4f, 0f);
-                piece.Shape = bone ? new Vector3(Next(1.15f,1.8f), Next(.75f,1.15f), Next(.8f,1.3f))
-                    : new Vector3(Next(.7f,1.3f), Next(.7f,1.1f), Next(.75f,1.35f));
-                piece.Rotation = Quaternion.Euler(Next(-70f,70f), Next(-180f,180f), Next(-100f,100f));
+                float az = baseAngle + i * 2.3999632f + NextRange(random, -.55f, .55f);
+                float spd = Mathf.Clamp(Mathf.Exp(1.08f + NextRange(random, -.55f, .55f)), 1.6f, 5.8f);
+                piece.Velocity = new Vector3(Mathf.Cos(az) * spd, NextRange(random, 3.2f, 6.8f), Mathf.Sin(az) * spd * NextRange(random, 0.85f, 1.35f));
+                piece.Velocity += new Vector3(SprayDirection.x * NextRange(random, 1.8f, 3.2f), Mathf.Clamp(SprayDirection.y, -.4f, .8f) * 2.4f, 0f);
+                piece.Shape = bone ? new Vector3(NextRange(random, 1.15f,1.8f), NextRange(random, .75f,1.15f), NextRange(random, .8f,1.3f))
+                    : new Vector3(NextRange(random, .7f,1.3f), NextRange(random, .7f,1.1f), NextRange(random, .75f,1.35f));
+                piece.Rotation = Quaternion.Euler(NextRange(random, -70f,70f), NextRange(random, -180f,180f), NextRange(random, -100f,100f));
                 piece.LandRotation = piece.Rotation;
                 float spinMax = bone ? 310f : 220f;
-                piece.AngularVelocity = new Vector3(Next(-spinMax, spinMax), Next(-200f, 200f), Next(-spinMax, spinMax));
-                piece.Shade = Next(.9f,1f);
+                piece.AngularVelocity = new Vector3(NextRange(random, -spinMax, spinMax), NextRange(random, -200f, 200f), NextRange(random, -spinMax, spinMax));
+                piece.Shade = NextRange(random, .9f,1f);
                 piece.Life = 12f; // Flight-only safety bound; grounded pieces move to room ownership.
                 piece.Volume = true;
                 piece.ImpactAt = -1f;
@@ -280,8 +282,18 @@ namespace ZeroEngine.Render
                 if (red > best) { best = red; tint = color; }
                 if (!particles.collision.enabled || particles.collision.mode != ParticleSystemCollisionMode.Collision2D) continue;
                 if (!particles.TryGetComponent<ParticleSystemRenderer>(out var renderer) || renderer.renderMode != ParticleSystemRenderMode.Billboard) continue;
-                groundEmitters.Add(new GroundEmitter { System = particles,
-                    Buffer = new ParticleSystem.Particle[particles.main.maxParticles] });
+                int cap = particles.main.maxParticles;
+                GroundEmitter ge;
+                if (groundEmitterPool.Count > 0)
+                {
+                    int last = groundEmitterPool.Count - 1;
+                    ge = groundEmitterPool[last];
+                    groundEmitterPool.RemoveAt(last);
+                    ge.System = particles;
+                    if (ge.Buffer == null || ge.Buffer.Length < cap) ge.Buffer = new ParticleSystem.Particle[cap];
+                }
+                else ge = new GroundEmitter { System = particles, Buffer = new ParticleSystem.Particle[cap] };
+                groundEmitters.Add(ge);
             }
             psScratch.Clear();
             tint.a = 1f;
@@ -327,48 +339,64 @@ namespace ZeroEngine.Render
         public void RefreshGroundParticles()
         {
             GroundedAuthoredParticles = 0;
-            foreach (var emitter in groundEmitters)
+            var probe = context?.GeometryProbe;
+            BloodGeometryProbe.QueryScope queryScope = default;
+            bool scoped = false;
+            try
             {
-                var particles = emitter.System;
-                if (!particles) continue;
-                var main = particles.main;
-                var space = main.simulationSpace == ParticleSystemSimulationSpace.World ? null :
-                    main.simulationSpace == ParticleSystemSimulationSpace.Custom ? main.customSimulationSpace : particles.transform;
-                int count = particles.GetParticles(emitter.Buffer);
-                bool changed = false;
-                for (int i = 0; i < count; i++)
+                for (int ei = 0; ei < groundEmitters.Count; ei++)
                 {
-                    ref var particle = ref emitter.Buffer[i];
-                    if (particle.remainingLifetime <= 0f) continue;
-                    if (!emitter.Landed.TryGetValue(particle.randomSeed, out var landed))
+                    var emitter = groundEmitters[ei];
+                    var particles = emitter.System;
+                    if (!particles) continue;
+                    var main = particles.main;
+                    var space = main.simulationSpace == ParticleSystemSimulationSpace.World ? null :
+                        main.simulationSpace == ParticleSystemSimulationSpace.Custom ? main.customSimulationSpace : particles.transform;
+                    int count = particles.GetParticles(emitter.Buffer);
+                    bool changed = false;
+                    for (int i = 0; i < count; i++)
                     {
-                        var velocity = space ? space.TransformVector(particle.velocity) : particle.velocity;
-                        if (velocity.sqrMagnitude > .04f || particle.startLifetime - particle.remainingLifetime < .08f) continue;
-                        var position = space ? space.TransformPoint(particle.position) : particle.position;
-                        float radius = particle.GetCurrentSize(particles) * .5f;
-                        int contacts = Physics2D.Raycast(position, Vector2.down, terrain, hits, radius + pixelWorldSize.y);
-                        RaycastHit2D floor = default;
-                        for (int h = 0; h < contacts; h++)
-                            if (hits[h].normal.y > .5f) { floor = hits[h]; break; }
-                        if (!floor.collider) continue;
-                        landed = new GroundParticle { Position = particle.position, Size = particle.startSize3D,
-                            Rotation = particle.rotation3D, Surface = new Vector3(floor.point.x, floor.point.y, position.z),
-                            Normal = floor.normal };
-                        landed.Surface.z = ResolveGroundedParticleZ(floor.point.x, floor.point.y, position.z, particle.randomSeed);
-                        emitter.Landed.Add(particle.randomSeed, landed);
+                        ref var particle = ref emitter.Buffer[i];
+                        if (particle.remainingLifetime <= 0f) continue;
+                        if (!emitter.Landed.TryGetValue(particle.randomSeed, out var landed))
+                        {
+                            var velocity = space ? space.TransformVector(particle.velocity) : particle.velocity;
+                            if (velocity.sqrMagnitude > .04f || particle.startLifetime - particle.remainingLifetime < .08f) continue;
+                            var position = space ? space.TransformPoint(particle.position) : particle.position;
+                            float radius = particle.GetCurrentSize(particles) * .5f;
+                            int contacts = Physics2D.Raycast(position, Vector2.down, terrain, hits, radius + pixelWorldSize.y);
+                            RaycastHit2D floor = default;
+                            for (int h = 0; h < contacts; h++)
+                                if (hits[h].normal.y > .5f) { floor = hits[h]; break; }
+                            if (!floor.collider) continue;
+                            if (!scoped && probe != null)
+                            {
+                                queryScope = probe.BeginQueryScope(context.ResidueParent, context.ExcludedWallMask, context.IsExcludedBackdropRenderer);
+                                scoped = true;
+                            }
+                            landed = new GroundParticle { Position = particle.position, Size = particle.startSize3D,
+                                Rotation = particle.rotation3D, Surface = new Vector3(floor.point.x, floor.point.y, position.z),
+                                Normal = floor.normal };
+                            landed.Surface.z = ResolveGroundedParticleZ(floor.point.x, floor.point.y, position.z, particle.randomSeed);
+                            emitter.Landed.Add(particle.randomSeed, landed);
+                        }
+                        // Compress size extremes on the floor, retaining irregular small/large patches.
+                        float width = Mathf.Sqrt(landed.Size.x * .18f) * 1.25f;
+                        float height = Mathf.Min(landed.Size.y * .52f, width * .38f);
+                        particle.startSize3D = new Vector3(width, height, landed.Size.z);
+                        particle.rotation3D = new Vector3(0f, 0f,
+                            Mathf.Atan2(landed.Normal.y, landed.Normal.x) * Mathf.Rad2Deg - 90f);
+                        var contact = landed.Surface + new Vector3(landed.Normal.x, landed.Normal.y, 0f) * (height * .5f + .004f);
+                        particle.position = space ? space.InverseTransformPoint(contact) : contact;
+                        GroundedAuthoredParticles++;
+                        changed = true;
                     }
-                    // Compress size extremes on the floor, retaining irregular small/large patches.
-                    float width = Mathf.Sqrt(landed.Size.x * .18f) * 1.25f;
-                    float height = Mathf.Min(landed.Size.y * .52f, width * .38f);
-                    particle.startSize3D = new Vector3(width, height, landed.Size.z);
-                    particle.rotation3D = new Vector3(0f, 0f,
-                        Mathf.Atan2(landed.Normal.y, landed.Normal.x) * Mathf.Rad2Deg - 90f);
-                    var contact = landed.Surface + new Vector3(landed.Normal.x, landed.Normal.y, 0f) * (height * .5f + .004f);
-                    particle.position = space ? space.InverseTransformPoint(contact) : contact;
-                    GroundedAuthoredParticles++;
-                    changed = true;
+                    if (changed) particles.SetParticles(emitter.Buffer, count);
                 }
-                if (changed) particles.SetParticles(emitter.Buffer, count);
+            }
+            finally
+            {
+                if (scoped) queryScope.Dispose();
             }
         }
 
@@ -424,19 +452,25 @@ namespace ZeroEngine.Render
 
         private void RestoreGroundParticles()
         {
-            foreach (var emitter in groundEmitters)
+            for (int ei = 0; ei < groundEmitters.Count; ei++)
             {
-                if (!emitter.System || emitter.Landed.Count == 0) continue;
-                int count = emitter.System.GetParticles(emitter.Buffer);
-                for (int i = 0; i < count; i++)
+                var emitter = groundEmitters[ei];
+                if (emitter.System && emitter.Landed.Count > 0)
                 {
-                    ref var particle = ref emitter.Buffer[i];
-                    if (!emitter.Landed.TryGetValue(particle.randomSeed, out var landed)) continue;
-                    particle.position = landed.Position;
-                    particle.startSize3D = landed.Size;
-                    particle.rotation3D = landed.Rotation;
+                    int count = emitter.System.GetParticles(emitter.Buffer);
+                    for (int i = 0; i < count; i++)
+                    {
+                        ref var particle = ref emitter.Buffer[i];
+                        if (!emitter.Landed.TryGetValue(particle.randomSeed, out var landed)) continue;
+                        particle.position = landed.Position;
+                        particle.startSize3D = landed.Size;
+                        particle.rotation3D = landed.Rotation;
+                    }
+                    emitter.System.SetParticles(emitter.Buffer, count);
                 }
-                emitter.System.SetParticles(emitter.Buffer, count);
+                emitter.Landed.Clear();
+                emitter.System = null;
+                groundEmitterPool.Add(emitter);
             }
             groundEmitters.Clear();
             GroundedAuthoredParticles = 0;
@@ -459,38 +493,55 @@ namespace ZeroEngine.Render
             LiveDrops = 0;
             int steps = Mathf.Clamp(Mathf.CeilToInt(delta / .025f), 1, 8);
             float step = delta / steps;
-            for (int i = 0; i < Count; i++)
+            inAdvance = true;
+            try
             {
-                ref var drop = ref drops[i];
-                if (elapsed >= drop.Life) { drop.Body.gameObject.SetActive(false); drop.Rim.gameObject.SetActive(false); continue; }
-                LiveDrops++;
-                for (int s = 0; s < steps && !drop.Settled; s++) Move(ref drop, step);
-                if (NeedsRedraw(drop, i)) Draw(ref drop, elapsed);
-            }
-            LiveDebris = 0;
-            for (int i = 0; i < DebrisCount; i++)
-            {
-                ref var piece = ref debris[i];
-                if (piece.Retained) continue;
-                if (!piece.Body) continue;
-                if (elapsed >= piece.Life)
-                { piece.Body.gameObject.SetActive(false); piece.Rim.gameObject.SetActive(false); continue; }
-                LiveDebris++;
-                for (int s = 0; s < steps && !piece.Settled; s++) Move(ref piece, step);
-                if (NeedsRedraw(piece, i)) Draw(ref piece, elapsed);
-                if (piece.Settled && elapsed - piece.ImpactAt >= .32f)
+                for (int i = 0; i < Count; i++)
                 {
-                    Color rawTint = piece.Kind == 2 ? new Color(.68f, .61f, .51f, 1f) * piece.Shade : sourceTint * (piece.Shade * .55f);
-                    rawTint.a = 1f;
-                    if (BloodResidueStore.Retain(context, piece.Body, piece.Renderer, piece.Filter, piece.Rim, piece.RimRenderer, piece.RimFilter, rawTint, piece.Kind == 2))
+                    ref var drop = ref drops[i];
+                    if (elapsed >= drop.Life) { drop.Body.gameObject.SetActive(false); drop.Rim.gameObject.SetActive(false); continue; }
+                    LiveDrops++;
+                    for (int s = 0; s < steps && !drop.Settled; s++) Move(ref drop, step);
+                    if (NeedsRedraw(drop, i)) Draw(ref drop, elapsed);
+                }
+                LiveDebris = 0;
+                for (int i = 0; i < DebrisCount; i++)
+                {
+                    ref var piece = ref debris[i];
+                    if (piece.Retained) continue;
+                    if (!piece.Body) continue;
+                    if (elapsed >= piece.Life)
+                    { piece.Body.gameObject.SetActive(false); piece.Rim.gameObject.SetActive(false); continue; }
+                    LiveDebris++;
+                    for (int s = 0; s < steps && !piece.Settled; s++) Move(ref piece, step);
+                    if (NeedsRedraw(piece, i)) Draw(ref piece, elapsed);
+                    if (piece.Settled && elapsed - piece.ImpactAt >= .32f)
                     {
-                        piece.Retained = true; RetainedDebris++; LiveDebris--;
-                        piece.Body = piece.Rim = null; piece.Renderer = piece.RimRenderer = null; piece.Filter = piece.RimFilter = null;
+                        Color rawTint = piece.Kind == 2 ? new Color(.68f, .61f, .51f, 1f) * piece.Shade : sourceTint * (piece.Shade * .55f);
+                        rawTint.a = 1f;
+                        if (BloodResidueStore.Retain(context, piece.Body, piece.Renderer, piece.Filter, piece.Rim, piece.RimRenderer, piece.RimFilter, rawTint, piece.Kind == 2))
+                        {
+                            piece.Retained = true; RetainedDebris++; LiveDebris--;
+                            piece.Body = piece.Rim = null; piece.Renderer = piece.RimRenderer = null; piece.Filter = piece.RimFilter = null;
+                        }
                     }
                 }
             }
+            finally
+            {
+                ReleaseAdvanceQueryScope();
+            }
             DrawStrands();
             if (LiveDrops == 0 && LiveDebris == 0) Finish();
+        }
+
+        private void ReleaseAdvanceQueryScope()
+        {
+            inAdvance = false;
+            if (!hasAdvanceQueryScope) return;
+            hasAdvanceQueryScope = false;
+            advanceQueryScope.Dispose();
+            advanceQueryScope = default;
         }
 
         // Once landing spread and upgraded oxidation complete, world pose and colour are
@@ -592,8 +643,14 @@ namespace ZeroEngine.Render
 
         private float ClampToDeckZ(float x, float y, float z)
         {
-            if (context?.GeometryProbe == null) return z;
-            var outcome = context.GeometryProbe.ProbeFloorColumn(context.ResidueParent, x, y, transform.position.z,
+            var probe = context?.GeometryProbe;
+            if (probe == null) return z;
+            if (inAdvance && !hasAdvanceQueryScope)
+            {
+                advanceQueryScope = probe.BeginQueryScope(context.ResidueParent, context.ExcludedWallMask, context.IsExcludedBackdropRenderer);
+                hasAdvanceQueryScope = true;
+            }
+            var outcome = probe.ProbeFloorColumn(context.ResidueParent, x, y, transform.position.z,
                 context.TerrainMask, context.ExcludedWallMask, context.IsExcludedBackdropRenderer,
                 out float deckMinZ, out float deckMaxZ, refreshCache: true);
             if (outcome == BloodDeckProbeOutcome.Supported3D) return Mathf.Clamp(z, deckMinZ, deckMaxZ);
@@ -828,6 +885,7 @@ namespace ZeroEngine.Render
         protected virtual void OnDestroy()
         {
             Stop();
+            groundEmitterPool.Clear();
             if (strandMesh) Destroy(strandMesh);
             if (visuals) Destroy(visuals.gameObject);
         }

@@ -2,6 +2,12 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 1.5.3 · Scoped blood geometry shortlists, 2D ground cache, lazy floor columns & zero-LOH burst pooling
+
+- `BloodGeometryProbe` adds re-entrant `QueryScope` frame snapshots with flat-float AABBs, lazy `floorDecks`/`lowerStepDecks`/`occluderDecks` spatial shortlists, a 512-entry exact `Check2D` ground-raycast cache, single-pass cached `ScanRoom` transform/material filtering, and `EnsureBound`.
+- `BloodFloorImpacts` / `BloodWallImpacts` add lazy column probing (`BeginLazySupportColumns`) and dirty-rect clear/trim/patch scans; `BloodFluidTracks` wraps `EmitSpray`/`StepActor` in `QueryScope`, caches probe delegates (zero closures), and uses `GetRawTextureData<Color32>()` texture copies; `BloodBurstView` pools `GroundEmitter` particle buffers (eliminating per-death ~132 KB LOH allocations) and scopes ground-landing queries; `BloodWorldSplatterPool.Init` reuses bound room caches via `EnsureBound`.
+- Verified pixel-exact parity on `NPCFightRoom` (`143.8ms` -> `0.75ms` steady avg / `1.06ms` max, `pair2` `1.22ms`, `500lower` `54.7ms` -> `0.31ms`) and all `ZeroEngine.Render.Tests` blood suites.
+
 ## 1.5.2 · Lower-step blood geometry probe cache & allocation-free hot path
 
 - `BloodGeometryProbe` precomputes colliderless lower-deck name eligibility (`LowerNameAllowed`), indexes lower-step candidates in `lowerDeckIndices`, refreshes non-virtual deck bounds at most once per frame, filters by cached float AABB before native `IsLiveDeck`/`Col3D` calls, and avoids redundant `IsCombinedStaticChunk` scans.
