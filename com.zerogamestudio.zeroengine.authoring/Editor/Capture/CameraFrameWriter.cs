@@ -23,39 +23,29 @@ namespace ZeroEngine.Capture
 
         public void Write(Camera camera, Canvas[] overlays, string path)
         {
+            var bytes = RenderToPixels(camera, overlays, encodePng: true);
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                stream.Write(bytes, 0, bytes.Length);
+        }
+
+        public byte[] CaptureRawRgb24(Camera camera, Canvas[] overlays)
+        {
+            return RenderToPixels(camera, overlays, encodePng: false);
+        }
+
+        private byte[] RenderToPixels(Camera camera, Canvas[] overlays, bool encodePng)
+        {
             if (camera == null) throw new InvalidOperationException("The capture camera is unavailable.");
             var previousTarget = camera.targetTexture;
             var previousActive = RenderTexture.active;
             var previousAspect = camera.aspect;
             var states = new List<CanvasState>();
             var sorting = new List<CanvasSortState>();
-            var seen = new HashSet<Canvas>();
             var layers = new Dictionary<GameObject, int>();
             var graphics = new List<Graphic>();
             try
             {
-                if (overlays != null)
-                    foreach (var canvas in overlays)
-                    {
-                        if (canvas == null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
-                            canvas.renderMode != RenderMode.ScreenSpaceOverlay || !seen.Add(canvas)) continue;
-                        // Borrow an already visible layer, never widen the world's visibility.
-                        // Only the supplied UI renderers/canvases participate; no scene search.
-                        var renderers = canvas.GetComponentsInChildren<CanvasRenderer>(true);
-                        if (renderers.Length > 0)
-                        {
-                            int layer = FindVisibleLayer(camera.cullingMask);
-                            foreach (var nested in canvas.GetComponentsInChildren<Canvas>(true))
-                                BorrowLayer(nested.gameObject, layer, layers);
-                            foreach (var renderer in renderers)
-                                BorrowLayer(renderer.gameObject, layer, layers);
-                        }
-                        states.Add(new CanvasState(canvas));
-                        foreach (var nested in canvas.GetComponentsInChildren<Canvas>(true))
-                            if (nested.isActiveAndEnabled && (nested == canvas || nested.overrideSorting))
-                                sorting.Add(new CanvasSortState(nested, sorting.Count));
-                        graphics.AddRange(canvas.GetComponentsInChildren<Graphic>(true));
-                    }
+                CollectOverlays(camera, overlays, states, sorting, layers, graphics);
                 // Record native Overlay order before converting any root. Camera-space
                 // canvases otherwise compete with world sprites at their original orders.
                 foreach (var state in states) state.BorrowCamera(camera);
@@ -68,29 +58,62 @@ namespace ZeroEngine.Capture
                 RenderTexture.active = _target;
                 _pixels.ReadPixels(new Rect(0, 0, _target.width, _target.height), 0, 0, false);
                 _pixels.Apply(false, false);
-                var bytes = _pixels.EncodeToPNG();
-                using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
-                    stream.Write(bytes, 0, bytes.Length);
+                return encodePng ? _pixels.EncodeToPNG() : _pixels.GetRawTextureData();
             }
             finally
             {
-                // Overlay canvases ignore sortingLayerID assignments in Unity 6.
-                // Restore the layer while each root is still in camera space.
-                foreach (var state in sorting) state.Restore();
-                foreach (var state in states) state.Restore();
-                foreach (var pair in layers)
-                    if (pair.Key != null) pair.Key.layer = pair.Value;
-                if (camera != null)
-                {
-                    camera.targetTexture = previousTarget;
-                    camera.aspect = previousAspect;
-                }
-                RenderTexture.active = previousActive;
-                // Scale-sensitive geometry (for example SDF text) must also be rebuilt
-                // for the normal Game View after the borrowed camera-space capture.
-                InvalidateGraphics(graphics);
-                if (graphics.Count > 0) Canvas.ForceUpdateCanvases();
+                RestoreState(camera, previousTarget, previousActive, previousAspect, states, sorting, layers, graphics);
             }
+        }
+
+        private static void CollectOverlays(
+            Camera camera, Canvas[] overlays, List<CanvasState> states, List<CanvasSortState> sorting,
+            Dictionary<GameObject, int> layers, List<Graphic> graphics)
+        {
+            if (overlays == null) return;
+            var seen = new HashSet<Canvas>();
+            foreach (var canvas in overlays)
+            {
+                if (canvas == null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
+                    canvas.renderMode != RenderMode.ScreenSpaceOverlay || !seen.Add(canvas)) continue;
+                var renderers = canvas.GetComponentsInChildren<CanvasRenderer>(true);
+                if (renderers.Length > 0)
+                {
+                    int layer = FindVisibleLayer(camera.cullingMask);
+                    foreach (var nested in canvas.GetComponentsInChildren<Canvas>(true))
+                        BorrowLayer(nested.gameObject, layer, layers);
+                    foreach (var renderer in renderers)
+                        BorrowLayer(renderer.gameObject, layer, layers);
+                }
+                states.Add(new CanvasState(canvas));
+                foreach (var nested in canvas.GetComponentsInChildren<Canvas>(true))
+                    if (nested.isActiveAndEnabled && (nested == canvas || nested.overrideSorting))
+                        sorting.Add(new CanvasSortState(nested, sorting.Count));
+                graphics.AddRange(canvas.GetComponentsInChildren<Graphic>(true));
+            }
+        }
+
+        private static void RestoreState(
+            Camera camera, RenderTexture previousTarget, RenderTexture previousActive, float previousAspect,
+            List<CanvasState> states, List<CanvasSortState> sorting, Dictionary<GameObject, int> layers,
+            List<Graphic> graphics)
+        {
+            // Overlay canvases ignore sortingLayerID assignments in Unity 6.
+            // Restore the layer while each root is still in camera space.
+            foreach (var state in sorting) state.Restore();
+            foreach (var state in states) state.Restore();
+            foreach (var pair in layers)
+                if (pair.Key != null) pair.Key.layer = pair.Value;
+            if (camera != null)
+            {
+                camera.targetTexture = previousTarget;
+                camera.aspect = previousAspect;
+            }
+            RenderTexture.active = previousActive;
+            // Scale-sensitive geometry (for example SDF text) must also be rebuilt
+            // for the normal Game View after the borrowed camera-space capture.
+            InvalidateGraphics(graphics);
+            if (graphics.Count > 0) Canvas.ForceUpdateCanvases();
         }
 
         private static void InvalidateGraphics(List<Graphic> graphics)

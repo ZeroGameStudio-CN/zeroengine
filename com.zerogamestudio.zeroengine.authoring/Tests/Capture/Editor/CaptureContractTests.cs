@@ -339,6 +339,62 @@ namespace ZeroEngine.Capture.Tests
         }
 
         [Test]
+        public void Options_Mp4Pipe_ValidatesEvenDimensionsAndCrfBounds()
+        {
+            var def = new CaptureOptions { OutputRoot = Path.GetTempPath() }.ValidatedCopy();
+            Assert.AreEqual(CaptureOutputMode.Mp4Pipe, def.OutputMode);
+            Assert.AreEqual(18, def.Crf);
+            Assert.Throws<ArgumentException>(() => new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Width = 63, Height = 64, OutputMode = CaptureOutputMode.Mp4Pipe
+            }.ValidatedCopy());
+            Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Crf = 11
+            }.ValidatedCopy());
+            Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Crf = 29
+            }.ValidatedCopy());
+            // Odd dimensions remain allowed when caller explicitly requests PngSequence.
+            var png = new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Width = 63, Height = 65, OutputMode = CaptureOutputMode.PngSequence
+            }.ValidatedCopy();
+            Assert.AreEqual(CaptureOutputMode.PngSequence, png.OutputMode);
+        }
+
+        [Test]
+        public void FfmpegPipeWriter_EncodesRgb24FramesToMp4WithoutPngDiskOutput()
+        {
+            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath();
+            if (string.IsNullOrEmpty(ffmpeg))
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var root = Path.Combine(Path.GetTempPath(), "ze-mp4-pipe-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var mp4 = Path.Combine(root, "direct.mp4");
+            try
+            {
+                var frame = new byte[64 * 64 * 3];
+                for (int i = 0; i < frame.Length; i += 3) frame[i] = 220;
+                using (var writer = new FfmpegMp4PipeWriter(ffmpeg, mp4, 64, 64, 30, 18))
+                {
+                    for (int f = 0; f < 6; f++) writer.WriteFrame(frame);
+                    writer.Complete();
+                    Assert.IsTrue(writer.Codec == "h264_nvenc" || writer.Codec == "libx264", writer.Codec);
+                }
+                Assert.IsTrue(File.Exists(mp4));
+                Assert.Greater(new FileInfo(mp4).Length, 0);
+                Assert.AreEqual(0, Directory.GetFiles(root, "*.png").Length);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
         public void Cancel_RestoresTimingAndNeverPublishesSuccessManifest()
         {
             var delta = Time.captureDeltaTime;
