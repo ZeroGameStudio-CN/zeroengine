@@ -57,7 +57,15 @@ namespace ZeroEngine.Render
         private static readonly string[] NonWalkableFloorTokens = { "grass", "草", "leaf", "叶", "bush", "vine", "tree", "树", "sky", "fog", "cloud" };
         private const float MaxColliderlessDeckSizeZ = 14.0f, MaxColliderlessDeckSizeX = 60.0f;
 
-        private struct DeckCandidate { public Renderer Renderer; public Collider Col3D; public Bounds CachedBounds; public bool AllowTallSpan; public bool VirtualBatched; }
+        private struct DeckCandidate
+        {
+            public Renderer Renderer;
+            public Collider Col3D;
+            public Bounds CachedBounds;
+            public bool AllowTallSpan;
+            public bool VirtualBatched;
+            public bool LowerNameAllowed;
+        }
         public struct WallSurface
         {
             public float MinX, MaxX, MinY, MaxY, FrontZ, MaxZ;
@@ -67,31 +75,76 @@ namespace ZeroEngine.Render
         }
 
         private readonly List<DeckCandidate> decks = new(64);
+        private readonly List<int> lowerDeckIndices = new(32);
         private readonly List<WallSurface> walls = new(64);
         private readonly List<Bounds> combinedChunkBounds = new(32);
         private readonly List<(float MinZ, float MaxZ)> intervals = new(16);
         private readonly List<Material> matScratch = new(4);
         private readonly List<MeshRenderer> meshScratch = new(64);
+        private readonly List<bool> isChunkScratch = new(64);
         private readonly List<TilemapRenderer> tilemapScratch = new(8);
         private readonly List<SpriteRenderer> spriteScratch = new(32);
         private readonly RaycastHit[] hits3D = new RaycastHit[8];
         private readonly RaycastHit2D[] hits2D = new RaycastHit2D[6];
         private readonly StringBuilder ancScratch = new(64);
-        private Transform cachedRoot; private int cachedFrame = -1, cachedExclMask; private bool scanned;
+        private Transform cachedRoot; private int cachedFrame = -1, cachedExclMask, boundsRefreshFrame = -1; private bool scanned;
 
         public int CachedWallSurfaceCount => walls.Count;
         public int CachedFloorDeckCount => decks.Count;
 
-        public void Invalidate() { decks.Clear(); walls.Clear(); combinedChunkBounds.Clear(); intervals.Clear(); cachedRoot = null; cachedFrame = -1; scanned = false; }
+        public void Invalidate() { decks.Clear(); lowerDeckIndices.Clear(); walls.Clear(); combinedChunkBounds.Clear(); intervals.Clear(); cachedRoot = null; cachedFrame = -1; boundsRefreshFrame = -1; scanned = false; }
 
         public void BindRoot(Transform root, int exclMask = 0, Func<Renderer, bool> isExcl = null)
         {
-            Invalidate(); cachedRoot = root; cachedFrame = Time.frameCount; cachedExclMask = exclMask; scanned = true;
+            Invalidate(); cachedRoot = root; cachedFrame = Time.frameCount; boundsRefreshFrame = cachedFrame; cachedExclMask = exclMask; scanned = true;
             if (root) ScanRoom(root, exclMask, isExcl);
         }
 
         private void EnsureCache(Transform root, int exclMask, Func<Renderer, bool> isExcl)
-        { if (!scanned || cachedRoot != root || cachedExclMask != exclMask || (decks.Count == 0 && walls.Count == 0 && cachedFrame != Time.frameCount)) BindRoot(root, exclMask, isExcl); }
+        {
+            if (!scanned || cachedRoot != root || cachedExclMask != exclMask || (decks.Count == 0 && walls.Count == 0 && cachedFrame != Time.frameCount))
+            {
+                BindRoot(root, exclMask, isExcl);
+                return;
+            }
+            int frame = Time.frameCount;
+            if (boundsRefreshFrame != frame)
+            {
+                boundsRefreshFrame = frame;
+                RefreshDynamicDeckBounds();
+            }
+        }
+
+        private void RefreshDynamicDeckBounds()
+        {
+            bool anyResized = false;
+            for (int i = 0; i < decks.Count; i++)
+            {
+                var d = decks[i];
+                if (d.VirtualBatched || !d.Renderer || !d.Renderer.enabled || !d.Renderer.gameObject.activeInHierarchy) continue;
+                var b = d.Renderer.bounds;
+                if (b.size != d.CachedBounds.size) anyResized = true;
+                d.CachedBounds = b;
+                decks[i] = d;
+            }
+            if (anyResized) RebuildLowerDeckIndices();
+        }
+
+        private void RebuildLowerDeckIndices()
+        {
+            lowerDeckIndices.Clear();
+            for (int i = 0; i < decks.Count; i++)
+            {
+                var d = decks[i];
+                if (QualifiesForLowerPool(in d, d.CachedBounds))
+                    lowerDeckIndices.Add(i);
+            }
+        }
+
+        private static bool QualifiesForLowerPool(in DeckCandidate d, Bounds b) =>
+            d.Col3D
+                ? b.size.x >= 0.40f && b.size.z >= 0.40f && b.size.z <= MaxColliderlessDeckSizeZ
+                : d.LowerNameAllowed && b.size.x >= 0.45f && b.size.x <= MaxColliderlessDeckSizeX && b.size.z >= 0.45f && b.size.z <= MaxColliderlessDeckSizeZ;
 
         private void ScanRoom(Transform root, int exclMask, Func<Renderer, bool> isExcl)
         {
@@ -125,14 +178,19 @@ namespace ZeroEngine.Render
         private void ScanMeshRenderers(Transform root, int exclMask, Func<Renderer, bool> isExcl)
         {
             meshScratch.Clear();
+            isChunkScratch.Clear();
             root.GetComponentsInChildren(false, meshScratch);
             combinedChunkBounds.Clear();
             for (int i = 0; i < meshScratch.Count; i++)
-                if (IsCombinedStaticChunk(meshScratch[i], root))
-                    combinedChunkBounds.Add(meshScratch[i].bounds);
+            {
+                bool isChunk = IsCombinedStaticChunk(meshScratch[i], root);
+                isChunkScratch.Add(isChunk);
+                if (isChunk) combinedChunkBounds.Add(meshScratch[i].bounds);
+            }
             for (int i = 0; i < meshScratch.Count; i++)
-                TryRegisterMeshRenderer(meshScratch[i], root, exclMask, isExcl);
+                TryRegisterMeshRenderer(meshScratch[i], root, exclMask, isExcl, isChunkScratch[i]);
             meshScratch.Clear();
+            isChunkScratch.Clear();
         }
 
         private bool IsCombinedStaticChunk(MeshRenderer mr, Transform root)
@@ -162,7 +220,7 @@ namespace ZeroEngine.Render
             return new Bounds(center, ax * 2f);
         }
 
-        private void TryRegisterMeshRenderer(MeshRenderer mr, Transform root, int exclMask, Func<Renderer, bool> isExcl)
+        private void TryRegisterMeshRenderer(MeshRenderer mr, Transform root, int exclMask, Func<Renderer, bool> isExcl, bool isCombinedChunk)
         {
             if (!mr) return;
             bool virtualBatched = !mr.enabled;
@@ -176,15 +234,30 @@ namespace ZeroEngine.Render
             var col3D = mr.GetComponent<Collider>();
             bool hasCol = col3D && col3D.enabled && !col3D.isTrigger;
             string anc = BuildAncestors(mr.transform, root);
-            TryRegisterDeck(mr, root, anc, col3D, hasCol, b, virtualBatched);
+            TryRegisterDeck(mr, anc, col3D, hasCol, b, virtualBatched, isCombinedChunk);
             TryRegisterWall(mr, anc, mesh, col3D, hasCol, b, virtualBatched);
         }
 
-        private void TryRegisterDeck(MeshRenderer mr, Transform root, string anc, Collider col3D, bool hasCol, Bounds b, bool virtualBatched)
+        private void TryRegisterDeck(MeshRenderer mr, string anc, Collider col3D, bool hasCol, Bounds b, bool virtualBatched, bool isCombinedChunk)
         {
             if (b.size.x < 0.05f || b.size.z < 0.01f) return;
-            if (!hasCol && (IsCombinedStaticChunk(mr, root) || HasAny(mr.gameObject.name, NonWalkableFloorTokens) || HasAny(anc, NonWalkableFloorTokens))) return;
-            decks.Add(new DeckCandidate { Renderer = mr, Col3D = hasCol ? col3D : null, CachedBounds = b, AllowTallSpan = CanAllowTallSpan(mr.gameObject.name, hasCol, b.size), VirtualBatched = virtualBatched });
+            string objName = mr.gameObject.name;
+            if (!hasCol && (isCombinedChunk || HasAny(objName, NonWalkableFloorTokens) || HasAny(anc, NonWalkableFloorTokens))) return;
+            bool lowerNameAllowed = hasCol || !HasAny(objName, ExcludedTallDeckTokens);
+            bool allowTall = !hasCol && b.size.x >= 1.50f && b.size.x <= 40f && b.size.z >= 0.80f && b.size.z <= 12f && lowerNameAllowed;
+            var candidate = new DeckCandidate
+            {
+                Renderer = mr,
+                Col3D = hasCol ? col3D : null,
+                CachedBounds = b,
+                AllowTallSpan = allowTall,
+                VirtualBatched = virtualBatched,
+                LowerNameAllowed = lowerNameAllowed,
+            };
+            int index = decks.Count;
+            decks.Add(candidate);
+            if (QualifiesForLowerPool(in candidate, b))
+                lowerDeckIndices.Add(index);
         }
 
         private void TryRegisterWall(MeshRenderer mr, string anc, Mesh mesh, Collider col3D, bool hasCol, Bounds b, bool virtualBatched)
@@ -204,14 +277,8 @@ namespace ZeroEngine.Render
             pt = hit.point; n = hit.normal; isOneWay = oneWayLayer >= 0 && hit.collider.gameObject.layer == oneWayLayer; return true;
         }
 
-        private static bool CanAllowTallSpan(string name, bool hasCol, Vector3 sz) =>
-            !hasCol && sz.x >= 1.50f && sz.x <= 40f && sz.z >= 0.80f && sz.z <= 12f && !HasAny(name, ExcludedTallDeckTokens);
-
         private static bool IsLiveDeck(in DeckCandidate d) =>
             d.Renderer && d.Renderer.gameObject.activeInHierarchy && (d.VirtualBatched || d.Renderer.enabled);
-
-        private static Bounds GetDeckBounds(in DeckCandidate d) =>
-            d.VirtualBatched ? d.CachedBounds : d.Renderer.bounds;
 
         private static bool MatchesColliderlessFloorY(in DeckCandidate d, Bounds b, float floorY, float refZ)
         {
@@ -220,6 +287,34 @@ namespace ZeroEngine.Render
             if (dy >= -MaxFloorDy && dy <= MaxFloorDy && b.min.y <= floorY + 0.06f) return true;
             return d.AllowTallSpan && b.min.y <= floorY - 0.04f && dy > MaxFloorDy && dy <= TallDeckMaxAboveFloor &&
                 b.min.z <= refZ - 0.15f && b.max.z >= refZ + 0.15f;
+        }
+
+        private static bool IsLiveCollider(in DeckCandidate d) =>
+            d.Col3D && IsLiveDeck(in d) && d.Col3D.enabled && !d.Col3D.isTrigger;
+
+        private static bool HitsTopCross(Collider col, float wx, float floorY, float wz, float hu) =>
+            HitsTop(col, wx, floorY, wz) && HitsTop(col, wx, floorY, wz - hu) && HitsTop(col, wx, floorY, wz + hu) &&
+            HitsTop(col, wx - hu, floorY, wz) && HitsTop(col, wx + hu, floorY, wz);
+
+        private bool TryCollectFloorDeckInterval(in DeckCandidate d, float x, float floorY, float refZ, float half, ref bool saw3D)
+        {
+            var b = d.CachedBounds;
+            if (x + half < b.min.x || x - half > b.max.x) return false;
+            if (d.Col3D)
+            {
+                if (floorY < b.min.y - 0.28f || floorY > b.max.y + 0.28f || !IsLiveCollider(in d)) return false;
+                if (TryExtractColInterval(d.Col3D, b, x, floorY, refZ, out float c0, out float c1))
+                {
+                    saw3D = true;
+                    if (x - half >= b.min.x && x + half <= b.max.x) intervals.Add((c0, c1));
+                }
+                else if (HasAnyTop(d.Col3D, b, x, floorY, refZ)) saw3D = true;
+                return true;
+            }
+            if (!MatchesColliderlessFloorY(in d, b, floorY, refZ) || !IsLiveDeck(in d)) return false;
+            saw3D = true;
+            if (x - half >= b.min.x && x + half <= b.max.x) intervals.Add((b.min.z, b.max.z));
+            return true;
         }
 
         public BloodDeckProbeOutcome ProbeFloorColumn(Transform root, float x, float floorY, float refZ, int tMask, int exclMask, Func<Renderer, bool> isExcl, out float safeMinZ, out float safeMaxZ, bool refreshCache = true)
@@ -232,20 +327,7 @@ namespace ZeroEngine.Render
 
             bool saw3D = false; float half = SafetyMargin * 0.5f;
             for (int i = 0; i < decks.Count; i++)
-            {
-                var d = decks[i]; if (!IsLiveDeck(in d)) continue;
-                var b = GetDeckBounds(in d); if (x + half < b.min.x || x - half > b.max.x) continue;
-                if (d.Col3D)
-                {
-                    if (!d.Col3D.enabled || d.Col3D.isTrigger || floorY < b.min.y - 0.28f || floorY > b.max.y + 0.28f) continue;
-                    if (TryExtractColInterval(d.Col3D, b, x, floorY, refZ, out float c0, out float c1)) { saw3D = true; if (x - half >= b.min.x && x + half <= b.max.x) intervals.Add((c0, c1)); }
-                    else if (HasAnyTop(d.Col3D, b, x, floorY, refZ)) saw3D = true;
-                }
-                else if (MatchesColliderlessFloorY(in d, b, floorY, refZ))
-                {
-                    saw3D = true; if (x - half >= b.min.x && x + half <= b.max.x) intervals.Add((b.min.z, b.max.z));
-                }
-            }
+                TryCollectFloorDeckInterval(decks[i], x, floorY, refZ, half, ref saw3D);
             if (!saw3D) return BloodDeckProbeOutcome.No3DGeometry;
             return TryMergeContainingInterval(intervals, refZ, SafetyMargin, out safeMinZ, out safeMaxZ) ? BloodDeckProbeOutcome.Supported3D : BloodDeckProbeOutcome.RejectedBy3DBounds;
         }
@@ -277,24 +359,22 @@ namespace ZeroEngine.Render
         private static bool TrySampleDeckTopY(in DeckCandidate d, float x, float floorY, float refZ, out float topY)
         {
             topY = floorY;
-            if (!IsLiveDeck(in d)) return false;
-            var b = GetDeckBounds(in d);
+            var b = d.CachedBounds;
             if (x < b.min.x || x > b.max.x || refZ < b.min.z || refZ > b.max.z) return false;
             if (d.Col3D)
             {
-                if (!d.Col3D.enabled || d.Col3D.isTrigger) return false;
+                if (!IsLiveDeck(in d) || !d.Col3D.enabled || d.Col3D.isTrigger) return false;
                 if (!d.Col3D.Raycast(new Ray(new Vector3(x, floorY + 0.30f, refZ), Vector3.down), out var h, 0.60f)) return false;
                 if (h.normal.y < MinFloorNY || h.point.y < floorY - 0.04f || h.point.y > floorY + 0.10f) return false;
                 topY = h.point.y; return true;
             }
             float dy = b.max.y - floorY;
-            if (dy < -0.04f || dy > 0.10f || b.min.y > floorY + 0.04f) return false;
+            if (dy < -0.04f || dy > 0.10f || b.min.y > floorY + 0.04f || !IsLiveDeck(in d)) return false;
             topY = b.max.y; return true;
         }
 
         private static bool IsValidLowerDeck(in DeckCandidate d, Bounds b) =>
-            d.Col3D ? (d.Col3D.enabled && !d.Col3D.isTrigger && b.size.x >= 0.40f && b.size.z >= 0.40f && b.size.z <= MaxColliderlessDeckSizeZ)
-                    : (b.size.x >= 0.45f && b.size.x <= MaxColliderlessDeckSizeX && b.size.z >= 0.45f && b.size.z <= MaxColliderlessDeckSizeZ && !HasAny(d.Renderer.gameObject.name, ExcludedTallDeckTokens));
+            (!d.Col3D || (d.Col3D.enabled && !d.Col3D.isTrigger)) && QualifiesForLowerPool(in d, b);
 
         public bool HasLowerStepsNear(Transform root, Vector3 origin, float upperFloorY, int exclMask, Func<Renderer, bool> isExcl, bool refreshCache = true) =>
             TryFindLowerStepFrontZ(root, origin, Vector2.right, upperFloorY, origin.z - 0.20f, exclMask, isExcl, out _, refreshCache);
@@ -307,13 +387,13 @@ namespace ZeroEngine.Render
             float xLo = Mathf.Min(origin.x - 2.6f, origin.x + sign * 4.2f), xHi = Mathf.Max(origin.x + 2.6f, origin.x + sign * 4.2f);
             bool found = false;
             float bestMinZ = upperMinZ;
-            for (int i = 0; i < decks.Count; i++)
+            for (int li = 0; li < lowerDeckIndices.Count; li++)
             {
-                var d = decks[i]; if (!IsLiveDeck(in d)) continue;
-                var b = GetDeckBounds(in d);
+                var d = decks[lowerDeckIndices[li]];
+                var b = d.CachedBounds;
                 if (b.max.y >= upperFloorY - 0.25f || b.max.y < upperFloorY - 4.5f) continue;
                 if (b.max.x < xLo || b.min.x > xHi || b.max.z < origin.z - 9.0f || b.min.z >= upperMinZ - 0.25f) continue;
-                if (!IsValidLowerDeck(in d, b)) continue;
+                if (!IsLiveDeck(in d) || !IsValidLowerDeck(in d, b)) continue;
                 float probeX = Mathf.Clamp(origin.x + sign * 0.8f, b.min.x + SafetyMargin, b.max.x - SafetyMargin);
                 float probeZ = Mathf.Min(upperMinZ - 0.20f, b.min.z + Mathf.Min(0.25f, b.size.z * 0.35f));
                 if (probeZ < b.min.z + SafetyMargin || IsOccludedByHigherDeck(probeX, b.max.y, probeZ, upperFloorY)) continue;
@@ -332,9 +412,9 @@ namespace ZeroEngine.Render
             if (segLen < 0.0001f) return false;
             Ray ray = new(prev, seg / segLen);
             float bestFrac = float.PositiveInfinity; bool found = false;
-            for (int i = 0; i < decks.Count; i++)
+            for (int li = 0; li < lowerDeckIndices.Count; li++)
             {
-                var d = decks[i];
+                var d = decks[lowerDeckIndices[li]];
                 if (!TryHitLowerDeckSegment(in d, prev, cur, seg, ray, segLen, upperFloorY, out var hp, out float f)) continue;
                 if (f < bestFrac && !IsOccludedByHigherDeck(hp.x, hp.y, hp.z, upperFloorY)) { bestFrac = f; hitPoint = hp; found = true; }
             }
@@ -345,10 +425,10 @@ namespace ZeroEngine.Render
         private static bool TryHitLowerDeckSegment(in DeckCandidate d, Vector3 prev, Vector3 cur, Vector3 seg, Ray ray, float segLen, float upperFloorY, out Vector3 hitPoint, out float frac)
         {
             hitPoint = default; frac = 1f;
-            if (!IsLiveDeck(in d)) return false;
-            var b = GetDeckBounds(in d);
-            if (!IsValidLowerDeck(in d, b) || b.max.y >= upperFloorY - 0.22f || b.max.y < cur.y - 0.10f || b.min.y > prev.y + 0.10f) return false;
+            var b = d.CachedBounds;
+            if (b.max.y >= upperFloorY - 0.22f || b.max.y < cur.y - 0.10f || b.min.y > prev.y + 0.10f) return false;
             if (Mathf.Max(prev.x, cur.x) < b.min.x || Mathf.Min(prev.x, cur.x) > b.max.x || Mathf.Max(prev.z, cur.z) < b.min.z || Mathf.Min(prev.z, cur.z) > b.max.z) return false;
+            if (!IsLiveDeck(in d) || !IsValidLowerDeck(in d, b)) return false;
             if (d.Col3D)
             {
                 if (!d.Col3D.Raycast(ray, out var h, segLen) || h.normal.y < MinFloorNY || h.point.y >= upperFloorY - 0.22f) return false;
@@ -364,9 +444,9 @@ namespace ZeroEngine.Render
 
         private bool IsOccludedByHigherDeck(float wx, float stepY, float wz, float upperFloorY)
         {
-            for (int i = 0; i < decks.Count; i++)
+            for (int li = 0; li < lowerDeckIndices.Count; li++)
             {
-                var d = decks[i];
+                var d = decks[lowerDeckIndices[li]];
                 if (DeckOccludesPoint(in d, wx, stepY, wz, upperFloorY)) return true;
             }
             return false;
@@ -374,12 +454,12 @@ namespace ZeroEngine.Render
 
         private static bool DeckOccludesPoint(in DeckCandidate d, float wx, float stepY, float wz, float upperFloorY)
         {
-            if (!IsLiveDeck(in d)) return false;
-            var b = GetDeckBounds(in d);
-            if (!IsValidLowerDeck(in d, b) || b.max.y <= stepY + 0.16f) return false;
+            var b = d.CachedBounds;
+            if (b.max.y <= stepY + 0.16f) return false;
             bool boundedUpper = float.IsFinite(upperFloorY);
             if (boundedUpper ? (b.min.y > upperFloorY + 0.15f || (b.max.y > upperFloorY + 0.45f && b.min.y >= stepY - 0.04f)) : b.min.y >= stepY - 0.04f) return false;
             if (wx < b.min.x - 0.02f || wx > b.max.x + 0.02f || wz < b.min.z - 0.02f || wz > b.max.z + 0.02f) return false;
+            if (!IsLiveDeck(in d) || !IsValidLowerDeck(in d, b)) return false;
             if (!d.Col3D) return true;
             float rayTop = (boundedUpper ? Mathf.Min(b.max.y, upperFloorY + 0.35f) : b.max.y) + 0.15f;
             float rayLen = Mathf.Max(0.25f, rayTop - stepY + 0.05f);
@@ -390,9 +470,9 @@ namespace ZeroEngine.Render
         {
             if (!float.IsFinite(wx) || !float.IsFinite(stepY) || !float.IsFinite(wz) || IsOccludedByHigherDeck(wx, stepY, wz, upperFloorY)) return false;
             float hu = PixelBloodInk.Unit * 0.5f;
-            for (int i = 0; i < decks.Count; i++)
+            for (int li = 0; li < lowerDeckIndices.Count; li++)
             {
-                var d = decks[i];
+                var d = decks[lowerDeckIndices[li]];
                 if (DeckSupportsLowerPixel(in d, wx, stepY, wz, hu)) return true;
             }
             return false;
@@ -400,17 +480,30 @@ namespace ZeroEngine.Render
 
         private static bool DeckSupportsLowerPixel(in DeckCandidate d, float wx, float stepY, float wz, float hu)
         {
-            if (!IsLiveDeck(in d)) return false;
-            var b = GetDeckBounds(in d);
-            if (!IsValidLowerDeck(in d, b) || wx + hu < b.min.x || wx - hu > b.max.x || wz + hu < b.min.z || wz - hu > b.max.z) return false;
+            var b = d.CachedBounds;
+            if (wx + hu < b.min.x || wx - hu > b.max.x || wz + hu < b.min.z || wz - hu > b.max.z) return false;
+            if (!d.Col3D && Mathf.Abs(b.max.y - stepY) > 0.14f) return false;
+            if (d.Col3D && (stepY < b.min.y - 0.20f || stepY > b.max.y + 0.20f)) return false;
+            if (!IsLiveDeck(in d) || !IsValidLowerDeck(in d, b)) return false;
+            if (d.Col3D)
+                return HitsTopCross(d.Col3D, wx, stepY, wz, hu);
+            return wx - hu >= b.min.x + SafetyMargin && wx + hu <= b.max.x - SafetyMargin &&
+                wz - hu >= b.min.z + SafetyMargin && wz + hu <= b.max.z - SafetyMargin;
+        }
+
+        private static bool DeckSupportsFloorPixel(in DeckCandidate d, float wx, float floorY, float wz, float refZ, float hu, ref bool saw3D)
+        {
+            var b = d.CachedBounds;
+            if (wx + hu < b.min.x || wx - hu > b.max.x) return false;
             if (d.Col3D)
             {
-                if (stepY < b.min.y - 0.20f || stepY > b.max.y + 0.20f) return false;
-                return HitsTop(d.Col3D, wx, stepY, wz) && HitsTop(d.Col3D, wx, stepY, wz - hu) && HitsTop(d.Col3D, wx, stepY, wz + hu) &&
-                    HitsTop(d.Col3D, wx - hu, stepY, wz) && HitsTop(d.Col3D, wx + hu, stepY, wz);
+                if (floorY < b.min.y - 0.28f || floorY > b.max.y + 0.28f || wz + hu < b.min.z || wz - hu > b.max.z || !IsLiveCollider(in d)) return false;
+                saw3D = true;
+                return HitsTopCross(d.Col3D, wx, floorY, wz, hu);
             }
-            return Mathf.Abs(b.max.y - stepY) <= 0.14f && wx - hu >= b.min.x + SafetyMargin && wx + hu <= b.max.x - SafetyMargin &&
-                wz - hu >= b.min.z + SafetyMargin && wz + hu <= b.max.z - SafetyMargin;
+            if (!MatchesColliderlessFloorY(in d, b, floorY, refZ) || !IsLiveDeck(in d)) return false;
+            saw3D = true;
+            return wx - hu >= b.min.x && wx + hu <= b.max.x && wz - hu >= b.min.z + SafetyMargin && wz + hu <= b.max.z - SafetyMargin;
         }
 
         public bool IsFloorPixelSupported(Transform root, float wx, float floorY, float wz, float refZ, int tMask, int exclMask, Func<Renderer, bool> isExcl, bool refreshCache = true)
@@ -420,21 +513,7 @@ namespace ZeroEngine.Render
             if (decks.Count == 0) return tMask != 0 && wz >= refZ - FallbackFloorMinZOffset && wz <= refZ + FallbackFloorMaxZOffset;
             float hu = PixelBloodInk.Unit * 0.5f; bool saw3D = false;
             for (int i = 0; i < decks.Count; i++)
-            {
-                var d = decks[i]; if (!IsLiveDeck(in d)) continue;
-                var b = GetDeckBounds(in d); if (wx + hu < b.min.x || wx - hu > b.max.x) continue;
-                if (d.Col3D)
-                {
-                    if (!d.Col3D.enabled || d.Col3D.isTrigger || floorY < b.min.y - 0.28f || floorY > b.max.y + 0.28f || wz + hu < b.min.z || wz - hu > b.max.z) continue;
-                    saw3D = true;
-                    if (HitsTop(d.Col3D, wx, floorY, wz) && HitsTop(d.Col3D, wx, floorY, wz - hu) && HitsTop(d.Col3D, wx, floorY, wz + hu) && HitsTop(d.Col3D, wx - hu, floorY, wz) && HitsTop(d.Col3D, wx + hu, floorY, wz)) return true;
-                }
-                else if (MatchesColliderlessFloorY(in d, b, floorY, refZ))
-                {
-                    saw3D = true;
-                    if (wx - hu >= b.min.x && wx + hu <= b.max.x && wz - hu >= b.min.z + SafetyMargin && wz + hu <= b.max.z - SafetyMargin) return true;
-                }
-            }
+                if (DeckSupportsFloorPixel(decks[i], wx, floorY, wz, refZ, hu, ref saw3D)) return true;
             return !saw3D && tMask != 0 && wz >= refZ - FallbackFloorMinZOffset && wz <= refZ + FallbackFloorMaxZOffset;
         }
 

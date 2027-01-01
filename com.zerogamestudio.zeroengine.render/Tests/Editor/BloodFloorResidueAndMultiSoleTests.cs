@@ -100,5 +100,51 @@ namespace ZeroEngine.Render.Tests.Editor
             Assert.That(soleB.Remaining, Is.EqualTo(0), "Actor B stayed on dry ground and must not inherit Actor A's wet soles.");
             Assert.That(tracks.Sole.Remaining, Is.EqualTo(0), "Default single-player Sole must remain untouched when stepping independent actor soles.");
         }
+
+        [Test]
+        public void GeometryProbe_LowerStepCache_FiltersExcludedNamesAndRespectsLiveDeactivation()
+        {
+            var root = new GameObject("ProbeCacheRoom");
+            GameObject deckObj = null;
+            GameObject wallNamedObj = null;
+            try
+            {
+                deckObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                deckObj.name = "LowerSteelDeck";
+                deckObj.transform.SetParent(root.transform, false);
+                deckObj.transform.position = new Vector3(0f, -1.5f, -2.5f);
+                deckObj.transform.localScale = new Vector3(4f, 0.5f, 3f);
+
+                wallNamedObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                wallNamedObj.name = "BackWallProp";
+                wallNamedObj.transform.SetParent(root.transform, false);
+                wallNamedObj.transform.position = new Vector3(0f, -1.5f, -2.5f);
+                wallNamedObj.transform.localScale = new Vector3(4f, 0.5f, 3f);
+                // Remove colliders so name-based lower-deck filtering is exercised.
+                Object.DestroyImmediate(deckObj.GetComponent<Collider>());
+                Object.DestroyImmediate(wallNamedObj.GetComponent<Collider>());
+
+                var probe = new BloodGeometryProbe();
+                probe.BindRoot(root.transform);
+
+                // Valid lower deck supports its surface pixel; excluded wall-named mesh does not.
+                Assert.That(probe.IsLowerStepPixelSupported(root.transform, 0f, -1.25f, -2.5f, 0, null, 0f), Is.True);
+                Assert.That(probe.TryProbeLowerStepSurface(root.transform, new Vector3(0f, -0.5f, -2.5f), new Vector3(0f, -2.0f, -2.5f), 0f, 0, null, out var hit, out _), Is.True);
+                Assert.That(hit.y, Is.EqualTo(-1.25f).Within(0.01f));
+
+                // Deactivating the deck must immediately stop supporting hits even without re-scanning.
+                deckObj.SetActive(false);
+                Assert.That(probe.IsLowerStepPixelSupported(root.transform, 0f, -1.25f, -2.5f, 0, null, 0f), Is.False);
+                Assert.That(probe.TryProbeLowerStepSurface(root.transform, new Vector3(0f, -0.5f, -2.5f), new Vector3(0f, -2.0f, -2.5f), 0f, 0, null, out _, out _), Is.False);
+
+                // Re-activating restores detection cleanly.
+                deckObj.SetActive(true);
+                Assert.That(probe.IsLowerStepPixelSupported(root.transform, 0f, -1.25f, -2.5f, 0, null, 0f), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
     }
 }
