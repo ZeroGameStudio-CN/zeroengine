@@ -2,6 +2,10 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.5.2 · Align cohort pin with ZeroEngine Render 1.5.2
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.5.2` (lower-step `BloodGeometryProbe` caching & zero-allocation hot-path fix).
+
 ## 1.5.1 · Tight-fit `_InkUvRect` GPU projection & SRP-Batcher early-clip SurfaceBlood
 
 - Requires `com.zerogamestudio.zeroengine.render` `1.5.1`.

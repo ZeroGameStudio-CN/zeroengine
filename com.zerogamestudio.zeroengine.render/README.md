@@ -2,6 +2,11 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 1.5.2 · Lower-step blood geometry probe cache & allocation-free hot path
+
+- `BloodGeometryProbe` precomputes colliderless lower-deck name eligibility (`LowerNameAllowed`), indexes lower-step candidates in `lowerDeckIndices`, refreshes non-virtual deck bounds at most once per frame, filters by cached float AABB before native `IsLiveDeck`/`Col3D` calls, and avoids redundant `IsCombinedStaticChunk` scans.
+- Verified against `RoomFight_Quarry_001` elevated oil-robot deaths (`EmitHot[1..5]`: `370–482ms` -> `6.8–10.3ms`, `IsLowerStepPixelSupported(500)`: `674.5ms` -> `3.2ms`, `TryProbeLowerStepSurface(200)`: `154.2ms` -> `1.1ms`) and `ZeroEngine.Render.Tests.Editor.Blood*` (36/36).
+
 ## 1.5.1 · Organic multi-lobe splatter math, tight-fit GPU volumes, and zero-GC hot paths
 
 - Replaced uniform stratified floor/debris scatter with Box-Muller 2D elliptical Gaussian-mixture multi-lobe splatter, log-normal radial reach, Pareto droplet sizing, uncorrelated 360° golden-angle debris azimuths, and SplitMix32+Gaussian clustered grounded Z (`BloodFluidImpacts`, `BloodBurstView`).
