@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine.Rendering;
@@ -81,6 +80,37 @@ namespace ZeroEngine.Render
             var texture = sprite.texture;
             if (texture.isReadable)
             {
+                if (texture.format == TextureFormat.RGBA32)
+                {
+                    var raw = texture.GetRawTextureData<Color32>();
+                    if (raw.Length >= layout.textureWidth * layout.textureHeight)
+                    {
+                        int cropLen = layout.w * layout.h;
+                        var copy = ArrayPool<Color32>.Shared.Rent(cropLen);
+                        try
+                        {
+                            for (int row = 0; row < layout.h; row++)
+                            {
+                                int srcOffset = (layout.y + row) * layout.textureWidth + layout.x;
+                                Unity.Collections.NativeArray<Color32>.Copy(raw, srcOffset, copy, row * layout.w, layout.w);
+                            }
+                        }
+                        catch
+                        {
+                            ArrayPool<Color32>.Shared.Return(copy);
+                            throw;
+                        }
+                        return Task.Run(() =>
+                        {
+                            try
+                            {
+                                token.ThrowIfCancellationRequested();
+                                return Sample(layout, value => value, null, copy);
+                            }
+                            finally { ArrayPool<Color32>.Shared.Return(copy); }
+                        }, token);
+                    }
+                }
                 var pixels = texture.GetPixels(layout.x, layout.y, layout.w, layout.h);
                 return Task.Run(() => Sample(layout, value => value, pixels, null), token);
             }
@@ -192,78 +222,128 @@ namespace ZeroEngine.Render
         private static T[] Sample<T>(Layout layout, Func<BodyVisualSample, T> convert, Color[] pixels, Color32[] packed)
         {
             int width = layout.width, height = layout.height;
-            int cropX = layout.x, cropY = layout.y, cropWidth = layout.w, cropHeight = layout.h;
-            int textureWidth = layout.textureWidth, textureHeight = layout.textureHeight;
             int stride = 1;
             while (Mathf.CeilToInt(width / (float)stride) * Mathf.CeilToInt(height / (float)stride) > CellLimit)
                 stride++;
 
             float ppu = layout.ppu;
             var pivot = layout.pivot;
-            var xs = SampleCenters(width, stride, ppu, pivot.x);
-            var ys = SampleCenters(height, stride, ppu, pivot.y);
-            int cellCount = xs.Length * ys.Length;
-            Vector2[] coordinates = ArrayPool<Vector2>.Shared.Rent(cellCount);
+            int columns = (width + stride - 1) / stride;
+            int rows = (height + stride - 1) / stride;
+            int cellCount = columns * rows;
+            float[] xs = ArrayPool<float>.Shared.Rent(columns);
+            float[] ys = null;
+            Vector2[] coordinates = null;
             bool[] covered = null;
             try
             {
+                ys = ArrayPool<float>.Shared.Rent(rows);
+                FillSampleCenters(xs, columns, width, stride, ppu, pivot.x);
+                FillSampleCenters(ys, rows, height, stride, ppu, pivot.y);
+                coordinates = ArrayPool<Vector2>.Shared.Rent(cellCount);
                 covered = ArrayPool<bool>.Shared.Rent(cellCount);
                 Array.Clear(covered, 0, cellCount);
-                RasterizeUvs(layout.vertices, layout.uvs, layout.indices, xs, ys, coordinates, covered);
-
-                var samples = new List<T>();
-                for (int row = 0; row < ys.Length; row++)
-                {
-                    int y = row * stride;
-                    float sy = Mathf.Min(stride, height - y);
-                    for (int col = 0; col < xs.Length; col++)
-                    {
-                        int cell = row * xs.Length + col;
-                        if (!covered[cell]) continue;
-                        Vector2 uv = coordinates[cell];
-                        int tx = Mathf.Clamp(Mathf.FloorToInt(uv.x * textureWidth) - cropX, 0, cropWidth - 1);
-                        int ty = Mathf.Clamp(Mathf.FloorToInt(uv.y * textureHeight) - cropY, 0, cropHeight - 1);
-                        int pixel = ty * cropWidth + tx;
-                        Color color = pixels != null ? pixels[pixel] : (Color)packed[pixel];
-                        if (color.a < .15f) continue;
-
-                        int x = col * stride;
-                        float sx = Mathf.Min(stride, width - x);
-                        samples.Add(convert(new BodyVisualSample
-                        {
-                            point = new Vector3(xs[col], ys[row], 0),
-                            size = new Vector3(sx / ppu, sy / ppu, 1),
-                            color = color,
-                            height = y / (float)height,
-                            phase = (x * 17 + y * 31) * .017f
-                        }));
-                    }
-                }
-                return samples.ToArray();
+                RasterizeUvsCore(layout.vertices, layout.uvs, layout.indices, xs, ys, columns, rows, coordinates, covered);
+                int opaqueCount = CountOpaqueSamples(layout, cellCount, coordinates, covered, pixels, packed);
+                if (opaqueCount == 0) return Array.Empty<T>();
+                return CollectOpaqueSamples(layout, stride, columns, rows, xs, ys, coordinates, covered, pixels, packed, opaqueCount, convert);
             }
             finally
             {
                 if (covered != null) ArrayPool<bool>.Shared.Return(covered);
-                ArrayPool<Vector2>.Shared.Return(coordinates);
+                if (coordinates != null) ArrayPool<Vector2>.Shared.Return(coordinates);
+                if (ys != null) ArrayPool<float>.Shared.Return(ys);
+                ArrayPool<float>.Shared.Return(xs);
             }
         }
 
-        private static float[] SampleCenters(int size, int stride, float ppu, float origin)
+        private static int PixelIndex(in Layout layout, Vector2 uv)
         {
-            var centers = new float[(size + stride - 1) / stride];
-            for (int i = 0; i < centers.Length; i++)
+            int tx = Mathf.Clamp(Mathf.FloorToInt(uv.x * layout.textureWidth) - layout.x, 0, layout.w - 1);
+            int ty = Mathf.Clamp(Mathf.FloorToInt(uv.y * layout.textureHeight) - layout.y, 0, layout.h - 1);
+            return ty * layout.w + tx;
+        }
+
+        private static bool TryReadOpaqueColor(int pixel, Color[] pixels, Color32[] packed, out Color color)
+        {
+            if (pixels != null)
+            {
+                color = pixels[pixel];
+                return color.a >= .15f;
+            }
+            Color32 p32 = packed[pixel];
+            if (p32.a < 39) { color = default; return false; }
+            color = p32;
+            return true;
+        }
+
+        private static int CountOpaqueSamples(in Layout layout, int cellCount, Vector2[] coordinates,
+            bool[] covered, Color[] pixels, Color32[] packed)
+        {
+            int count = 0;
+            for (int cell = 0; cell < cellCount; cell++)
+            {
+                if (!covered[cell]) continue;
+                int pixel = PixelIndex(layout, coordinates[cell]);
+                if (pixels != null ? pixels[pixel].a >= .15f : packed[pixel].a >= 39) count++;
+            }
+            return count;
+        }
+
+        private static T[] CollectOpaqueSamples<T>(in Layout layout, int stride, int columns, int rows,
+            float[] xs, float[] ys, Vector2[] coordinates, bool[] covered, Color[] pixels, Color32[] packed,
+            int opaqueCount, Func<BodyVisualSample, T> convert)
+        {
+            var samples = new T[opaqueCount];
+            int write = 0;
+            int width = layout.width, height = layout.height;
+            float invPpu = 1f / layout.ppu;
+            float invHeight = 1f / height;
+            for (int row = 0; row < rows; row++)
+            {
+                int y = row * stride;
+                float sy = Mathf.Min(stride, height - y) * invPpu;
+                float heightRatio = y * invHeight;
+                float py = ys[row];
+                int rowOffset = row * columns;
+                for (int col = 0; col < columns; col++)
+                {
+                    int cell = rowOffset + col;
+                    if (!covered[cell]) continue;
+                    if (!TryReadOpaqueColor(PixelIndex(layout, coordinates[cell]), pixels, packed, out var color)) continue;
+                    int x = col * stride;
+                    float sx = Mathf.Min(stride, width - x) * invPpu;
+                    samples[write++] = convert(new BodyVisualSample
+                    {
+                        point = new Vector3(xs[col], py, 0),
+                        size = new Vector3(sx, sy, 1),
+                        color = color,
+                        height = heightRatio,
+                        phase = (x * 17 + y * 31) * .017f
+                    });
+                }
+            }
+            return samples;
+        }
+
+        private static void FillSampleCenters(float[] centers, int count, int size, int stride, float ppu, float origin)
+        {
+            float invPpu = 1f / ppu;
+            for (int i = 0; i < count; i++)
             {
                 int offset = i * stride;
                 float cellSize = Mathf.Min(stride, size - offset);
-                centers[i] = origin + (offset + cellSize * .5f) / ppu;
+                centers[i] = origin + (offset + cellSize * .5f) * invPpu;
             }
-            return centers;
         }
 
         private static void RasterizeUvs(Vector2[] vertices, Vector2[] uvs, ushort[] indices,
             float[] xs, float[] ys, Vector2[] coordinates, bool[] covered)
+            => RasterizeUvsCore(vertices, uvs, indices, xs, ys, xs.Length, ys.Length, coordinates, covered);
+
+        private static void RasterizeUvsCore(Vector2[] vertices, Vector2[] uvs, ushort[] indices,
+            float[] xs, float[] ys, int columns, int rows, Vector2[] coordinates, bool[] covered)
         {
-            int columns = xs.Length, rows = ys.Length;
             // Triangle order matters at a shared edge. Keep the first triangle that covers each cell.
             for (int triangle = 0; triangle < indices.Length; triangle += 3)
             {

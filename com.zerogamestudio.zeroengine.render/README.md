@@ -2,6 +2,13 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 1.5.4 · BloodFormation LRU mesh cache, merged drop rendering, fast contact field & zero-List sampling
+
+- `BloodFormation.SurfaceCache` / `FormationSurface` replace full-clear eviction (`>8` meshes / `>=24` templates) with bounded LRU retention (48 meshes / 64 templates), precompute per-cell surface shading/seam terms, cache renderer/material state via `Shader.PropertyToID`, and upload via `Mesh.SetColors`.
+- `BloodFormation.Scatter` merges refined heavy+fine drops into one `ParticleSystem` (suppressing empty `Spray`/`Strands` renderers and `SetParticles` uploads), replaces per-swing `280x128` retarget scans with session-cached `16x16` opaque-pixel LUTs (`GetNearestLookup`), optimizes `ContactField` with sorted early-break + squared-distance rejection, uses analytical derivative velocities and zero-alloc `FastRandom`, and adds `Pose.Read(renderer, includePropertyBlock)` + `Pose.CopyFrom`.
+- `BodyVisualSampler` replaces growing `List<T>` + `ToArray()` with 2-pass exact-size allocation, pools sample-center buffers via `ArrayPool<float>`, and uses `GetRawTextureData<Color32>()` for readable `RGBA32` async crops.
+- Verified with `BloodFormationTests` + `BodyVisualSamplerTests` (25/25) and `BloodFormationPlayModeTests` (1/1).
+
 ## 1.5.3 · Scoped blood geometry shortlists, 2D ground cache, lazy floor columns & zero-LOH burst pooling
 
 - `BloodGeometryProbe` adds re-entrant `QueryScope` frame snapshots with flat-float AABBs, lazy `floorDecks`/`lowerStepDecks`/`occluderDecks` spatial shortlists, a 512-entry exact `Check2D` ground-raycast cache, single-pass cached `ScanRoom` transform/material filtering, and `EnsureBound`.

@@ -112,14 +112,24 @@ namespace ZeroEngine.Render
             public Vector2 size;
             public SpriteMaskInteraction mask;
             public readonly MaterialPropertyBlock block = new();
-            public void Read(SpriteRenderer value)
+            public void Read(SpriteRenderer value) => Read(value, includePropertyBlock: true);
+            public void Read(SpriteRenderer value, bool includePropertyBlock)
             {
+                var tr = value.transform;
                 sprite = value.sprite; material = value.sharedMaterial; color = value.color;
-                position = value.transform.position; rotation = value.transform.rotation; scale = value.transform.lossyScale;
+                position = tr.position; rotation = tr.rotation; scale = tr.lossyScale;
                 flipX = value.flipX; flipY = value.flipY; layer = value.sortingLayerID; order = value.sortingOrder;
                 objectLayer = value.gameObject.layer; renderMask = value.renderingLayerMask;
                 mode = value.drawMode; size = value.size; mask = value.maskInteraction;
-                value.GetPropertyBlock(block); block.SetFloat(Fade, 1);
+                if (includePropertyBlock) { value.GetPropertyBlock(block); block.SetFloat(Fade, 1); }
+            }
+            public void CopyFrom(Pose source)
+            {
+                sprite = source.sprite; material = source.material; color = source.color;
+                position = source.position; rotation = source.rotation; scale = source.scale;
+                flipX = source.flipX; flipY = source.flipY; layer = source.layer; order = source.order;
+                objectLayer = source.objectLayer; renderMask = source.renderMask;
+                mode = source.mode; size = source.size; mask = source.mask;
             }
             internal void Apply(SpriteRenderer value)
             {

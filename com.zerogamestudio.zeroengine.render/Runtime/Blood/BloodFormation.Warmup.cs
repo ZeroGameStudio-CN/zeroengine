@@ -93,6 +93,7 @@ namespace ZeroEngine.Render
             warmCache = null;
             warmPose = null;
             warmPoints = null;
+            ForgetNearestLookup(warmSprite);
             DestroyOwned(warmSprite);
             warmSprite = null;
         }

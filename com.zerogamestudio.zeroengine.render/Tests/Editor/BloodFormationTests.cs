@@ -476,5 +476,92 @@ namespace ZeroEngine.Render.Tests.Editor
             }
         }
 
+        [Test]
+        public void AnimatedWeaponWithOverEightPosesRetainsCachedMeshesAcrossAttacks()
+        {
+            using var fx = Make();
+            using var cache = fx.CreateCache();
+            var sprites = new Sprite[12];
+            var poses = new BloodFormation.Pose[sprites.Length];
+            var sampleSets = new BodyVisualSample[sprites.Length][];
+            try
+            {
+                for (int i = 0; i < sprites.Length; i++)
+                {
+                    sprites[i] = Sprite.Create(texture, new Rect(i % 10, (i / 10) * 4, 18, 12),
+                        new Vector2(.3f, .6f), 16, 0, SpriteMeshType.FullRect);
+                    poses[i] = new BloodFormation.Pose
+                    {
+                        sprite = sprites[i],
+                        rotation = Quaternion.identity,
+                        scale = Vector3.one,
+                        size = sprites[i].bounds.size,
+                        color = Color.white,
+                        renderMask = 1
+                    };
+                    sampleSets[i] = BodyVisualSampler.ReadSprite(sprites[i]);
+                }
+
+                var outline = BloodFormation.Outline.Measure(sampleSets[0]);
+                for (uint attack = 1; attack <= 3; attack++)
+                {
+                    using var arrival = fx.Gather(poses[0], sampleSets[0], attack, 0, Vector3.down, profile, cache, outline, .52f);
+                    for (int i = 0; i < sprites.Length; i++)
+                    {
+                        float p = Mathf.Lerp(.25f, .55f, i / (float)(sprites.Length - 1));
+                        arrival.Draw(poses[i], sampleSets[i], p, p * .52f);
+                        Assert.Greater(arrival.SurfaceVisibleCells, 0);
+                    }
+                }
+                Assert.AreEqual(sprites.Length, fx.CreatedMeshes,
+                    "LRU surface cache must retain >8 animated weapon poses without rebuilding meshes across attacks.");
+            }
+            finally
+            {
+                foreach (var s in sprites)
+                    if (s) Object.DestroyImmediate(s);
+            }
+        }
+
+        [Test]
+        public void RefinedScatterMergesFineDropsAndDisablesEmptyRenderers()
+        {
+            using var fx = Make();
+            using var dispersal = fx.Disperse(pose, points, 31, 0, Vector3.down);
+            dispersal.Draw(.18f);
+            Assert.Greater(dispersal.VisibleCount, 0);
+
+            var activeSystems = Resources.FindObjectsOfTypeAll<ParticleSystem>()
+                .Where(ps => ps && ps.gameObject.activeInHierarchy &&
+                    (ps.name == "Outward wet drops" || ps.name == "Outward fine spray" || ps.name == "Short detached blood tails"))
+                .ToArray();
+            var beads = activeSystems.Single(ps => ps.name == "Outward wet drops");
+            var spray = activeSystems.Single(ps => ps.name == "Outward fine spray");
+            var strands = activeSystems.Single(ps => ps.name == "Short detached blood tails");
+
+            Assert.IsTrue(beads.GetComponent<ParticleSystemRenderer>().enabled);
+            Assert.IsFalse(spray.GetComponent<ParticleSystemRenderer>().enabled,
+                "Refined scatter must merge fine spray into the primary drop renderer.");
+            Assert.Zero(spray.particleCount);
+            Assert.Greater(beads.particleCount, 80,
+                "Merged drop renderer should contain both heavy and fine live particles.");
+
+            dispersal.Draw(dispersal.Duration + .05f);
+            Assert.Zero(dispersal.VisibleCount);
+            Assert.IsFalse(beads.GetComponent<ParticleSystemRenderer>().enabled);
+            Assert.IsFalse(spray.GetComponent<ParticleSystemRenderer>().enabled);
+            Assert.IsFalse(strands.GetComponent<ParticleSystemRenderer>().enabled);
+            Assert.IsTrue(beads.gameObject.activeInHierarchy && spray.gameObject.activeInHierarchy && strands.gameObject.activeInHierarchy);
+        }
+
+        [UnityTest]
+        public IEnumerator ReadableRgba32SubRectAsyncSamplingMatchesSync()
+        {
+            var asyncTask = BodyVisualSampler.ReadSpriteAsync(sprite);
+            for (int i = 0; i < 300 && !asyncTask.IsCompleted; i++) yield return null;
+            Assert.IsTrue(asyncTask.IsCompleted);
+            AssertCoverage(points, asyncTask.GetAwaiter().GetResult());
+        }
+
     }
 }

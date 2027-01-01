@@ -15,6 +15,8 @@ namespace ZeroEngine.Render
         private readonly HashSet<IDisposable> active = new();
         private readonly HashSet<SurfaceCache> caches = new();
         private readonly Stack<Scatter.ParticleBatch> idle = new();
+        private readonly Dictionary<Sprite, NearestGrid> nearestLookups = new();
+        private int nearestLookupStamp;
         private readonly Func<Color, Color> remap;
         private readonly int idleLimit;
         private bool disposed;
@@ -136,7 +138,7 @@ namespace ZeroEngine.Render
 
         private void ReturnBatch(Scatter.ParticleBatch batch)
         {
-            if (batch.Root) batch.Root.SetActive(false);
+            batch.Park();
             if (!disposed && batch.Root && idle.Count < idleLimit) idle.Push(batch);
             else batch.Release();
         }
@@ -153,7 +155,121 @@ namespace ZeroEngine.Render
             ClearWarmup();
             foreach (var effect in new List<IDisposable>(active)) effect.Dispose();
             foreach (var cache in new List<SurfaceCache>(caches)) cache.Dispose();
+            nearestLookups.Clear();
             ClearPool();
+        }
+
+        private const int NearestGridSize = 16;
+        private const int MaxNearestLookups = 64;
+
+        private sealed class NearestGrid
+        {
+            public readonly Vector3[] Cells;
+            public int LastUsed;
+            public NearestGrid(Vector3[] cells, int lastUsed) { Cells = cells; LastUsed = lastUsed; }
+        }
+
+        internal Vector3[] GetNearestLookup(Sprite sprite, BodyVisualSample[] samples)
+        {
+            int stamp = ++nearestLookupStamp;
+            if (nearestLookups.TryGetValue(sprite, out var cached))
+            {
+                cached.LastUsed = stamp;
+                return cached.Cells;
+            }
+            var cells = BuildNearestLookup(sprite.bounds, samples);
+            if (nearestLookups.Count >= MaxNearestLookups)
+            {
+                Sprite oldest = null;
+                int oldestStamp = int.MaxValue;
+                foreach (var pair in nearestLookups)
+                {
+                    if (pair.Value.LastUsed < oldestStamp)
+                    {
+                        oldestStamp = pair.Value.LastUsed;
+                        oldest = pair.Key;
+                    }
+                }
+                if (oldest != null) nearestLookups.Remove(oldest);
+            }
+            nearestLookups.Add(sprite, new NearestGrid(cells, stamp));
+            return cells;
+        }
+
+        internal void ForgetNearestLookup(Sprite sprite)
+        {
+            if (sprite != null) nearestLookups.Remove(sprite);
+        }
+
+        private static Vector3[] BuildNearestLookup(Bounds bounds, BodyVisualSample[] samples)
+        {
+            const int totalCells = NearestGridSize * NearestGridSize;
+            var cells = new Vector3[totalCells];
+            Span<float> bestDistSq = stackalloc float[totalCells];
+            Span<int> occupied = stackalloc int[totalCells];
+            for (int i = 0; i < totalCells; i++) bestDistSq[i] = float.PositiveInfinity;
+
+            float minX = bounds.min.x, minY = bounds.min.y;
+            float sizeX = bounds.size.x, sizeY = bounds.size.y;
+            float invSizeX = sizeX > 1e-5f ? 1f / sizeX : 0f;
+            float invSizeY = sizeY > 1e-5f ? 1f / sizeY : 0f;
+            const float maxIndex = NearestGridSize - 1;
+            const float invMaxIndex = 1f / maxIndex;
+
+            int sampleCount = samples.Length;
+            int step = sampleCount > 512 ? Mathf.Max(1, sampleCount / 512) : 1;
+            for (int i = 0; i < sampleCount; i += step)
+            {
+                var p = samples[i].point;
+                float u = Mathf.Clamp01((p.x - minX) * invSizeX);
+                float v = Mathf.Clamp01((p.y - minY) * invSizeY);
+                int gx = Mathf.Clamp((int)(u * maxIndex + .5f), 0, NearestGridSize - 1);
+                int gy = Mathf.Clamp((int)(v * maxIndex + .5f), 0, NearestGridSize - 1);
+                float cx = minX + sizeX * (gx * invMaxIndex);
+                float cy = minY + sizeY * (gy * invMaxIndex);
+                float dx = p.x - cx, dy = p.y - cy;
+                float dSq = dx * dx + dy * dy + p.z * p.z;
+                int idx = gy * NearestGridSize + gx;
+                if (dSq < bestDistSq[idx])
+                {
+                    bestDistSq[idx] = dSq;
+                    cells[idx] = p;
+                }
+            }
+
+            int occCount = 0;
+            for (int i = 0; i < totalCells; i++)
+                if (!float.IsPositiveInfinity(bestDistSq[i])) occupied[occCount++] = i;
+
+            if (occCount == 0)
+            {
+                var fallback = samples[0].point;
+                for (int i = 0; i < totalCells; i++) cells[i] = fallback;
+                return cells;
+            }
+
+            for (int gy = 0; gy < NearestGridSize; gy++)
+            {
+                float cy = minY + sizeY * (gy * invMaxIndex);
+                int row = gy * NearestGridSize;
+                for (int gx = 0; gx < NearestGridSize; gx++)
+                {
+                    int idx = row + gx;
+                    if (!float.IsPositiveInfinity(bestDistSq[idx])) continue;
+                    float cx = minX + sizeX * (gx * invMaxIndex);
+                    float best = float.PositiveInfinity;
+                    Vector3 closest = cells[occupied[0]];
+                    for (int o = 0; o < occCount; o++)
+                    {
+                        var p = cells[occupied[o]];
+                        float dx = p.x - cx, dy = p.y - cy;
+                        float dSq = dx * dx + dy * dy + p.z * p.z;
+                        if (dSq < best) { best = dSq; closest = p; }
+                    }
+                    cells[idx] = closest;
+                }
+            }
+            return cells;
         }
 
         private static void DestroyOwned(UnityEngine.Object value) => BloodVisualResources.DestroyOwned(value);
