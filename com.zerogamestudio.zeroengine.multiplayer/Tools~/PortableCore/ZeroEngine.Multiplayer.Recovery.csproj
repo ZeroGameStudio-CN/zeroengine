@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../Runtime/Recovery/ActivePlayerWaitSet.cs" />
     <Compile Include="../../Runtime/Recovery/IdempotentReceiptLedger.cs" />
+    <Compile Include="../../Runtime/Recovery/OrderedRecoveryPipeline.cs" />
     <Compile Include="../../Runtime/Recovery/RateLimitedSnapshotPump.cs" />
     <Compile Include="../../Runtime/Recovery/ReconnectTicketCodec.cs" />
     <Compile Include="../../Runtime/Recovery/RecoveryIncrementalQueue.cs" />

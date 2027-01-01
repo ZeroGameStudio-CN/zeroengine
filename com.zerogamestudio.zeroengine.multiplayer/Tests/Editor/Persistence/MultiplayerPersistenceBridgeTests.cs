@@ -5,6 +5,7 @@ using System.Text;
 using NUnit.Framework;
 using ZeroEngine.Multiplayer.Persistence;
 using ZeroEngine.Multiplayer.Recovery;
+using ZeroEngine.Multiplayer.Session;
 
 namespace ZeroEngine.Multiplayer.Tests.Persistence
 {
@@ -52,6 +53,37 @@ namespace ZeroEngine.Multiplayer.Tests.Persistence
             var newer = new CheckpointEnvelope<string>(1, new SessionId("sess-a"), 1u, 11ul, "fp1", "2026-12-19T00:00:02Z", "room-2");
             Assert.That(store.SaveAtomic(newer).Succeeded, Is.True);
             Assert.That(store.Read().Envelope.Payload, Is.EqualTo("room-2"));
+        }
+
+        [Test]
+        public void MultiplayerSaveSlotIsolationGate_BlocksSoloSlotWritesInMultiplayerAndAllowsExplicitInbox()
+        {
+            var scope = new SessionAuthorityScope();
+            var gate = new MultiplayerSaveSlotIsolationGate(
+                scope,
+                isAllowedMultiplayerSlot: slot => slot.StartsWith("coop:", StringComparison.Ordinal));
+
+            // LocalOwned allows solo slot save/delete/load.
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.Save).Allowed, Is.True);
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.Delete).Allowed, Is.True);
+
+            // HostAuthoritative blocks solo slot writes/autosaves/deletes, allows read-only load & allowlisted coop slot.
+            scope.EnterHostAuthoritative(new SessionId("mp-s1"), 1u);
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.Save).Allowed, Is.False);
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.AutoSave).Allowed, Is.False);
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.Delete).Allowed, Is.False);
+            Assert.That(gate.Evaluate("slot_1", MultiplayerSaveSlotOperation.Load).Allowed, Is.True);
+            Assert.That(gate.Evaluate("coop:inbox", MultiplayerSaveSlotOperation.Save).Allowed, Is.True);
+
+            // GuestPending & GuestReadOnly block solo writes immediately.
+            scope.ExitToLocalOwned();
+            scope.EnterGuestPending(new SessionId("mp-s2"), 2u);
+            Assert.That(gate.CanWrite("slot_1"), Is.False);
+            Assert.That(gate.CanDelete("slot_1"), Is.False);
+
+            // Exiting restores solo writes.
+            scope.ExitToLocalOwned();
+            Assert.That(gate.CanWrite("slot_1"), Is.True);
         }
 
         private static byte[] Encode(CheckpointEnvelope<string> env)

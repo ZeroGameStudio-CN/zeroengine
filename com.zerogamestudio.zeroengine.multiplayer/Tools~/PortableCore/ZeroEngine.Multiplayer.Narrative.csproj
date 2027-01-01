@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Narrative</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_NARRATIVE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Narrative/NarrativeSessionPolicyGate.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Session.csproj" />
+  </ItemGroup>
+</Project>

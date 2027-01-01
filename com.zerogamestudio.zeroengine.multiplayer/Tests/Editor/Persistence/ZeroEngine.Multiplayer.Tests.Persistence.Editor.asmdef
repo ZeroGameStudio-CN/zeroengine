@@ -4,6 +4,7 @@
   "references": [
     "ZeroEngine.Multiplayer.Core",
     "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Session",
     "ZeroEngine.Multiplayer.Persistence",
     "ZeroEngine.Persistence.Core",
     "UnityEngine.TestRunner",

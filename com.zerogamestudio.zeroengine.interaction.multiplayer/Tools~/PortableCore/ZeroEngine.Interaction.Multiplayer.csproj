@@ -6,8 +6,10 @@
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/FacilityTransactionAuthority.cs" />
     <Compile Include="../../Runtime/IdempotentInteractionClaimTracker.cs" />
     <Compile Include="../../Runtime/InteractionReplicationBindings.cs" />
+    <Compile Include="../../Runtime/RoomInteractiveObjectRegistry.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.interaction/Tools~/PortableCore/ZeroEngine.Interaction.Core.csproj" />

@@ -4,6 +4,10 @@ Optional, SDK-neutral bindings for `ZeroEngine.Interaction.Core.Authority` and t
 existing `ZeroEngine.Multiplayer.Replication` entity/generation identities.
 The interaction package remains usable without this module or a networking SDK.
 
+Version 0.3.0 adds:
+- `RoomInteractiveObjectRegistry` (`SharedFirstCome`, `PerSeatPersonal`, `RestrictedActor`, `PartyUnanimous` ownership policies, stock, per-seat caps, cooldowns, price/term revisions, idempotency, and late-join baselines for both static room interactables and dynamically spawned pickups).
+- `FacilityTransactionAuthority`, `IFacilityTransactionHandler`, `IFacilityEscrowAdapter`, and `FacilityTransactionClientMirror` (4-stage modal facility protocol: `OpenPreview -> SubmitChoice -> AuthorityValidateCommit(Reserve/Commit/Release) -> Idempotent Receipt` with standardized settlement-query backoff).
+
 Version 0.2.0 adds `IdempotentInteractionClaimTracker`, a transport-neutral
 single-winner and personal-owner claim ledger keyed by `(NetworkEntityKey actor, ulong requestId)`
 so retransmitted pickup/interact commands return `DuplicateAccepted` without double-granting.

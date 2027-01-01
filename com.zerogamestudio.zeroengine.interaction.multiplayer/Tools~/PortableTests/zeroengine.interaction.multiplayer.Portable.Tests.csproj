@@ -12,9 +12,11 @@
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.multiplayer/Tools~/PortableCore/ZeroEngine.Multiplayer.Replication.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Tests/Editor/FacilityTransactionAuthorityTests.cs" />
     <Compile Include="../../Tests/Editor/IdempotentInteractionClaimTrackerTests.cs" />
     <Compile Include="../../Tests/Editor/InteractionExecutionBindingTests.cs" />
     <Compile Include="../../Tests/Editor/InteractionReplicationBindingTests.cs" />
+    <Compile Include="../../Tests/Editor/RoomInteractiveObjectRegistryTests.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

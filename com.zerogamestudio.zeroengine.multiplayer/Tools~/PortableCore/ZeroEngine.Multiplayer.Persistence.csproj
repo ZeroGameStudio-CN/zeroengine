@@ -4,13 +4,16 @@
     <AssemblyName>ZeroEngine.Multiplayer.Persistence</AssemblyName>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_PERSISTENCE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Runtime/Persistence/AtomicMultiplayerPersistenceBridge.cs" />
+    <Compile Include="../../Runtime/Persistence/MultiplayerSaveSlotIsolationGate.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
     <ProjectReference Include="ZeroEngine.Multiplayer.Recovery.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Session.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.persistence/Tools~/PortableCore/ZeroEngine.Persistence.Core.csproj" />
   </ItemGroup>
 </Project>

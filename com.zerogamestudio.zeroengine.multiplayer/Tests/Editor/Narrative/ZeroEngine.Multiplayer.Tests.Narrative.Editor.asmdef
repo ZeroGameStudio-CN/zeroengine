@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.Narrative.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Narrative",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Session",
+    "ZeroEngine.Multiplayer.Narrative",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_NARRATIVE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.narrative",
+      "expression": "3.0.0",
+      "define": "ZE_MULTIPLAYER_HAS_NARRATIVE"
+    }
+  ],
+  "noEngineReferences": true
+}

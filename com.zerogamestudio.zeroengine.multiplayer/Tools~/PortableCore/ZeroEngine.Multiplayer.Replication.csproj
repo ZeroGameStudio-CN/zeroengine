@@ -12,6 +12,7 @@
     <Compile Include="../../Runtime/Replication/NetworkEntityLifetime.cs" />
     <Compile Include="../../Runtime/Replication/ReplicatedAudioSessionLedger.cs" />
     <Compile Include="../../Runtime/Replication/ReplicatedLeaseLedger.cs" />
+    <Compile Include="../../Runtime/Replication/ReplicatedRoomPropRegistry.cs" />
     <Compile Include="../../Runtime/Replication/ReplicatedVisualContracts.cs" />
     <Compile Include="../../Runtime/Replication/ReplicationSequence.cs" />
     <Compile Include="../../Runtime/Replication/ReplicationWindows.cs" />
