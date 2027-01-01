@@ -6,9 +6,6 @@ using UnityEngine;
 
 namespace ZeroEngine.Display
 {
-    /// <summary>
-    /// Reserved stable identifiers understood by <see cref="CursorCatalogAsset"/> and <see cref="CursorService"/>.
-    /// </summary>
     public static class CursorBuiltInIds
     {
         public const string SystemDefaultStyleId = "SystemDefault";
@@ -18,34 +15,13 @@ namespace ZeroEngine.Display
         public const string AccessoryMatchCursorId = "MatchCursor";
     }
 
-    /// <summary>
-    /// Semantic pointer state pushed by gameplay or UI scopes.
-    /// </summary>
     public enum CursorSemanticState
     {
-        Default = 0,
-        Hover = 1,
-        Aim = 2,
-        Grab = 3,
-        Pressed = 4,
-        Busy = 5,
-        Disabled = 6,
-        Hidden = 7,
+        Default = 0, Hover = 1, Aim = 2, Grab = 3, Pressed = 4, Busy = 5, Disabled = 6, Hidden = 7,
     }
 
-    /// <summary>
-    /// Declares whether a style or particle preset requires host unlock evaluation.
-    /// </summary>
-    public enum CursorUnlockKind
-    {
-        None = 0,
-        Custom = 1,
-    }
+    public enum CursorUnlockKind { None = 0, Custom = 1 }
 
-    /// <summary>
-    /// Generic, game-agnostic unlock metadata attached to a cursor style or particle preset.
-    /// Host projects interpret Category / TargetId / Threshold via <see cref="ICursorUnlockEvaluator"/>.
-    /// </summary>
     [Serializable]
     public sealed class CursorUnlockRule
     {
@@ -55,16 +31,9 @@ namespace ZeroEngine.Display
         [SerializeField] private int threshold;
         [SerializeField] private CursorLocalizedText lockedHint = new CursorLocalizedText();
 
-        public CursorUnlockRule()
-        {
-        }
+        public CursorUnlockRule() { }
 
-        public CursorUnlockRule(
-            CursorUnlockKind kind,
-            string category,
-            string targetId,
-            int threshold,
-            CursorLocalizedText lockedHint = null)
+        public CursorUnlockRule(CursorUnlockKind kind, string category, string targetId, int threshold, CursorLocalizedText lockedHint = null)
         {
             this.kind = kind;
             this.category = category ?? string.Empty;
@@ -80,15 +49,10 @@ namespace ZeroEngine.Display
         public CursorLocalizedText LockedHint => lockedHint;
         public bool RequiresEvaluation => kind != CursorUnlockKind.None;
 
-        public string ResolveLockedHint(string languageCode, string fallback = "")
-        {
-            return lockedHint != null ? lockedHint.Resolve(languageCode, fallback) : (fallback ?? string.Empty);
-        }
+        public string ResolveLockedHint(string languageCode, string fallback = "") =>
+            lockedHint != null ? lockedHint.Resolve(languageCode, fallback) : (fallback ?? string.Empty);
     }
 
-    /// <summary>
-    /// Result of evaluating whether a cursor style or particle preset is currently unlocked.
-    /// </summary>
     public readonly struct CursorUnlockStatus : IEquatable<CursorUnlockStatus>
     {
         public static readonly CursorUnlockStatus Unlocked = new CursorUnlockStatus(true, string.Empty);
@@ -101,69 +65,31 @@ namespace ZeroEngine.Display
 
         public bool IsUnlocked { get; }
         public string LockReason { get; }
-
         public static CursorUnlockStatus Locked(string reason = "") => new CursorUnlockStatus(false, reason);
-
-        public bool Equals(CursorUnlockStatus other) =>
-            IsUnlocked == other.IsUnlocked && string.Equals(LockReason, other.LockReason, StringComparison.Ordinal);
-
+        public bool Equals(CursorUnlockStatus other) => IsUnlocked == other.IsUnlocked && string.Equals(LockReason, other.LockReason, StringComparison.Ordinal);
         public override bool Equals(object obj) => obj is CursorUnlockStatus other && Equals(other);
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                return (IsUnlocked.GetHashCode() * 397) ^ (LockReason != null ? StringComparer.Ordinal.GetHashCode(LockReason) : 0);
-            }
-        }
+        public override int GetHashCode() { unchecked { return (IsUnlocked.GetHashCode() * 397) ^ (LockReason != null ? StringComparer.Ordinal.GetHashCode(LockReason) : 0); } }
     }
 
-    /// <summary>
-    /// Host-provided unlock evaluator (for example NPC affinity, difficulty clears, achievements, or DLC).
-    /// </summary>
     public interface ICursorUnlockEvaluator
     {
         CursorUnlockStatus EvaluateStyle(CursorStyleEntry style, string languageCode);
         CursorUnlockStatus EvaluateParticle(CursorParticleEntry particle, string languageCode);
-
-        CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) =>
-            CursorUnlockStatus.Unlocked;
+        CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) => CursorUnlockStatus.Unlocked;
     }
 
-    /// <summary>
-    /// Default evaluator that treats every configured entry as unlocked.
-    /// </summary>
     public sealed class AlwaysUnlockedCursorEvaluator : ICursorUnlockEvaluator
     {
         public static readonly AlwaysUnlockedCursorEvaluator Instance = new AlwaysUnlockedCursorEvaluator();
-
-        private AlwaysUnlockedCursorEvaluator()
-        {
-        }
-
-        public CursorUnlockStatus EvaluateStyle(CursorStyleEntry style, string languageCode) =>
-            CursorUnlockStatus.Unlocked;
-
-        public CursorUnlockStatus EvaluateParticle(CursorParticleEntry particle, string languageCode) =>
-            CursorUnlockStatus.Unlocked;
-
-        public CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) =>
-            CursorUnlockStatus.Unlocked;
+        private AlwaysUnlockedCursorEvaluator() { }
+        public CursorUnlockStatus EvaluateStyle(CursorStyleEntry style, string languageCode) => CursorUnlockStatus.Unlocked;
+        public CursorUnlockStatus EvaluateParticle(CursorParticleEntry particle, string languageCode) => CursorUnlockStatus.Unlocked;
+        public CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) => CursorUnlockStatus.Unlocked;
     }
 
-    /// <summary>
-    /// Presentation descriptor for a selectable cursor style or particle preset in settings UI.
-    /// </summary>
     public readonly struct CursorOptionView
     {
-        public CursorOptionView(
-            string id,
-            string displayName,
-            bool isUnlocked,
-            string lockReason,
-            bool isBuiltInSpecial,
-            string category,
-            string previewAssetKey = "")
+        public CursorOptionView(string id, string displayName, bool isUnlocked, string lockReason, bool isBuiltInSpecial, string category, string previewAssetKey = "")
         {
             Id = id ?? string.Empty;
             DisplayName = displayName ?? Id;
@@ -183,32 +109,13 @@ namespace ZeroEngine.Display
         public string PreviewAssetKey { get; }
     }
 
-    /// <summary>
-    /// Saved player cursor preferences (style, accessory, particle preset, and animations toggle are persisted independently).
-    /// </summary>
     public readonly struct CursorPreferences : IEquatable<CursorPreferences>
     {
-        public CursorPreferences(string styleId, string particlePresetId)
-            : this(styleId, particlePresetId, string.Empty, true, true)
-        {
-        }
+        public CursorPreferences(string styleId, string particlePresetId) : this(styleId, particlePresetId, string.Empty, true, true) { }
+        public CursorPreferences(string styleId, string particlePresetId, string accessoryId) : this(styleId, particlePresetId, accessoryId, true, true) { }
+        public CursorPreferences(string styleId, string particlePresetId, string accessoryId, bool animationsEnabled) : this(styleId, particlePresetId, accessoryId, animationsEnabled, true) { }
 
-        public CursorPreferences(string styleId, string particlePresetId, string accessoryId)
-            : this(styleId, particlePresetId, accessoryId, true, true)
-        {
-        }
-
-        public CursorPreferences(string styleId, string particlePresetId, string accessoryId, bool animationsEnabled)
-            : this(styleId, particlePresetId, accessoryId, animationsEnabled, true)
-        {
-        }
-
-        public CursorPreferences(
-            string styleId,
-            string particlePresetId,
-            string accessoryId,
-            bool animationsEnabled,
-            bool accessoryElasticityEnabled)
+        public CursorPreferences(string styleId, string particlePresetId, string accessoryId, bool animationsEnabled, bool accessoryElasticityEnabled)
         {
             StyleId = styleId ?? string.Empty;
             ParticlePresetId = particlePresetId ?? string.Empty;
@@ -236,60 +143,34 @@ namespace ZeroEngine.Display
         {
             unchecked
             {
-                int h1 = StyleId != null ? StringComparer.Ordinal.GetHashCode(StyleId) : 0;
-                int h2 = ParticlePresetId != null ? StringComparer.Ordinal.GetHashCode(ParticlePresetId) : 0;
-                int h3 = AccessoryId != null ? StringComparer.Ordinal.GetHashCode(AccessoryId) : 0;
-                int h4 = AnimationsEnabled.GetHashCode();
-                int h5 = AccessoryElasticityEnabled.GetHashCode();
-                return (((((((h1 * 397) ^ h2) * 397) ^ h3) * 397) ^ h4) * 397) ^ h5;
+                int h = StyleId != null ? StringComparer.Ordinal.GetHashCode(StyleId) : 0;
+                h = (h * 397) ^ (ParticlePresetId != null ? StringComparer.Ordinal.GetHashCode(ParticlePresetId) : 0);
+                h = (h * 397) ^ (AccessoryId != null ? StringComparer.Ordinal.GetHashCode(AccessoryId) : 0);
+                h = (h * 397) ^ AnimationsEnabled.GetHashCode();
+                return (h * 397) ^ AccessoryElasticityEnabled.GetHashCode();
             }
         }
     }
 
-    /// <summary>
-    /// Persistence bridge for saving and restoring independent cursor style &amp; particle preferences.
-    /// </summary>
     public interface ICursorSettingsStore
     {
         bool TryLoad(out CursorPreferences preferences);
         void Save(CursorPreferences preferences);
     }
 
-    /// <summary>
-    /// Simple in-memory store useful for tests or session-only previews.
-    /// </summary>
     public sealed class InMemoryCursorSettingsStore : ICursorSettingsStore
     {
         private bool _hasValue;
         private CursorPreferences _value;
-
         public bool HasSavedValue => _hasValue;
         public int SaveCount { get; private set; }
-
-        public bool TryLoad(out CursorPreferences preferences)
-        {
-            preferences = _value;
-            return _hasValue;
-        }
-
-        public void Save(CursorPreferences preferences)
-        {
-            _value = preferences;
-            _hasValue = true;
-            SaveCount++;
-        }
+        public bool TryLoad(out CursorPreferences preferences) { preferences = _value; return _hasValue; }
+        public void Save(CursorPreferences preferences) { _value = preferences; _hasValue = true; SaveCount++; }
     }
 
-    /// <summary>
-    /// Built-in PlayerPrefs persistence store for projects without a custom settings backend.
-    /// </summary>
     public sealed class PlayerPrefsCursorSettingsStore : ICursorSettingsStore
     {
-        private readonly string _styleKey;
-        private readonly string _particleKey;
-        private readonly string _accessoryKey;
-        private readonly string _animationsKey;
-        private readonly string _elasticityKey;
+        private readonly string _styleKey, _particleKey, _accessoryKey, _animationsKey, _elasticityKey;
 
         public PlayerPrefsCursorSettingsStore(
             string styleKey = "ZeroEngine.Display.Cursor.StyleId",
@@ -298,32 +179,26 @@ namespace ZeroEngine.Display
             string animationsKey = "ZeroEngine.Display.Cursor.AnimationsEnabled",
             string elasticityKey = "ZeroEngine.Display.Cursor.AccessoryElasticityEnabled")
         {
-            _styleKey = string.IsNullOrWhiteSpace(styleKey) ? "ZeroEngine.Display.Cursor.StyleId" : styleKey;
-            _particleKey = string.IsNullOrWhiteSpace(particleKey) ? "ZeroEngine.Display.Cursor.ParticlePresetId" : particleKey;
-            _accessoryKey = string.IsNullOrWhiteSpace(accessoryKey) ? "ZeroEngine.Display.Cursor.AccessoryId" : accessoryKey;
-            _animationsKey = string.IsNullOrWhiteSpace(animationsKey) ? "ZeroEngine.Display.Cursor.AnimationsEnabled" : animationsKey;
-            _elasticityKey = string.IsNullOrWhiteSpace(elasticityKey) ? "ZeroEngine.Display.Cursor.AccessoryElasticityEnabled" : elasticityKey;
+            _styleKey = OrDefault(styleKey, "ZeroEngine.Display.Cursor.StyleId");
+            _particleKey = OrDefault(particleKey, "ZeroEngine.Display.Cursor.ParticlePresetId");
+            _accessoryKey = OrDefault(accessoryKey, "ZeroEngine.Display.Cursor.AccessoryId");
+            _animationsKey = OrDefault(animationsKey, "ZeroEngine.Display.Cursor.AnimationsEnabled");
+            _elasticityKey = OrDefault(elasticityKey, "ZeroEngine.Display.Cursor.AccessoryElasticityEnabled");
         }
+
+        private static string OrDefault(string value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
 
         public bool TryLoad(out CursorPreferences preferences)
         {
-            bool hasStyle = PlayerPrefs.HasKey(_styleKey);
-            bool hasParticle = PlayerPrefs.HasKey(_particleKey);
-            bool hasAccessory = PlayerPrefs.HasKey(_accessoryKey);
-            bool hasAnimations = PlayerPrefs.HasKey(_animationsKey);
-            bool hasElasticity = PlayerPrefs.HasKey(_elasticityKey);
-            if (!hasStyle && !hasParticle && !hasAccessory && !hasAnimations && !hasElasticity)
-            {
-                preferences = default;
-                return false;
-            }
-
+            bool hs = PlayerPrefs.HasKey(_styleKey), hp = PlayerPrefs.HasKey(_particleKey), ha = PlayerPrefs.HasKey(_accessoryKey);
+            bool han = PlayerPrefs.HasKey(_animationsKey), hel = PlayerPrefs.HasKey(_elasticityKey);
+            if (!hs && !hp && !ha && !han && !hel) { preferences = default; return false; }
             preferences = new CursorPreferences(
-                hasStyle ? PlayerPrefs.GetString(_styleKey, string.Empty) : string.Empty,
-                hasParticle ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty,
-                hasAccessory ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty,
-                !hasAnimations || PlayerPrefs.GetInt(_animationsKey, 1) != 0,
-                !hasElasticity || PlayerPrefs.GetInt(_elasticityKey, 1) != 0);
+                hs ? PlayerPrefs.GetString(_styleKey, string.Empty) : string.Empty,
+                hp ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty,
+                ha ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty,
+                !han || PlayerPrefs.GetInt(_animationsKey, 1) != 0,
+                !hel || PlayerPrefs.GetInt(_elasticityKey, 1) != 0);
             return true;
         }
 
@@ -338,17 +213,9 @@ namespace ZeroEngine.Display
         }
     }
 
-    /// <summary>
-    /// Per-frame pointer input snapshot used by particle trails and click burst feedback.
-    /// Decouples <see cref="ZeroEngine.Display"/> from any specific Unity Input package.
-    /// </summary>
     public readonly struct CursorPointerSample
     {
-        public CursorPointerSample(
-            bool isAvailable,
-            Vector2 screenPosition,
-            bool primaryPressedThisFrame = false,
-            bool primaryHeld = false)
+        public CursorPointerSample(bool isAvailable, Vector2 screenPosition, bool primaryPressedThisFrame = false, bool primaryHeld = false)
         {
             IsAvailable = isAvailable;
             ScreenPosition = screenPosition;
@@ -362,110 +229,48 @@ namespace ZeroEngine.Display
         public bool PrimaryHeld { get; }
     }
 
-    /// <summary>
-    /// Loaded hardware cursor frame sequence paired with an optional resource lease (for example Addressables handles).
-    /// </summary>
-    public sealed class CursorLoadedFramesResult : IDisposable
+    public abstract class CursorLeasedAssetResult : IDisposable
     {
         private IDisposable _lease;
         private bool _disposed;
+        protected CursorLeasedAssetResult(IDisposable lease) => _lease = lease;
+        public void Dispose() { if (_disposed) return; _disposed = true; _lease?.Dispose(); _lease = null; }
+    }
 
-        public CursorLoadedFramesResult(
-            Texture2D[] frames,
-            bool animationIncomplete = false,
-            IDisposable lease = null)
+    public sealed class CursorLoadedFramesResult : CursorLeasedAssetResult
+    {
+        public CursorLoadedFramesResult(Texture2D[] frames, bool animationIncomplete = false, IDisposable lease = null) : base(lease)
         {
             Frames = frames ?? Array.Empty<Texture2D>();
             AnimationIncomplete = animationIncomplete;
-            _lease = lease;
         }
 
         public Texture2D[] Frames { get; }
         public bool AnimationIncomplete { get; }
         public bool HasValidBaseFrame => Frames != null && Frames.Length > 0 && Frames[0] != null;
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _lease?.Dispose();
-            _lease = null;
-        }
     }
 
-    /// <summary>
-    /// Loaded particle sprite paired with an optional resource lease.
-    /// </summary>
-    public sealed class CursorLoadedSpriteResult : IDisposable
+    public sealed class CursorLoadedSpriteResult : CursorLeasedAssetResult
     {
-        private IDisposable _lease;
-        private bool _disposed;
-
-        public CursorLoadedSpriteResult(Sprite sprite, IDisposable lease = null)
-        {
-            Sprite = sprite;
-            _lease = lease;
-        }
-
+        public CursorLoadedSpriteResult(Sprite sprite, IDisposable lease = null) : base(lease) => Sprite = sprite;
         public Sprite Sprite { get; }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _lease?.Dispose();
-            _lease = null;
-        }
     }
 
-    /// <summary>
-    /// Loaded multi-frame sprite sequence paired with an optional resource lease (for example cursor accessories).
-    /// </summary>
-    public sealed class CursorLoadedSpritesResult : IDisposable
+    public sealed class CursorLoadedSpritesResult : CursorLeasedAssetResult
     {
-        private IDisposable _lease;
-        private bool _disposed;
-
-        public CursorLoadedSpritesResult(Sprite[] sprites, IDisposable lease = null)
-        {
-            Sprites = sprites ?? Array.Empty<Sprite>();
-            _lease = lease;
-        }
-
+        public CursorLoadedSpritesResult(Sprite[] sprites, IDisposable lease = null) : base(lease) => Sprites = sprites ?? Array.Empty<Sprite>();
         public Sprite[] Sprites { get; }
         public bool HasValidBaseSprite => Sprites != null && Sprites.Length > 0 && Sprites[0] != null;
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _lease?.Dispose();
-            _lease = null;
-        }
     }
 
-    /// <summary>
-    /// Asynchronous asset loading abstraction (implemented by host projects with Addressables, Resources, or bundles).
-    /// </summary>
     public interface ICursorAssetProvider
     {
-        Task<CursorLoadedFramesResult> LoadCursorFramesAsync(
-            IReadOnlyList<string> assetKeys,
-            CancellationToken cancellationToken);
-
-        Task<CursorLoadedSpriteResult> LoadParticleSpriteAsync(
-            string assetKey,
-            CancellationToken cancellationToken);
-
-        Task<CursorLoadedSpritesResult> LoadAccessorySpritesAsync(
-            IReadOnlyList<string> assetKeys,
-            CancellationToken cancellationToken) =>
+        Task<CursorLoadedFramesResult> LoadCursorFramesAsync(IReadOnlyList<string> assetKeys, CancellationToken cancellationToken);
+        Task<CursorLoadedSpriteResult> LoadParticleSpriteAsync(string assetKey, CancellationToken cancellationToken);
+        Task<CursorLoadedSpritesResult> LoadAccessorySpritesAsync(IReadOnlyList<string> assetKeys, CancellationToken cancellationToken) =>
             Task.FromResult(new CursorLoadedSpritesResult(Array.Empty<Sprite>()));
     }
 
-    /// <summary>
-    /// Hardware cursor platform backend.
-    /// </summary>
     public interface IHardwareCursorBackend
     {
         bool IsSupported { get; }
@@ -474,9 +279,6 @@ namespace ZeroEngine.Display
         void SetCursorVisible(bool visible);
     }
 
-    /// <summary>
-    /// Default Unity hardware cursor backend restricted to desktop editors and players.
-    /// </summary>
     public sealed class UnityHardwareCursorBackend : IHardwareCursorBackend
     {
         private readonly RuntimePlatform _platform;
@@ -485,14 +287,9 @@ namespace ZeroEngine.Display
         private bool _restoreFailureLogged;
 
         public UnityHardwareCursorBackend()
-            : this(Application.platform, UnityEngine.Cursor.SetCursor, v => UnityEngine.Cursor.visible = v)
-        {
-        }
+            : this(Application.platform, UnityEngine.Cursor.SetCursor, v => UnityEngine.Cursor.visible = v) { }
 
-        public UnityHardwareCursorBackend(
-            RuntimePlatform platform,
-            Action<Texture2D, Vector2, CursorMode> setCursor,
-            Action<bool> setVisible = null)
+        public UnityHardwareCursorBackend(RuntimePlatform platform, Action<Texture2D, Vector2, CursorMode> setCursor, Action<bool> setVisible = null)
         {
             _platform = platform;
             _setCursor = setCursor ?? UnityEngine.Cursor.SetCursor;
@@ -501,35 +298,17 @@ namespace ZeroEngine.Display
 
         public bool IsSupported => SupportsCustomCursor(_platform);
 
-        public static bool SupportsCustomCursor(RuntimePlatform platform)
-        {
-            switch (platform)
-            {
-                case RuntimePlatform.WindowsEditor:
-                case RuntimePlatform.WindowsPlayer:
-                case RuntimePlatform.OSXEditor:
-                case RuntimePlatform.OSXPlayer:
-                case RuntimePlatform.LinuxEditor:
-                case RuntimePlatform.LinuxPlayer:
-                    return true;
-                default:
-                    return false;
-            }
-        }
+        public static bool SupportsCustomCursor(RuntimePlatform platform) =>
+            platform is RuntimePlatform.WindowsEditor or RuntimePlatform.WindowsPlayer
+                or RuntimePlatform.OSXEditor or RuntimePlatform.OSXPlayer
+                or RuntimePlatform.LinuxEditor or RuntimePlatform.LinuxPlayer;
 
-        public void SetCursor(Texture2D texture, Vector2 hotspot, CursorMode mode)
-        {
-            if (!IsSupported) return;
-            _setCursor(texture, hotspot, mode);
-        }
+        public void SetCursor(Texture2D texture, Vector2 hotspot, CursorMode mode) { if (IsSupported) _setCursor(texture, hotspot, mode); }
 
         public void RestoreSystemCursor()
         {
             if (!IsSupported) return;
-            try
-            {
-                _setCursor(null, Vector2.zero, CursorMode.Auto);
-            }
+            try { _setCursor(null, Vector2.zero, CursorMode.Auto); }
             catch (Exception ex)
             {
                 if (_restoreFailureLogged) return;
@@ -538,16 +317,9 @@ namespace ZeroEngine.Display
             }
         }
 
-        public void SetCursorVisible(bool visible)
-        {
-            if (!IsSupported) return;
-            _setVisible(visible);
-        }
+        public void SetCursorVisible(bool visible) { if (IsSupported) _setVisible(visible); }
     }
 
-    /// <summary>
-    /// Presentation contract for rendering cursor particle trails and click bursts.
-    /// </summary>
     public interface ICursorParticlePresenter
     {
         bool IsPlaying { get; }
@@ -556,31 +328,14 @@ namespace ZeroEngine.Display
         void Stop();
     }
 
-    /// <summary>
-    /// Motion / playback phase of a pixel-perfect cursor accessory overlay.
-    /// </summary>
-    public enum CursorAccessoryMotionState
-    {
-        Active = 0,
-        Idle = 1,
-        Click = 2,
-    }
+    public enum CursorAccessoryMotionState { Active = 0, Idle = 1, Click = 2 }
 
-    /// <summary>
-    /// Presentation contract for rendering pixel-perfect cursor accessories (charms / mascots) with active, idle, and click dynamics.
-    /// </summary>
     public interface ICursorAccessoryPresenter
     {
         bool IsShowing { get; }
         CursorAccessoryMotionState CurrentMotionState { get; }
         int ActiveFrameIndex { get; }
-
-        void Show(
-            CursorAccessoryProfile profile,
-            Sprite[] activeFrames,
-            Sprite[] idleFrames = null,
-            Sprite[] clickFrames = null);
-
+        void Show(CursorAccessoryProfile profile, Sprite[] activeFrames, Sprite[] idleFrames = null, Sprite[] clickFrames = null);
         void TriggerClick();
         void Hide();
         void SetAnimationsEnabled(bool enabled) { }

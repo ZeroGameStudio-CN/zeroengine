@@ -4,10 +4,6 @@ using UnityEngine;
 
 namespace ZeroEngine.Display
 {
-    /// <summary>
-    /// Data-driven catalog defining independent cursor styles and cursor particle presets.
-    /// Zero Odin, Addressables, or game-domain dependencies; host projects map asset keys via <see cref="ICursorAssetProvider"/>.
-    /// </summary>
     [CreateAssetMenu(fileName = "CursorCatalog", menuName = "ZeroEngine/Display/Cursor Catalog")]
     public sealed class CursorCatalogAsset : ScriptableObject
     {
@@ -32,6 +28,10 @@ namespace ZeroEngine.Display
         [SerializeField] private List<CursorParticleEntry> particlePresets = new List<CursorParticleEntry>();
         [SerializeField] private List<CursorAccessoryEntry> accessories = new List<CursorAccessoryEntry>();
 
+        [NonSerialized] private bool _validationCached;
+        [NonSerialized] private bool _cachedValidationOk;
+        [NonSerialized] private string _cachedValidationError = string.Empty;
+
         public string DefaultStyleId => defaultStyleId ?? string.Empty;
         public string DefaultParticlePresetId => defaultParticlePresetId ?? string.Empty;
         public string DefaultAccessoryId => defaultAccessoryId ?? string.Empty;
@@ -42,66 +42,30 @@ namespace ZeroEngine.Display
         public CursorLocalizedText AccessorySettingTitle => accessorySettingTitle;
         public CursorLocalizedText AnimationSettingTitle => animationSettingTitle;
         public CursorLocalizedText ElasticitySettingTitle => elasticitySettingTitle;
+        public IReadOnlyList<CursorStyleEntry> Styles => styles ?? (IReadOnlyList<CursorStyleEntry>)Array.Empty<CursorStyleEntry>();
+        public IReadOnlyList<CursorParticleEntry> ParticlePresets => particlePresets ?? (IReadOnlyList<CursorParticleEntry>)Array.Empty<CursorParticleEntry>();
+        public IReadOnlyList<CursorAccessoryEntry> Accessories => accessories ?? (IReadOnlyList<CursorAccessoryEntry>)Array.Empty<CursorAccessoryEntry>();
 
-        public IReadOnlyList<CursorStyleEntry> Styles =>
-            styles ?? (IReadOnlyList<CursorStyleEntry>)Array.Empty<CursorStyleEntry>();
+        public string GetTabSettingTitle(string languageCode) => tabSettingTitle?.Resolve(languageCode, "Cursor") ?? "Cursor";
+        public string GetStyleSettingTitle(string languageCode) => styleSettingTitle?.Resolve(languageCode, "Cursor Style") ?? "Cursor Style";
+        public string GetParticleSettingTitle(string languageCode) => particleSettingTitle?.Resolve(languageCode, "Cursor Particles") ?? "Cursor Particles";
+        public string GetAccessorySettingTitle(string languageCode) => accessorySettingTitle?.Resolve(languageCode, "Cursor Accessory") ?? "Cursor Accessory";
+        public string GetAnimationSettingTitle(string languageCode) => animationSettingTitle?.Resolve(languageCode, "Cursor Animation") ?? "Cursor Animation";
+        public string GetElasticitySettingTitle(string languageCode) => elasticitySettingTitle?.Resolve(languageCode, "Accessory Physics") ?? "Accessory Physics";
 
-        public IReadOnlyList<CursorParticleEntry> ParticlePresets =>
-            particlePresets ?? (IReadOnlyList<CursorParticleEntry>)Array.Empty<CursorParticleEntry>();
-
-        public IReadOnlyList<CursorAccessoryEntry> Accessories =>
-            accessories ?? (IReadOnlyList<CursorAccessoryEntry>)Array.Empty<CursorAccessoryEntry>();
-
-        public string GetTabSettingTitle(string languageCode) =>
-            tabSettingTitle?.Resolve(languageCode, "Cursor") ?? "Cursor";
-
-        public string GetStyleSettingTitle(string languageCode) =>
-            styleSettingTitle?.Resolve(languageCode, "Cursor Style") ?? "Cursor Style";
-
-        public string GetParticleSettingTitle(string languageCode) =>
-            particleSettingTitle?.Resolve(languageCode, "Cursor Particles") ?? "Cursor Particles";
-
-        public string GetAccessorySettingTitle(string languageCode) =>
-            accessorySettingTitle?.Resolve(languageCode, "Cursor Accessory") ?? "Cursor Accessory";
-
-        public string GetAnimationSettingTitle(string languageCode) =>
-            animationSettingTitle?.Resolve(languageCode, "Cursor Animation") ?? "Cursor Animation";
-
-        public string GetElasticitySettingTitle(string languageCode) =>
-            elasticitySettingTitle?.Resolve(languageCode, "Accessory Physics") ?? "Accessory Physics";
+        public void InvalidateValidationCache() => _validationCached = false;
+        private void OnValidate() => _validationCached = false;
 
         public void ConfigureRuntime(
-            string defaultStyle,
-            string defaultParticlePreset,
-            IEnumerable<CursorStyleEntry> styleEntries,
-            IEnumerable<CursorParticleEntry> particleEntries,
-            CursorLocalizedText styleTitle = null,
-            CursorLocalizedText particleTitle = null)
-        {
-            ConfigureRuntime(
-                defaultStyle,
-                defaultParticlePreset,
-                CursorBuiltInIds.AccessoryNoneId,
-                styleEntries,
-                particleEntries,
-                null,
-                styleTitle,
-                particleTitle,
-                null,
-                requirePixelPerfect: false);
-        }
+            string defaultStyle, string defaultParticlePreset,
+            IEnumerable<CursorStyleEntry> styleEntries, IEnumerable<CursorParticleEntry> particleEntries,
+            CursorLocalizedText styleTitle = null, CursorLocalizedText particleTitle = null) =>
+            ConfigureRuntime(defaultStyle, defaultParticlePreset, CursorBuiltInIds.AccessoryNoneId, styleEntries, particleEntries, null, styleTitle, particleTitle, null, false);
 
         public void ConfigureRuntime(
-            string defaultStyle,
-            string defaultParticlePreset,
-            string defaultAccessory,
-            IEnumerable<CursorStyleEntry> styleEntries,
-            IEnumerable<CursorParticleEntry> particleEntries,
-            IEnumerable<CursorAccessoryEntry> accessoryEntries,
-            CursorLocalizedText styleTitle = null,
-            CursorLocalizedText particleTitle = null,
-            CursorLocalizedText accessoryTitle = null,
-            bool requirePixelPerfect = false)
+            string defaultStyle, string defaultParticlePreset, string defaultAccessory,
+            IEnumerable<CursorStyleEntry> styleEntries, IEnumerable<CursorParticleEntry> particleEntries, IEnumerable<CursorAccessoryEntry> accessoryEntries,
+            CursorLocalizedText styleTitle = null, CursorLocalizedText particleTitle = null, CursorLocalizedText accessoryTitle = null, bool requirePixelPerfect = false)
         {
             defaultStyleId = defaultStyle ?? string.Empty;
             defaultParticlePresetId = defaultParticlePreset ?? string.Empty;
@@ -113,421 +77,231 @@ namespace ZeroEngine.Display
             styles = styleEntries != null ? new List<CursorStyleEntry>(styleEntries) : new List<CursorStyleEntry>();
             particlePresets = particleEntries != null ? new List<CursorParticleEntry>(particleEntries) : new List<CursorParticleEntry>();
             accessories = accessoryEntries != null ? new List<CursorAccessoryEntry>(accessoryEntries) : new List<CursorAccessoryEntry>();
+            _validationCached = false;
         }
 
-        public bool TryGetStyle(string styleId, out CursorStyleEntry entry)
-        {
-            if (!string.IsNullOrWhiteSpace(styleId) && styles != null)
-            {
-                for (int i = 0; i < styles.Count; i++)
-                {
-                    CursorStyleEntry candidate = styles[i];
-                    if (candidate != null && string.Equals(candidate.Id, styleId, StringComparison.Ordinal))
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
-
-        public bool TryGetSystemDefaultStyle(out CursorStyleEntry entry)
-        {
-            if (styles != null)
-            {
-                for (int i = 0; i < styles.Count; i++)
-                {
-                    CursorStyleEntry candidate = styles[i];
-                    if (candidate != null && candidate.UseSystemCursor)
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
-
+        public bool TryGetStyle(string styleId, out CursorStyleEntry entry) => TryFindById(styles, styleId, s => s.Id, out entry);
+        public bool TryGetSystemDefaultStyle(out CursorStyleEntry entry) => TryFindFirst(styles, s => s.UseSystemCursor, out entry);
         public bool TryResolveStyle(string styleId, out CursorStyleEntry entry)
         {
-            if (!ValidateConfiguration(out _))
-            {
-                entry = null;
-                return false;
-            }
-
+            if (!ValidateConfiguration(out _)) { entry = null; return false; }
             return TryGetStyle(styleId, out entry) || TryGetStyle(defaultStyleId, out entry);
         }
 
-        public bool TryGetParticlePreset(string presetId, out CursorParticleEntry entry)
-        {
-            if (!string.IsNullOrWhiteSpace(presetId) && particlePresets != null)
-            {
-                for (int i = 0; i < particlePresets.Count; i++)
-                {
-                    CursorParticleEntry candidate = particlePresets[i];
-                    if (candidate != null && string.Equals(candidate.Id, presetId, StringComparison.Ordinal))
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
-
-        public bool TryGetDisabledParticlePreset(out CursorParticleEntry entry)
-        {
-            if (particlePresets != null)
-            {
-                for (int i = 0; i < particlePresets.Count; i++)
-                {
-                    CursorParticleEntry candidate = particlePresets[i];
-                    if (candidate != null && candidate.IsDisabledPreset)
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
-
-        public bool TryGetAccessory(string accessoryId, out CursorAccessoryEntry entry)
-        {
-            if (!string.IsNullOrWhiteSpace(accessoryId) && accessories != null)
-            {
-                for (int i = 0; i < accessories.Count; i++)
-                {
-                    CursorAccessoryEntry candidate = accessories[i];
-                    if (candidate != null && string.Equals(candidate.Id, accessoryId, StringComparison.Ordinal))
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
-
-        public bool TryGetDisabledAccessory(out CursorAccessoryEntry entry)
-        {
-            if (accessories != null)
-            {
-                for (int i = 0; i < accessories.Count; i++)
-                {
-                    CursorAccessoryEntry candidate = accessories[i];
-                    if (candidate != null && candidate.IsDisabledAccessory)
-                    {
-                        entry = candidate;
-                        return true;
-                    }
-                }
-            }
-
-            entry = null;
-            return false;
-        }
+        public bool TryGetParticlePreset(string presetId, out CursorParticleEntry entry) => TryFindById(particlePresets, presetId, p => p.Id, out entry);
+        public bool TryGetDisabledParticlePreset(out CursorParticleEntry entry) => TryFindFirst(particlePresets, p => p.IsDisabledPreset, out entry);
+        public bool TryGetAccessory(string accessoryId, out CursorAccessoryEntry entry) => TryFindById(accessories, accessoryId, a => a.Id, out entry);
+        public bool TryGetDisabledAccessory(out CursorAccessoryEntry entry) => TryFindFirst(accessories, a => a.IsDisabledAccessory, out entry);
 
         public bool ValidateConfiguration(out string reason)
         {
-            List<string> errors = ValidateDetailed();
-            if (errors.Count == 0)
+            if (_validationCached)
             {
-                reason = string.Empty;
-                return true;
+                reason = _cachedValidationError;
+                return _cachedValidationOk;
             }
 
-            reason = errors[0];
-            return false;
+            List<string> errors = ValidateDetailed();
+            _cachedValidationOk = errors.Count == 0;
+            _cachedValidationError = _cachedValidationOk ? string.Empty : errors[0];
+            _validationCached = true;
+            reason = _cachedValidationError;
+            return _cachedValidationOk;
         }
 
         public List<string> ValidateDetailed()
         {
             var errors = new List<string>();
-            if (styles == null || styles.Count == 0)
-            {
-                errors.Add("style list is empty");
-                return errors;
-            }
+            if (styles == null || styles.Count == 0) { errors.Add("style list is empty"); return errors; }
 
+            ValidateStyles(errors);
+            ValidateParticles(errors);
+            ValidateAccessories(errors);
+            ValidateTitle(styleSettingTitle, "style setting title", errors);
+            ValidateTitle(particleSettingTitle, "particle setting title", errors);
+            return errors;
+        }
+
+        private void ValidateStyles(List<string> errors)
+        {
             var styleIds = new HashSet<string>(StringComparer.Ordinal);
             int systemCursorCount = 0;
             for (int i = 0; i < styles.Count; i++)
             {
                 CursorStyleEntry entry = styles[i];
-                if (entry == null)
-                {
-                    errors.Add($"style list contains a null entry at index {i}");
-                    continue;
-                }
-
-                if (string.IsNullOrWhiteSpace(entry.Id) || !styleIds.Add(entry.Id))
-                    errors.Add($"style ID is empty or duplicated: '{entry.Id}'");
-
-                if (entry.DisplayName == null)
-                    errors.Add($"style '{entry.Id}' display name is missing");
-                else if (!entry.DisplayName.Validate(out string nameReason))
-                    errors.Add($"style '{entry.Id}' display name is invalid: {nameReason}");
-
-                if (entry.UseSystemCursor)
-                {
-                    systemCursorCount++;
-                }
-                else
-                {
-                    if (!entry.HasValidBaseFrameSource)
-                        errors.Add($"style '{entry.Id}' has no valid direct frame or asset key");
-                    if (!IsFiniteNonNegativeHotspot(entry.Hotspot))
-                        errors.Add($"style '{entry.Id}' hotspot is not finite or is negative");
-                    if (!IsFiniteNonNegative(entry.FrameInterval))
-                        errors.Add($"style '{entry.Id}' frameInterval is not finite");
-                    if (!IsFiniteNonNegative(entry.IdleDelaySeconds))
-                        errors.Add($"style '{entry.Id}' idleDelaySeconds is not finite");
-                    if (!IsFiniteNonNegative(entry.IdleFrameInterval))
-                        errors.Add($"style '{entry.Id}' idleFrameInterval is not finite");
-                }
-
-                IReadOnlyList<CursorStateFrameOverride> overrides = entry.StateOverrides;
-                var seenStates = new HashSet<CursorSemanticState>();
-                for (int s = 0; s < overrides.Count; s++)
-                {
-                    CursorStateFrameOverride stateOverride = overrides[s];
-                    if (stateOverride == null)
-                    {
-                        errors.Add($"style '{entry.Id}' contains a null state override");
-                        continue;
-                    }
-
-                    if (!seenStates.Add(stateOverride.State))
-                        errors.Add($"style '{entry.Id}' duplicates state override '{stateOverride.State}'");
-                    if (!stateOverride.HasValidBaseFrameSource)
-                        errors.Add($"style '{entry.Id}' state override '{stateOverride.State}' has no valid frame source");
-                    if (!IsFiniteNonNegativeHotspot(stateOverride.Hotspot))
-                        errors.Add($"style '{entry.Id}' state override '{stateOverride.State}' hotspot is invalid");
-                }
+                if (entry == null) { errors.Add($"style list contains a null entry at index {i}"); continue; }
+                ValidateIdAndName("style", entry.Id, entry.DisplayName, styleIds, errors);
+                if (entry.UseSystemCursor) systemCursorCount++;
+                else ValidateStyleEntryFields(entry, errors);
+                ValidateStateOverrides(entry, errors);
             }
 
-            if (!styleIds.Contains(defaultStyleId ?? string.Empty))
-                errors.Add($"default style ID does not exist: '{defaultStyleId}'");
-
-            if (systemCursorCount != 1)
-                errors.Add($"expected exactly one system cursor entry, found {systemCursorCount}");
-
-            // Validate independent particle presets (optional list, validated strictly when present)
-            var particleIds = new HashSet<string>(StringComparer.Ordinal);
-            if (particlePresets != null && particlePresets.Count > 0)
-            {
-                int disabledCount = 0;
-                int followCount = 0;
-                for (int i = 0; i < particlePresets.Count; i++)
-                {
-                    CursorParticleEntry preset = particlePresets[i];
-                    if (preset == null)
-                    {
-                        errors.Add($"particle preset list contains a null entry at index {i}");
-                        continue;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(preset.Id) || !particleIds.Add(preset.Id))
-                        errors.Add($"particle preset ID is empty or duplicated: '{preset.Id}'");
-
-                    if (preset.DisplayName == null)
-                        errors.Add($"particle preset '{preset.Id}' display name is missing");
-                    else if (!preset.DisplayName.Validate(out string nameReason))
-                        errors.Add($"particle preset '{preset.Id}' display name is invalid: {nameReason}");
-
-                    if (preset.IsDisabledPreset && preset.FollowActiveCursorStyle)
-                        errors.Add($"particle preset '{preset.Id}' cannot be both disabled and follow-cursor");
-
-                    if (preset.IsDisabledPreset)
-                    {
-                        disabledCount++;
-                    }
-                    else if (preset.FollowActiveCursorStyle)
-                    {
-                        followCount++;
-                    }
-                    else
-                    {
-                        if (preset.Profile == null)
-                            errors.Add($"particle preset '{preset.Id}' profile is missing");
-                        else if (!preset.Profile.Validate(out string profileReason))
-                            errors.Add($"particle preset '{preset.Id}' profile is invalid: {profileReason}");
-                    }
-                }
-
-                if (disabledCount > 1)
-                    errors.Add($"expected at most one disabled particle preset, found {disabledCount}");
-                if (followCount > 1)
-                    errors.Add($"expected at most one follow-cursor particle preset, found {followCount}");
-
-                if (!string.IsNullOrWhiteSpace(defaultParticlePresetId) && !particleIds.Contains(defaultParticlePresetId))
-                    errors.Add($"default particle preset ID does not exist: '{defaultParticlePresetId}'");
-
-                for (int i = 0; i < styles.Count; i++)
-                {
-                    CursorStyleEntry style = styles[i];
-                    if (style == null || string.IsNullOrWhiteSpace(style.DefaultParticlePresetId))
-                        continue;
-
-                    if (!particleIds.Contains(style.DefaultParticlePresetId))
-                    {
-                        errors.Add($"style '{style.Id}' references unknown defaultParticlePresetId '{style.DefaultParticlePresetId}'");
-                    }
-                    else if (TryGetParticlePreset(style.DefaultParticlePresetId, out CursorParticleEntry target) &&
-                             target.FollowActiveCursorStyle)
-                    {
-                        errors.Add($"style '{style.Id}' defaultParticlePresetId cannot point to a follow-cursor preset");
-                    }
-                }
-            }
-
-            // Validate independent cursor accessories (optional list, validated strictly when present)
-            var accessoryIds = new HashSet<string>(StringComparer.Ordinal);
-            if (accessories != null && accessories.Count > 0)
-            {
-                int disabledAccCount = 0;
-                int followAccCount = 0;
-                for (int i = 0; i < accessories.Count; i++)
-                {
-                    CursorAccessoryEntry acc = accessories[i];
-                    if (acc == null)
-                    {
-                        errors.Add($"accessory list contains a null entry at index {i}");
-                        continue;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(acc.Id) || !accessoryIds.Add(acc.Id))
-                        errors.Add($"accessory ID is empty or duplicated: '{acc.Id}'");
-
-                    if (acc.DisplayName == null)
-                        errors.Add($"accessory '{acc.Id}' display name is missing");
-                    else if (!acc.DisplayName.Validate(out string accNameReason))
-                        errors.Add($"accessory '{acc.Id}' display name is invalid: {accNameReason}");
-
-                    if (acc.IsDisabledAccessory && acc.FollowActiveCursorStyle)
-                        errors.Add($"accessory '{acc.Id}' cannot be both disabled and follow-cursor");
-
-                    if (acc.IsDisabledAccessory)
-                    {
-                        disabledAccCount++;
-                    }
-                    else if (acc.FollowActiveCursorStyle)
-                    {
-                        followAccCount++;
-                    }
-                    else
-                    {
-                        if (!acc.HasValidBaseFrameSource)
-                            errors.Add($"accessory '{acc.Id}' has no valid direct sprite or asset key");
-                        if (acc.Profile == null)
-                            errors.Add($"accessory '{acc.Id}' profile is missing");
-                        else if (!acc.Profile.Validate(out string accProfileReason))
-                            errors.Add($"accessory '{acc.Id}' profile is invalid: {accProfileReason}");
-                    }
-                }
-
-                if (disabledAccCount > 1)
-                    errors.Add($"expected at most one disabled accessory entry, found {disabledAccCount}");
-                if (followAccCount > 1)
-                    errors.Add($"expected at most one follow-cursor accessory entry, found {followAccCount}");
-
-                if (!string.IsNullOrWhiteSpace(defaultAccessoryId) && !accessoryIds.Contains(defaultAccessoryId))
-                    errors.Add($"default accessory ID does not exist: '{defaultAccessoryId}'");
-
-                for (int i = 0; i < styles.Count; i++)
-                {
-                    CursorStyleEntry style = styles[i];
-                    if (style == null || string.IsNullOrWhiteSpace(style.DefaultAccessoryId))
-                        continue;
-
-                    if (!accessoryIds.Contains(style.DefaultAccessoryId))
-                    {
-                        errors.Add($"style '{style.Id}' references unknown defaultAccessoryId '{style.DefaultAccessoryId}'");
-                    }
-                    else if (TryGetAccessory(style.DefaultAccessoryId, out CursorAccessoryEntry targetAcc) &&
-                             targetAcc.FollowActiveCursorStyle)
-                    {
-                        errors.Add($"style '{style.Id}' defaultAccessoryId cannot point to a follow-cursor accessory");
-                    }
-                }
-
-                if (accessorySettingTitle == null)
-                    errors.Add("accessory setting title is missing");
-                else if (!accessorySettingTitle.Validate(out string accTitleReason))
-                    errors.Add($"accessory setting title is invalid: {accTitleReason}");
-            }
-
-            if (styleSettingTitle == null)
-                errors.Add("style setting title is missing");
-            else if (!styleSettingTitle.Validate(out string styleTitleReason))
-                errors.Add($"style setting title is invalid: {styleTitleReason}");
-
-            if (particleSettingTitle == null)
-                errors.Add("particle setting title is missing");
-            else if (!particleSettingTitle.Validate(out string particleTitleReason))
-                errors.Add($"particle setting title is invalid: {particleTitleReason}");
-
-            return errors;
+            if (!styleIds.Contains(defaultStyleId ?? string.Empty)) errors.Add($"default style ID does not exist: '{defaultStyleId}'");
+            if (systemCursorCount != 1) errors.Add($"expected exactly one system cursor entry, found {systemCursorCount}");
         }
 
-        public static bool IsFiniteNonNegativeHotspot(Vector2 hotspot)
+        private static void ValidateStyleEntryFields(CursorStyleEntry entry, List<string> errors)
         {
-            return IsFiniteNonNegative(hotspot.x) && IsFiniteNonNegative(hotspot.y);
+            if (!entry.HasValidBaseFrameSource) errors.Add($"style '{entry.Id}' has no valid direct frame or asset key");
+            if (!IsFiniteNonNegativeHotspot(entry.Hotspot)) errors.Add($"style '{entry.Id}' hotspot is not finite or is negative");
+            if (!IsFiniteNonNegative(entry.FrameInterval)) errors.Add($"style '{entry.Id}' frameInterval is not finite");
+            if (!IsFiniteNonNegative(entry.IdleDelaySeconds)) errors.Add($"style '{entry.Id}' idleDelaySeconds is not finite");
+            if (!IsFiniteNonNegative(entry.IdleFrameInterval)) errors.Add($"style '{entry.Id}' idleFrameInterval is not finite");
         }
 
-        public static bool IsHotspotWithinFrame(Vector2 hotspot, Texture2D frame)
+        private static void ValidateStateOverrides(CursorStyleEntry entry, List<string> errors)
         {
-            return frame != null &&
-                   IsFiniteNonNegativeHotspot(hotspot) &&
-                   hotspot.x < frame.width &&
-                   hotspot.y < frame.height;
+            IReadOnlyList<CursorStateFrameOverride> overrides = entry.StateOverrides;
+            if (overrides.Count == 0) return;
+            var seenStates = new HashSet<CursorSemanticState>();
+            for (int s = 0; s < overrides.Count; s++)
+            {
+                CursorStateFrameOverride so = overrides[s];
+                if (so == null) { errors.Add($"style '{entry.Id}' contains a null state override"); continue; }
+                if (!seenStates.Add(so.State)) errors.Add($"style '{entry.Id}' duplicates state override '{so.State}'");
+                if (!so.HasValidBaseFrameSource) errors.Add($"style '{entry.Id}' state override '{so.State}' has no valid frame source");
+                if (!IsFiniteNonNegativeHotspot(so.Hotspot)) errors.Add($"style '{entry.Id}' state override '{so.State}' hotspot is invalid");
+            }
         }
+
+        private void ValidateParticles(List<string> errors)
+        {
+            if (particlePresets == null || particlePresets.Count == 0) return;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            int disabledCount = 0, followCount = 0;
+            for (int i = 0; i < particlePresets.Count; i++)
+                ValidateParticleEntry(particlePresets[i], i, ids, ref disabledCount, ref followCount, errors);
+
+            ValidateOptionListFooter("particle preset", defaultParticlePresetId, ids, disabledCount, followCount, errors);
+            ValidateStyleDefaultRefs("defaultParticlePresetId", "preset", s => s.DefaultParticlePresetId, ids,
+                id => TryGetParticlePreset(id, out var t) && t.FollowActiveCursorStyle, errors);
+        }
+
+        private static void ValidateParticleEntry(CursorParticleEntry p, int index, HashSet<string> ids, ref int disabledCount, ref int followCount, List<string> errors)
+        {
+            if (p == null) { errors.Add($"particle preset list contains a null entry at index {index}"); return; }
+            ValidateIdAndName("particle preset", p.Id, p.DisplayName, ids, errors);
+            if (p.IsDisabledPreset && p.FollowActiveCursorStyle) errors.Add($"particle preset '{p.Id}' cannot be both disabled and follow-cursor");
+            if (p.IsDisabledPreset) disabledCount++;
+            else if (p.FollowActiveCursorStyle) followCount++;
+            else if (p.Profile == null) errors.Add($"particle preset '{p.Id}' profile is missing");
+            else if (!p.Profile.Validate(out string r)) errors.Add($"particle preset '{p.Id}' profile is invalid: {r}");
+        }
+
+        private void ValidateAccessories(List<string> errors)
+        {
+            if (accessories == null || accessories.Count == 0) return;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            int disabledCount = 0, followCount = 0;
+            for (int i = 0; i < accessories.Count; i++)
+                ValidateAccessoryEntry(accessories[i], i, ids, ref disabledCount, ref followCount, errors);
+
+            ValidateOptionListFooter("accessory", defaultAccessoryId, ids, disabledCount, followCount, errors);
+            ValidateStyleDefaultRefs("defaultAccessoryId", "accessory", s => s.DefaultAccessoryId, ids,
+                id => TryGetAccessory(id, out var t) && t.FollowActiveCursorStyle, errors);
+            ValidateTitle(accessorySettingTitle, "accessory setting title", errors);
+        }
+
+        private static void ValidateAccessoryEntry(CursorAccessoryEntry a, int index, HashSet<string> ids, ref int disabledCount, ref int followCount, List<string> errors)
+        {
+            if (a == null) { errors.Add($"accessory list contains a null entry at index {index}"); return; }
+            ValidateIdAndName("accessory", a.Id, a.DisplayName, ids, errors);
+            if (a.IsDisabledAccessory && a.FollowActiveCursorStyle) errors.Add($"accessory '{a.Id}' cannot be both disabled and follow-cursor");
+            if (a.IsDisabledAccessory) disabledCount++;
+            else if (a.FollowActiveCursorStyle) followCount++;
+            else
+            {
+                if (!a.HasValidBaseFrameSource) errors.Add($"accessory '{a.Id}' has no valid direct sprite or asset key");
+                if (a.Profile == null) errors.Add($"accessory '{a.Id}' profile is missing");
+                else if (!a.Profile.Validate(out string r)) errors.Add($"accessory '{a.Id}' profile is invalid: {r}");
+            }
+        }
+
+        private static void ValidateOptionListFooter(string label, string defaultId, HashSet<string> ids, int disabledCount, int followCount, List<string> errors)
+        {
+            string entryNoun = label == "accessory" ? "accessory entry" : label;
+            if (disabledCount > 1) errors.Add($"expected at most one disabled {entryNoun}, found {disabledCount}");
+            if (followCount > 1) errors.Add($"expected at most one follow-cursor {entryNoun}, found {followCount}");
+            if (!string.IsNullOrWhiteSpace(defaultId) && !ids.Contains(defaultId))
+                errors.Add($"default {label} ID does not exist: '{defaultId}'");
+        }
+
+        private void ValidateStyleDefaultRefs(string fieldName, string targetNoun, Func<CursorStyleEntry, string> selector, HashSet<string> ids, Func<string, bool> isFollowCursor, List<string> errors)
+        {
+            for (int i = 0; i < styles.Count; i++)
+            {
+                CursorStyleEntry st = styles[i];
+                string refId = st != null ? selector(st) : null;
+                if (string.IsNullOrWhiteSpace(refId)) continue;
+                if (!ids.Contains(refId)) errors.Add($"style '{st.Id}' references unknown {fieldName} '{refId}'");
+                else if (isFollowCursor(refId)) errors.Add($"style '{st.Id}' {fieldName} cannot point to a follow-cursor {targetNoun}");
+            }
+        }
+
+        private static void ValidateIdAndName(string label, string id, CursorLocalizedText name, HashSet<string> ids, List<string> errors)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) errors.Add($"{label} ID is empty or duplicated: '{id}'");
+            if (name == null) errors.Add($"{label} '{id}' display name is missing");
+            else if (!name.Validate(out string r)) errors.Add($"{label} '{id}' display name is invalid: {r}");
+        }
+
+        private static void ValidateTitle(CursorLocalizedText title, string label, List<string> errors)
+        {
+            if (title == null) errors.Add($"{label} is missing");
+            else if (!title.Validate(out string r)) errors.Add($"{label} is invalid: {r}");
+        }
+
+        private static bool TryFindById<T>(List<T> list, string id, Func<T, string> getId, out T entry) where T : class
+        {
+            if (!string.IsNullOrWhiteSpace(id) && list != null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    T item = list[i];
+                    if (item != null && string.Equals(getId(item), id, StringComparison.Ordinal)) { entry = item; return true; }
+                }
+            }
+            entry = null;
+            return false;
+        }
+
+        private static bool TryFindFirst<T>(List<T> list, Func<T, bool> predicate, out T entry) where T : class
+        {
+            if (list != null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    T item = list[i];
+                    if (item != null && predicate(item)) { entry = item; return true; }
+                }
+            }
+            entry = null;
+            return false;
+        }
+
+        public static bool IsFiniteNonNegativeHotspot(Vector2 hotspot) => IsFiniteNonNegative(hotspot.x) && IsFiniteNonNegative(hotspot.y);
+
+        public static bool IsHotspotWithinFrame(Vector2 hotspot, Texture2D frame) =>
+            frame != null && IsFiniteNonNegativeHotspot(hotspot) && hotspot.x < frame.width && hotspot.y < frame.height;
 
         public static bool HasValidAnimation(IReadOnlyList<Texture2D> animationFrames, float frameInterval)
         {
-            if (animationFrames == null ||
-                animationFrames.Count < 2 ||
-                float.IsNaN(frameInterval) ||
-                float.IsInfinity(frameInterval) ||
-                frameInterval < MinimumAnimationFrameIntervalSeconds)
-            {
+            if (animationFrames == null || animationFrames.Count < 2 || !IsFinite(frameInterval) || frameInterval < MinimumAnimationFrameIntervalSeconds)
                 return false;
-            }
-
-            Texture2D firstFrame = animationFrames[0];
-            if (firstFrame == null)
-                return false;
-
+            Texture2D first = animationFrames[0];
+            if (first == null) return false;
             for (int i = 1; i < animationFrames.Count; i++)
             {
-                Texture2D frame = animationFrames[i];
-                if (frame == null || frame.width != firstFrame.width || frame.height != firstFrame.height)
-                    return false;
+                Texture2D f = animationFrames[i];
+                if (f == null || f.width != first.width || f.height != first.height) return false;
             }
-
             return true;
         }
 
-        private static bool IsFiniteNonNegative(float value) =>
-            !float.IsNaN(value) && !float.IsInfinity(value) && value >= 0f;
+        internal static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        private static bool IsFiniteNonNegative(float v) => IsFinite(v) && v >= 0f;
     }
 
-    /// <summary>
-    /// Authoring entry for one selectable cursor visual style.
-    /// </summary>
     [Serializable]
     public sealed class CursorStyleEntry
     {
@@ -549,28 +323,16 @@ namespace ZeroEngine.Display
         [SerializeField] private List<CursorStateFrameOverride> stateOverrides = new List<CursorStateFrameOverride>();
         [SerializeField] private CursorUnlockRule unlockRule = new CursorUnlockRule();
 
-        public CursorStyleEntry()
-        {
-        }
+        public CursorStyleEntry() { }
 
         public CursorStyleEntry(
-            string id,
-            CursorLocalizedText displayName,
-            bool useSystemCursor = false,
-            string[] frameAssetKeys = null,
-            Texture2D[] directFrames = null,
-            float frameInterval = 0.12f,
-            Vector2 hotspot = default,
-            string defaultParticlePresetId = "",
-            string category = "",
-            CursorUnlockRule unlockRule = null,
-            List<CursorStateFrameOverride> stateOverrides = null,
-            string previewAssetKey = "",
-            string defaultAccessoryId = "",
-            string[] idleFrameAssetKeys = null,
-            Texture2D[] directIdleFrames = null,
-            float idleDelaySeconds = 2.5f,
-            float idleFrameInterval = 0.24f)
+            string id, CursorLocalizedText displayName, bool useSystemCursor = false,
+            string[] frameAssetKeys = null, Texture2D[] directFrames = null, float frameInterval = 0.12f,
+            Vector2 hotspot = default, string defaultParticlePresetId = "", string category = "",
+            CursorUnlockRule unlockRule = null, List<CursorStateFrameOverride> stateOverrides = null,
+            string previewAssetKey = "", string defaultAccessoryId = "",
+            string[] idleFrameAssetKeys = null, Texture2D[] directIdleFrames = null,
+            float idleDelaySeconds = 2.5f, float idleFrameInterval = 0.24f)
         {
             this.id = id ?? string.Empty;
             this.displayName = displayName ?? new CursorLocalizedText(id ?? string.Empty);
@@ -605,32 +367,16 @@ namespace ZeroEngine.Display
         public float IdleDelaySeconds => idleDelaySeconds;
         public float IdleFrameInterval => idleFrameInterval;
         public Vector2 Hotspot => hotspot;
-        public string PreviewAssetKey =>
-            !string.IsNullOrWhiteSpace(previewAssetKey)
-                ? previewAssetKey
-                : (frameAssetKeys != null && frameAssetKeys.Length > 0 ? frameAssetKeys[0] ?? string.Empty : string.Empty);
-
-        public IReadOnlyList<CursorStateFrameOverride> StateOverrides =>
-            stateOverrides ?? (IReadOnlyList<CursorStateFrameOverride>)Array.Empty<CursorStateFrameOverride>();
-
+        public string PreviewAssetKey => !string.IsNullOrWhiteSpace(previewAssetKey) ? previewAssetKey : (frameAssetKeys != null && frameAssetKeys.Length > 0 ? frameAssetKeys[0] ?? string.Empty : string.Empty);
+        public IReadOnlyList<CursorStateFrameOverride> StateOverrides => stateOverrides ?? (IReadOnlyList<CursorStateFrameOverride>)Array.Empty<CursorStateFrameOverride>();
         public CursorUnlockRule UnlockRule => unlockRule;
-
         public bool HasDirectBaseFrame => directFrames != null && directFrames.Length > 0 && directFrames[0] != null;
-
-        public bool HasAssetKeyBaseFrame =>
-            frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
-
+        public bool HasAssetKeyBaseFrame => frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
         public bool HasValidBaseFrameSource => HasDirectBaseFrame || HasAssetKeyBaseFrame;
-
         public bool HasDirectIdleFrame => directIdleFrames != null && directIdleFrames.Length > 0 && directIdleFrames[0] != null;
-
-        public bool HasAssetKeyIdleFrame =>
-            idleFrameAssetKeys != null && idleFrameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(idleFrameAssetKeys[0]);
-
+        public bool HasAssetKeyIdleFrame => idleFrameAssetKeys != null && idleFrameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(idleFrameAssetKeys[0]);
         public bool HasValidIdleFrameSource => HasDirectIdleFrame || HasAssetKeyIdleFrame;
-
-        public string GetDisplayName(string languageCode) =>
-            displayName?.Resolve(languageCode, Id) ?? Id;
+        public string GetDisplayName(string languageCode) => displayName?.Resolve(languageCode, Id) ?? Id;
 
         public bool TryGetStateOverride(CursorSemanticState state, out CursorStateFrameOverride result)
         {
@@ -638,23 +384,15 @@ namespace ZeroEngine.Display
             {
                 for (int i = 0; i < stateOverrides.Count; i++)
                 {
-                    CursorStateFrameOverride candidate = stateOverrides[i];
-                    if (candidate != null && candidate.State == state)
-                    {
-                        result = candidate;
-                        return true;
-                    }
+                    CursorStateFrameOverride c = stateOverrides[i];
+                    if (c != null && c.State == state) { result = c; return true; }
                 }
             }
-
             result = null;
             return false;
         }
     }
 
-    /// <summary>
-    /// Optional per-semantic-state frame override for a cursor style (for example Aim reticle or Pressed frame).
-    /// </summary>
     [Serializable]
     public sealed class CursorStateFrameOverride
     {
@@ -664,16 +402,9 @@ namespace ZeroEngine.Display
         [SerializeField, Min(CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)] private float frameInterval = 0.12f;
         [SerializeField] private Vector2 hotspot;
 
-        public CursorStateFrameOverride()
-        {
-        }
+        public CursorStateFrameOverride() { }
 
-        public CursorStateFrameOverride(
-            CursorSemanticState state,
-            string[] frameAssetKeys = null,
-            Texture2D[] directFrames = null,
-            float frameInterval = 0.12f,
-            Vector2 hotspot = default)
+        public CursorStateFrameOverride(CursorSemanticState state, string[] frameAssetKeys = null, Texture2D[] directFrames = null, float frameInterval = 0.12f, Vector2 hotspot = default)
         {
             this.state = state;
             this.frameAssetKeys = frameAssetKeys ?? Array.Empty<string>();
@@ -687,18 +418,11 @@ namespace ZeroEngine.Display
         public IReadOnlyList<Texture2D> DirectFrames => directFrames ?? Array.Empty<Texture2D>();
         public float FrameInterval => frameInterval;
         public Vector2 Hotspot => hotspot;
-
         public bool HasDirectBaseFrame => directFrames != null && directFrames.Length > 0 && directFrames[0] != null;
-
-        public bool HasAssetKeyBaseFrame =>
-            frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
-
+        public bool HasAssetKeyBaseFrame => frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
         public bool HasValidBaseFrameSource => HasDirectBaseFrame || HasAssetKeyBaseFrame;
     }
 
-    /// <summary>
-    /// Independent selectable cursor particle preset entry (supports Disabled, MatchCursor, or custom profile + sprite).
-    /// </summary>
     [Serializable]
     public sealed class CursorParticleEntry
     {
@@ -712,20 +436,11 @@ namespace ZeroEngine.Display
         [SerializeField] private CursorParticleProfile profile = new CursorParticleProfile();
         [SerializeField] private CursorUnlockRule unlockRule = new CursorUnlockRule();
 
-        public CursorParticleEntry()
-        {
-        }
+        public CursorParticleEntry() { }
 
         public CursorParticleEntry(
-            string id,
-            CursorLocalizedText displayName,
-            bool isDisabledPreset = false,
-            bool followActiveCursorStyle = false,
-            CursorParticleProfile profile = null,
-            string spriteAssetKey = "",
-            Sprite directSprite = null,
-            string category = "",
-            CursorUnlockRule unlockRule = null)
+            string id, CursorLocalizedText displayName, bool isDisabledPreset = false, bool followActiveCursorStyle = false,
+            CursorParticleProfile profile = null, string spriteAssetKey = "", Sprite directSprite = null, string category = "", CursorUnlockRule unlockRule = null)
         {
             this.id = id ?? string.Empty;
             this.displayName = displayName ?? new CursorLocalizedText(id ?? string.Empty);
@@ -747,14 +462,9 @@ namespace ZeroEngine.Display
         public Sprite DirectSprite => directSprite;
         public CursorParticleProfile Profile => profile;
         public CursorUnlockRule UnlockRule => unlockRule;
-
-        public string GetDisplayName(string languageCode) =>
-            displayName?.Resolve(languageCode, Id) ?? Id;
+        public string GetDisplayName(string languageCode) => displayName?.Resolve(languageCode, Id) ?? Id;
     }
 
-    /// <summary>
-    /// Simulation and appearance parameters for cursor particle trails and click bursts.
-    /// </summary>
     [Serializable]
     public sealed class CursorParticleProfile
     {
@@ -812,45 +522,17 @@ namespace ZeroEngine.Display
 
         public bool Validate(out string reason)
         {
-            if (float.IsNaN(spawnInterval) || float.IsInfinity(spawnInterval) || spawnInterval <= 0f)
-            {
-                reason = "spawnInterval must be positive";
-                return false;
-            }
-
-            if (float.IsNaN(lifetime) || float.IsInfinity(lifetime) || lifetime <= 0f)
-            {
-                reason = "lifetime must be positive";
-                return false;
-            }
-
-            if (float.IsNaN(minSize) || float.IsNaN(maxSize) || minSize <= 0f || maxSize < minSize)
-            {
-                reason = "size range is invalid";
-                return false;
-            }
-
-            if (float.IsNaN(heightMultiplier) || heightMultiplier <= 0f)
-            {
-                reason = "heightMultiplier must be positive";
-                return false;
-            }
-
+            if (!CursorCatalogAsset.IsFinite(spawnInterval) || spawnInterval <= 0f) { reason = "spawnInterval must be positive"; return false; }
+            if (!CursorCatalogAsset.IsFinite(lifetime) || lifetime <= 0f) { reason = "lifetime must be positive"; return false; }
+            if (float.IsNaN(minSize) || float.IsNaN(maxSize) || minSize <= 0f || maxSize < minSize) { reason = "size range is invalid"; return false; }
+            if (float.IsNaN(heightMultiplier) || heightMultiplier <= 0f) { reason = "heightMultiplier must be positive"; return false; }
             if (clickBurstCount < 0 || clickBurstSpeed < 0f || speedEmissionBoost < 0f || idleSpawnMultiplier < 0f)
-            {
-                reason = "burst or emission modulation values cannot be negative";
-                return false;
-            }
-
+            { reason = "burst or emission modulation values cannot be negative"; return false; }
             reason = string.Empty;
             return true;
         }
     }
 
-    /// <summary>
-    /// Independent selectable cursor accessory (hanging charm / chibi mascot) rendered on a pixel-perfect overlay
-    /// that stays anchored to the pointer across both custom styles and <see cref="CursorBuiltInIds.SystemDefaultStyleId"/>.
-    /// </summary>
     [Serializable]
     public sealed class CursorAccessoryEntry
     {
@@ -869,25 +551,13 @@ namespace ZeroEngine.Display
         [SerializeField] private CursorAccessoryProfile profile = new CursorAccessoryProfile();
         [SerializeField] private CursorUnlockRule unlockRule = new CursorUnlockRule();
 
-        public CursorAccessoryEntry()
-        {
-        }
+        public CursorAccessoryEntry() { }
 
         public CursorAccessoryEntry(
-            string id,
-            CursorLocalizedText displayName,
-            bool isDisabledAccessory = false,
-            bool followActiveCursorStyle = false,
-            string[] frameAssetKeys = null,
-            Sprite[] directFrames = null,
-            string[] idleFrameAssetKeys = null,
-            Sprite[] directIdleFrames = null,
-            string[] clickFrameAssetKeys = null,
-            Sprite[] directClickFrames = null,
-            CursorAccessoryProfile profile = null,
-            string category = "",
-            CursorUnlockRule unlockRule = null,
-            string previewAssetKey = "")
+            string id, CursorLocalizedText displayName, bool isDisabledAccessory = false, bool followActiveCursorStyle = false,
+            string[] frameAssetKeys = null, Sprite[] directFrames = null, string[] idleFrameAssetKeys = null, Sprite[] directIdleFrames = null,
+            string[] clickFrameAssetKeys = null, Sprite[] directClickFrames = null, CursorAccessoryProfile profile = null,
+            string category = "", CursorUnlockRule unlockRule = null, string previewAssetKey = "")
         {
             this.id = id ?? string.Empty;
             this.displayName = displayName ?? new CursorLocalizedText(id ?? string.Empty);
@@ -918,26 +588,13 @@ namespace ZeroEngine.Display
         public IReadOnlyList<Sprite> DirectClickFrames => directClickFrames ?? Array.Empty<Sprite>();
         public CursorAccessoryProfile Profile => profile;
         public CursorUnlockRule UnlockRule => unlockRule;
-
-        public string PreviewAssetKey =>
-            !string.IsNullOrWhiteSpace(previewAssetKey)
-                ? previewAssetKey
-                : (frameAssetKeys != null && frameAssetKeys.Length > 0 ? frameAssetKeys[0] ?? string.Empty : string.Empty);
-
+        public string PreviewAssetKey => !string.IsNullOrWhiteSpace(previewAssetKey) ? previewAssetKey : (frameAssetKeys != null && frameAssetKeys.Length > 0 ? frameAssetKeys[0] ?? string.Empty : string.Empty);
         public bool HasDirectBaseFrame => directFrames != null && directFrames.Length > 0 && directFrames[0] != null;
-
-        public bool HasAssetKeyBaseFrame =>
-            frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
-
+        public bool HasAssetKeyBaseFrame => frameAssetKeys != null && frameAssetKeys.Length > 0 && !string.IsNullOrWhiteSpace(frameAssetKeys[0]);
         public bool HasValidBaseFrameSource => HasDirectBaseFrame || HasAssetKeyBaseFrame;
-
-        public string GetDisplayName(string languageCode) =>
-            displayName?.Resolve(languageCode, Id) ?? Id;
+        public string GetDisplayName(string languageCode) => displayName?.Resolve(languageCode, Id) ?? Id;
     }
 
-    /// <summary>
-    /// Pixel-perfect layout, follow-sway inertia, idle breathing/AFK animation, and click bounce parameters for a cursor accessory.
-    /// </summary>
     [Serializable]
     public sealed class CursorAccessoryProfile
     {
@@ -1001,68 +658,24 @@ namespace ZeroEngine.Display
 
         public bool Validate(out string reason)
         {
-            if (pixelScale < 1 || pixelScale > 6)
-            {
-                reason = "pixelScale must be an integer between 1 and 6";
-                return false;
-            }
+            if (pixelScale < 1 || pixelScale > 6) { reason = "pixelScale must be an integer between 1 and 6"; return false; }
+            if (!CursorCatalogAsset.IsFinite(anchorOffset.x) || !CursorCatalogAsset.IsFinite(anchorOffset.y)) { reason = "anchorOffset must be finite"; return false; }
+            if (float.IsNaN(frameInterval) || frameInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds) { reason = "frameInterval is invalid"; return false; }
+            if (float.IsNaN(idleFrameInterval) || idleFrameInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds) { reason = "idleFrameInterval is invalid"; return false; }
+            if (float.IsNaN(idleDelaySeconds) || idleDelaySeconds < 0.1f) { reason = "idleDelaySeconds must be at least 0.1"; return false; }
+            if (idleBobAmplitude < 0f || idleBobFrequency < 0f || followSmoothTime < 0f || maxLagPixels < 0f || swayDegrees < 0f || clickBouncePixels < 0f || clickDurationSeconds <= 0f || clickCooldownSeconds < 0f)
+            { reason = "motion parameters cannot be negative"; return false; }
+            if (tetherEnabled && !ValidateTether(out reason)) return false;
+            reason = string.Empty;
+            return true;
+        }
 
-            if (float.IsNaN(anchorOffset.x) || float.IsInfinity(anchorOffset.x) ||
-                float.IsNaN(anchorOffset.y) || float.IsInfinity(anchorOffset.y))
-            {
-                reason = "anchorOffset must be finite";
-                return false;
-            }
-
-            if (float.IsNaN(frameInterval) || frameInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
-            {
-                reason = "frameInterval is invalid";
-                return false;
-            }
-
-            if (float.IsNaN(idleFrameInterval) || idleFrameInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
-            {
-                reason = "idleFrameInterval is invalid";
-                return false;
-            }
-
-            if (float.IsNaN(idleDelaySeconds) || idleDelaySeconds < 0.1f)
-            {
-                reason = "idleDelaySeconds must be at least 0.1";
-                return false;
-            }
-
-            if (idleBobAmplitude < 0f || idleBobFrequency < 0f || followSmoothTime < 0f ||
-                maxLagPixels < 0f || swayDegrees < 0f || clickBouncePixels < 0f ||
-                clickDurationSeconds <= 0f || clickCooldownSeconds < 0f)
-            {
-                reason = "motion parameters cannot be negative";
-                return false;
-            }
-
-            if (tetherEnabled)
-            {
-                if (tetherSegments < 2 || tetherSegments > 10)
-                {
-                    reason = "tetherSegments must be between 2 and 10";
-                    return false;
-                }
-
-                if (float.IsNaN(tetherSegmentLength) || float.IsInfinity(tetherSegmentLength) || tetherSegmentLength < 1f)
-                {
-                    reason = "tetherSegmentLength must be at least 1";
-                    return false;
-                }
-
-                if (float.IsNaN(tetherGravity) || tetherGravity < 0f ||
-                    float.IsNaN(tetherDamping) || tetherDamping <= 0f || tetherDamping >= 1f ||
-                    float.IsNaN(tetherRestPull) || tetherRestPull < 0f)
-                {
-                    reason = "tether physics parameters are out of range";
-                    return false;
-                }
-            }
-
+        private bool ValidateTether(out string reason)
+        {
+            if (tetherSegments < 2 || tetherSegments > 10) { reason = "tetherSegments must be between 2 and 10"; return false; }
+            if (!CursorCatalogAsset.IsFinite(tetherSegmentLength) || tetherSegmentLength < 1f) { reason = "tetherSegmentLength must be at least 1"; return false; }
+            if (float.IsNaN(tetherGravity) || tetherGravity < 0f || float.IsNaN(tetherDamping) || tetherDamping <= 0f || tetherDamping >= 1f || float.IsNaN(tetherRestPull) || tetherRestPull < 0f)
+            { reason = "tether physics parameters are out of range"; return false; }
             reason = string.Empty;
             return true;
         }

@@ -32,6 +32,7 @@ namespace ZeroEngine.Display.UI
         {
             base.Awake();
             raycastTarget = false;
+            maskable = false;
         }
 
         public void ClearPath()

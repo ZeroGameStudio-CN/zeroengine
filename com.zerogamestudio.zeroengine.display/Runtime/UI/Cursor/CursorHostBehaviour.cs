@@ -4,9 +4,8 @@ using UnityEngine;
 namespace ZeroEngine.Display.UI
 {
     /// <summary>
-    /// Optional drop-in MonoBehaviour host that binds <see cref="CursorService"/>,
-    /// <see cref="CursorAccessoryOverlay"/>, and <see cref="CursorParticleOverlay"/>
-    /// to Unity's lifecycle (Update animation/idle stepping, focus changes, disable, and quit cleanup).
+    /// Drop-in MonoBehaviour host binding <see cref="CursorService"/>, <see cref="CursorAccessoryOverlay"/>,
+    /// and <see cref="CursorParticleOverlay"/> with single-point pointer sampling and zero-Update idle gating when disabled.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class CursorHostBehaviour : MonoBehaviour
@@ -18,14 +17,12 @@ namespace ZeroEngine.Display.UI
         private CursorParticleOverlay _particleOverlay;
         private CursorAccessoryOverlay _accessoryOverlay;
         private Func<CursorPointerSample> _pointerSampleProvider;
+        private bool _syncingEnabled;
 
         public CursorService Service => _service;
         public CursorParticleOverlay ParticleOverlay => _particleOverlay;
         public CursorAccessoryOverlay AccessoryOverlay => _accessoryOverlay;
 
-        /// <summary>
-        /// Configures the host with optional custom adapters (Addressables provider, custom save store, unlock evaluator, input sampler).
-        /// </summary>
         public CursorService Configure(
             CursorCatalogAsset cursorCatalog,
             ICursorAssetProvider assetProvider = null,
@@ -38,19 +35,18 @@ namespace ZeroEngine.Display.UI
             DisposeService();
 
             catalog = cursorCatalog != null ? cursorCatalog : catalog;
-            if (customEnabledByDefault.HasValue)
-                enabledByDefault = customEnabledByDefault.Value;
+            if (customEnabledByDefault.HasValue) enabledByDefault = customEnabledByDefault.Value;
             _pointerSampleProvider = pointerSampleProvider;
 
             _particleOverlay = GetComponent<CursorParticleOverlay>();
-            if (_particleOverlay == null)
-                _particleOverlay = gameObject.AddComponent<CursorParticleOverlay>();
+            if (_particleOverlay == null) _particleOverlay = gameObject.AddComponent<CursorParticleOverlay>();
             _particleOverlay.PointerSampleProvider = pointerSampleProvider;
+            _particleOverlay.DrivenByHost = true;
 
             _accessoryOverlay = GetComponent<CursorAccessoryOverlay>();
-            if (_accessoryOverlay == null)
-                _accessoryOverlay = gameObject.AddComponent<CursorAccessoryOverlay>();
+            if (_accessoryOverlay == null) _accessoryOverlay = gameObject.AddComponent<CursorAccessoryOverlay>();
             _accessoryOverlay.PointerSampleProvider = pointerSampleProvider;
+            _accessoryOverlay.DrivenByHost = true;
 
             _service = new CursorService(
                 hardwareBackend: hardwareBackend,
@@ -60,71 +56,69 @@ namespace ZeroEngine.Display.UI
                 particlePresenter: _particleOverlay,
                 enabledByDefault: enabledByDefault,
                 accessoryPresenter: _accessoryOverlay);
+            _service.FeatureAvailabilityChanged += HandleFeatureAvailabilityChanged;
 
-            if (catalog != null)
-                _service.Initialize(catalog, enabledByDefault);
-
+            if (catalog != null) _service.Initialize(catalog, enabledByDefault);
+            SyncHostTickEnabled();
             return _service;
         }
 
         private void Awake()
         {
-            if (_service == null && catalog != null)
-                Configure(catalog);
+            if (_service == null && catalog != null) Configure(catalog);
         }
 
-        private void Update()
+        private void LateUpdate() => StepFrame(Time.unscaledDeltaTime, Application.isFocused);
+
+        public void StepFrame(float unscaledDeltaTime, bool applicationFocused = true)
         {
-            if (_service == null)
-                return;
+            if (_service == null || !_service.IsFeatureEnabled) return;
 
-            if (_pointerSampleProvider != null)
-                _service.Tick(Time.unscaledDeltaTime, _pointerSampleProvider());
-            else
-                _service.Tick(Time.unscaledDeltaTime);
+            CursorPointerSample sample = SamplePointer();
+            _service.Tick(unscaledDeltaTime, sample);
+            if (_accessoryOverlay != null && _accessoryOverlay.IsShowing)
+                _accessoryOverlay.Step(unscaledDeltaTime, sample, applicationFocused);
+            if (_particleOverlay != null && _particleOverlay.IsPlaying)
+                _particleOverlay.Step(unscaledDeltaTime, sample, applicationFocused);
         }
 
-        private void OnApplicationFocus(bool hasFocus)
+        private CursorPointerSample SamplePointer()
         {
-            _service?.OnApplicationFocus(hasFocus);
+            if (_pointerSampleProvider != null) return _pointerSampleProvider();
+#if ENABLE_LEGACY_INPUT_MANAGER
+            return new CursorPointerSample(true, Input.mousePosition, Input.GetMouseButtonDown(0), Input.GetMouseButton(0));
+#else
+            return default;
+#endif
         }
 
-        private void OnApplicationQuit()
+        private void HandleFeatureAvailabilityChanged(bool _) => SyncHostTickEnabled();
+
+        private void SyncHostTickEnabled()
         {
-            _service?.OnApplicationQuit();
+            bool want = _service != null && _service.IsFeatureEnabled;
+            if (enabled == want) return;
+            _syncingEnabled = true;
+            enabled = want;
+            _syncingEnabled = false;
         }
 
-        private void OnDisable()
-        {
-            _service?.OnApplicationFocus(false);
-        }
-
-        private void OnEnable()
-        {
-            _service?.OnApplicationFocus(Application.isFocused);
-        }
-
-        /// <summary>
-        /// Deterministically disposes the hosted <see cref="CursorService"/> and restores the system cursor.
-        /// Safe to call from tests or host shutdown sequences.
-        /// </summary>
-        public void Shutdown()
-        {
-            DisposeService();
-        }
-
-        private void OnDestroy()
-        {
-            DisposeService();
-        }
+        private void OnApplicationFocus(bool hasFocus) => _service?.OnApplicationFocus(hasFocus);
+        private void OnApplicationQuit() => _service?.OnApplicationQuit();
+        private void OnDisable() { if (!_syncingEnabled) _service?.OnApplicationFocus(false); }
+        private void OnEnable() { if (!_syncingEnabled) _service?.OnApplicationFocus(Application.isFocused); }
+        public void Shutdown() => DisposeService();
+        private void OnDestroy() => DisposeService();
 
         private void DisposeService()
         {
             if (_service != null)
             {
+                _service.FeatureAvailabilityChanged -= HandleFeatureAvailabilityChanged;
                 _service.Dispose();
                 _service = null;
             }
+            SyncHostTickEnabled();
         }
     }
 }
