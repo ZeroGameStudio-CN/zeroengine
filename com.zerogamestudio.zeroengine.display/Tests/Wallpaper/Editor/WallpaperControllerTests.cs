@@ -24,6 +24,66 @@ namespace ZeroEngine.Wallpaper.Tests
         }
 
         [Test]
+        public void WallpaperMacBundle_ShipsUniversalBinaryWithMinimumMacOs12OrLower()
+        {
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(WallpaperControllerTests).Assembly);
+            string binaryPath = pkg != null
+                ? Path.Combine(pkg.resolvedPath, "Plugins", "macOS", "WallpaperMacOS.bundle", "Contents", "MacOS", "WallpaperMacOS")
+                : Path.GetFullPath("Packages/com.zerogamestudio.zeroengine.display/Plugins/macOS/WallpaperMacOS.bundle/Contents/MacOS/WallpaperMacOS");
+            Assert.That(File.Exists(binaryPath), Is.True, "Missing compiled universal WallpaperMacOS bundle binary.");
+
+            byte[] data = File.ReadAllBytes(binaryPath);
+            Assert.That(data.Length, Is.GreaterThanOrEqualTo(48));
+            uint fatMagic = ((uint)data[0] << 24) | ((uint)data[1] << 16) | ((uint)data[2] << 8) | data[3];
+            Assert.That(fatMagic, Is.EqualTo(0xCAFEBABEu), "WallpaperMacOS must be a universal fat Mach-O binary.");
+            uint archCount = ((uint)data[4] << 24) | ((uint)data[5] << 16) | ((uint)data[6] << 8) | data[7];
+            Assert.That(archCount, Is.GreaterThanOrEqualTo(2u));
+
+            var cpuTypes = new HashSet<uint>();
+            for (uint i = 0; i < archCount; i++)
+            {
+                int entry = (int)(8 + i * 20);
+                uint cpuType = ((uint)data[entry] << 24) | ((uint)data[entry + 1] << 16) | ((uint)data[entry + 2] << 8) | data[entry + 3];
+                int sliceOffset = (int)(((uint)data[entry + 8] << 24) | ((uint)data[entry + 9] << 16) | ((uint)data[entry + 10] << 8) | data[entry + 11]);
+                cpuTypes.Add(cpuType);
+
+                uint sliceMagic = BitConverter.ToUInt32(data, sliceOffset);
+                Assert.That(sliceMagic, Is.EqualTo(0xFEEDFACFu), $"Slice 0x{cpuType:X} must be 64-bit little-endian Mach-O.");
+                uint ncmds = BitConverter.ToUInt32(data, sliceOffset + 16);
+                int pos = sliceOffset + 32;
+                bool foundMinOs = false;
+                for (uint c = 0; c < ncmds; c++)
+                {
+                    uint cmd = BitConverter.ToUInt32(data, pos);
+                    uint cmdSize = BitConverter.ToUInt32(data, pos + 4);
+                    if (cmd == 0x32u && BitConverter.ToUInt32(data, pos + 8) == 1u)
+                    {
+                        uint minos = BitConverter.ToUInt32(data, pos + 12);
+                        int major = (int)(minos >> 16);
+                        int minor = (int)((minos >> 8) & 0xFF);
+                        Assert.That(major < 12 || (major == 12 && minor == 0), Is.True,
+                            $"WallpaperMacOS slice 0x{cpuType:X} requires macOS {major}.{minor}, exceeding Unity 6 baseline 12.0.");
+                        foundMinOs = true;
+                    }
+                    else if (cmd == 0x24u)
+                    {
+                        uint ver = BitConverter.ToUInt32(data, pos + 8);
+                        int major = (int)(ver >> 16);
+                        int minor = (int)((ver >> 8) & 0xFF);
+                        Assert.That(major < 12 || (major == 12 && minor == 0), Is.True,
+                            $"WallpaperMacOS slice 0x{cpuType:X} requires macOS {major}.{minor}, exceeding Unity 6 baseline 12.0.");
+                        foundMinOs = true;
+                    }
+                    pos += (int)cmdSize;
+                }
+                Assert.That(foundMinOs, Is.True, $"WallpaperMacOS slice 0x{cpuType:X} missing macOS min version load command.");
+            }
+
+            CollectionAssert.Contains(cpuTypes, 0x01000007u, "Missing x86_64 slice.");
+            CollectionAssert.Contains(cpuTypes, 0x0100000Cu, "Missing arm64 slice.");
+        }
+
+        [Test]
         public void UnsupportedController_IsAlwaysDisabledAndSafeNoOp()
         {
             var stub = new UnsupportedWallpaperController();

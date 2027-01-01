@@ -836,6 +836,10 @@ namespace ZGS.Analytics
 
         private static long DefaultFreeDiskBytes(string dirPath)
         {
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            // DriveInfo.AvailableFreeSpace is NOT_SUPPORTED_IL2CPP; avoid throwing NotSupportedException per enqueue.
+            return -1L;
+#else
             try
             {
                 string root = Path.GetPathRoot(dirPath);
@@ -847,6 +851,7 @@ namespace ZGS.Analytics
             {
                 return -1L;
             }
+#endif
         }
 
         private static void TryFsyncDirectoryPosix(string dirPath)
@@ -864,13 +869,19 @@ namespace ZGS.Analytics
             catch { }
         }
 
-        [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+#if UNITY_STANDALONE_OSX || UNITY_EDITOR_OSX || UNITY_IOS
+        private const string PosixLibName = "/usr/lib/libSystem.dylib";
+#else
+        private const string PosixLibName = "libc";
+#endif
+
+        [DllImport(PosixLibName, EntryPoint = "open", SetLastError = true)]
         private static extern int posix_open(string pathname, int flags);
 
-        [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+        [DllImport(PosixLibName, EntryPoint = "fsync", SetLastError = true)]
         private static extern int posix_fsync(int fd);
 
-        [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+        [DllImport(PosixLibName, EntryPoint = "close", SetLastError = true)]
         private static extern int posix_close(int fd);
 
         private static string FormatCrcLine(string json)

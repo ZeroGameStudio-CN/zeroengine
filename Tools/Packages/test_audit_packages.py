@@ -474,6 +474,78 @@ class PackageAuditTests(unittest.TestCase):
         self.assertIn((pkg_reused, "delivery.sample-reference"), codes)
         self.assertIn((pkg_new, "delivery.sample-reference"), codes)
 
+    def test_posix_il2cpp_process_and_icall_guards(self):
+        bad = self.package("posix-bad")
+        (bad / "Runtime" / "Probe.cs").write_text(
+            "class Probe {\n"
+            "  void Check(int pid) {\n"
+            "#if UNITY_IOS && !UNITY_EDITOR\n"
+            "    return;\n"
+            "#else\n"
+            "    using var p = System.Diagnostics.Process.GetProcessById(pid);\n"
+            "    if (p.HasExited) return;\n"
+            "#endif\n"
+            "    long b = System.GC.GetAllocatedBytesForCurrentThread();\n"
+            "    var m = System.Threading.Mutex.OpenExisting(\"x\");\n"
+            "    var ps = System.Diagnostics.Process.GetProcesses();\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        good = self.package("posix-good")
+        (good / "Runtime" / "SafeProbe.cs").write_text(
+            "class SafeProbe {\n"
+            "  void Check(int pid) {\n"
+            "#if ENABLE_IL2CPP && !UNITY_EDITOR && !UNITY_STANDALONE_WIN\n"
+            "    return;\n"
+            "#else\n"
+            "    using var p = System.Diagnostics.Process.GetProcessById(pid);\n"
+            "    if (p.HasExited) return;\n"
+            "#endif\n"
+            "#if !ENABLE_IL2CPP || UNITY_EDITOR\n"
+            "    long b = System.GC.GetAllocatedBytesForCurrentThread();\n"
+            "#endif\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        findings = inspect(self.root)["findings"]
+        by_pkg = {}
+        for f in findings:
+            by_pkg.setdefault(f["package"], set()).add(f["code"])
+        self.assertIn("runtime.posix-il2cpp-process", by_pkg.get("com.zerogamestudio.posix-bad", set()))
+        self.assertIn("runtime.il2cpp-unimplemented-icall", by_pkg.get("com.zerogamestudio.posix-bad", set()))
+        self.assertNotIn("com.zerogamestudio.posix-good", by_pkg)
+
+    def test_macos_plugin_minos_and_arm64_slice_requirements(self):
+        import struct
+
+        def make_macho64(cputype, minos_major, minos_minor):
+            cmd = struct.pack("<6I", 0x32, 24, 1, (minos_major << 16) | (minos_minor << 8), (26 << 16), 0)
+            hdr = struct.pack("<8I", 0xFEEDFACF, cputype, 0, 8, 1, len(cmd), 0, 0)
+            return hdr + cmd
+
+        bad_minos = self.package("mac-bad-minos")
+        p1 = bad_minos / "Plugins" / "macOS" / "Bad.bundle" / "Contents" / "MacOS" / "Bad"
+        p1.parent.mkdir(parents=True)
+        p1.write_bytes(make_macho64(0x0100000C, 26, 0))
+
+        bad_arch = self.package("mac-bad-arch")
+        p2 = bad_arch / "Plugins" / "macOS" / "X64Only.bundle" / "Contents" / "MacOS" / "X64Only"
+        p2.parent.mkdir(parents=True)
+        p2.write_bytes(make_macho64(0x01000007, 12, 0))
+
+        good = self.package("mac-good")
+        p3 = good / "Plugins" / "macOS" / "Good.bundle" / "Contents" / "MacOS" / "Good"
+        p3.parent.mkdir(parents=True)
+        p3.write_bytes(make_macho64(0x0100000C, 12, 0))
+
+        findings = inspect(self.root)["findings"]
+        by_pkg = {f["package"]: f["code"] for f in findings}
+        self.assertEqual(by_pkg.get("com.zerogamestudio.mac-bad-minos"), "plugin.macos-minos")
+        self.assertEqual(by_pkg.get("com.zerogamestudio.mac-bad-arch"), "plugin.macos-missing-arm64")
+        self.assertNotIn("com.zerogamestudio.mac-good", by_pkg)
+
 
 if __name__ == "__main__":
     unittest.main()

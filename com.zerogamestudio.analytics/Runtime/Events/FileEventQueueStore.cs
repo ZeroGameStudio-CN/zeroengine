@@ -1545,12 +1545,17 @@ namespace ZGS.Analytics
 
         private static long DefaultFreeDiskBytes(string dir)
         {
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            // DriveInfo.AvailableFreeSpace is NOT_SUPPORTED_IL2CPP; avoid throwing NotSupportedException per event.
+            return long.MaxValue;
+#else
             try
             {
                 string root = Path.GetPathRoot(Path.GetFullPath(dir));
                 return string.IsNullOrEmpty(root) ? long.MaxValue : new DriveInfo(root).AvailableFreeSpace;
             }
             catch { return long.MaxValue; }
+#endif
         }
 
         private static void RecoverBackupIfMissing(string targetPath)

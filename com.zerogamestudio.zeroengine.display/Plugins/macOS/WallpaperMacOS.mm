@@ -1,5 +1,11 @@
 #import <Cocoa/Cocoa.h>
 
+// Canonical source for Plugins/macOS/WallpaperMacOS.bundle.
+// Build universal (x86_64 + arm64) bundle targeting macOS 12.0+ (matching Unity 6 LSMinimumSystemVersion):
+//   clang++ -fobjc-arc -x objective-c++ -arch x86_64 -arch arm64 \
+//           -mmacosx-version-min=12.0 -bundle -framework Cocoa -framework CoreGraphics \
+//           -O2 -o WallpaperMacOS.bundle/Contents/MacOS/WallpaperMacOS WallpaperMacOS.mm
+
 // 缓存原始状态
 static NSWindow *_cachedWindow = nil;
 static NSWindowLevel _origLevel;

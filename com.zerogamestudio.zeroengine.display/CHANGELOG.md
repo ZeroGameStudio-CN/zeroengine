@@ -1,5 +1,8 @@
 # Changelog
 
+## [2.5.3] - 2027-01-01
+- Rebuilt `Plugins/macOS/WallpaperMacOS.bundle` universal (`x86_64` + `arm64`) binary with `-mmacosx-version-min=12.0` (previously `26.0`), fixing `dlopen` load failures on macOS 12–15.
+
 ## [2.5.1] - 2026-12-31
 - Prevented `CursorService.Tick` from invoking `SetCursor` while the hardware cursor is hidden (`CursorSemanticState.Hidden`, gamepad hide, or suspended state).
 - Added in-flight particle sprite load deduplication (`_loadingParticleSpriteKey`) and stale lease release on failed replacement loads.

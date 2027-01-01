@@ -946,6 +946,85 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.That(ev.Data["native_crash_module_rva"], Is.EqualTo(string.Empty), "Different redacted DLLs must not merge RVA");
         }
 
+        [Test]
+        public void ClassifyPosixKillZeroResult_MapsLiveExitedAndRestrictedErrnos()
+        {
+            Assert.That(CrashSentinel.ClassifyPosixKillZeroResult(0, 0), Is.EqualTo(CrashSentinelProcessLiveness.Live));
+            Assert.That(CrashSentinel.ClassifyPosixKillZeroResult(-1, 3), Is.EqualTo(CrashSentinelProcessLiveness.ConfirmedExited));
+            Assert.That(CrashSentinel.ClassifyPosixKillZeroResult(-1, 1), Is.EqualTo(CrashSentinelProcessLiveness.Unknown));
+            Assert.That(CrashSentinel.ClassifyPosixKillZeroResult(-1, 22), Is.EqualTo(CrashSentinelProcessLiveness.Unknown));
+        }
+
+        [Test]
+        public void ProbeProcessLiveness_SourceGuardsAllNonWindowsIl2CppTargets()
+        {
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(CrashSentinel).Assembly);
+            string harvestPath = pkg != null
+                ? Path.Combine(pkg.resolvedPath, "Runtime", "Crash", "CrashSentinel.Harvest.cs")
+                : Path.GetFullPath("Packages/com.zerogamestudio.analytics/Runtime/Crash/CrashSentinel.Harvest.cs");
+            string source = File.ReadAllText(harvestPath);
+
+            int probeIdx = source.IndexOf("public static CrashSentinelProcessLiveness ProbeProcessLiveness(", StringComparison.Ordinal);
+            Assert.That(probeIdx, Is.GreaterThanOrEqualTo(0));
+            string probeSection = source.Substring(probeIdx);
+
+            int il2cppGuardIdx = probeSection.IndexOf("#if ENABLE_IL2CPP && !UNITY_EDITOR && !UNITY_STANDALONE_WIN", StringComparison.Ordinal);
+            int posixProbeIdx = probeSection.IndexOf("ProbePosixProcessLiveness(previousPid, previousStartFileTimeUtc)", StringComparison.Ordinal);
+            int managedFallbackIdx = probeSection.IndexOf("Process.GetProcessById(previousPid)", StringComparison.Ordinal);
+
+            Assert.That(il2cppGuardIdx, Is.GreaterThan(0), "ProbeProcessLiveness must guard all non-Windows IL2CPP targets.");
+            Assert.That(posixProbeIdx, Is.GreaterThan(il2cppGuardIdx), "POSIX IL2CPP must probe via libc kill(pid, 0).");
+            Assert.That(managedFallbackIdx, Is.GreaterThan(posixProbeIdx), "Process.GetProcessById must only sit in the #else branch.");
+            StringAssert.Contains("/usr/lib/libSystem.dylib", source, "macOS IL2CPP P/Invoke should target libSystem.dylib directly.");
+            StringAssert.Contains("proc_pidinfo", source, "macOS IL2CPP should read process start time via proc_pidinfo.");
+        }
+
+        [Test]
+        public void ParseDarwinProcBsdInfoStartFileTimeUtc_DecodesValidLayoutAndRejectsInvalidBuffers()
+        {
+            byte[] buf = new byte[136];
+            ulong sec = 1735689600UL; // 2025-01-01T00:00:00Z
+            ulong usec = 123456UL;
+            Buffer.BlockCopy(BitConverter.GetBytes(sec), 0, buf, 120, 8);
+            Buffer.BlockCopy(BitConverter.GetBytes(usec), 0, buf, 128, 8);
+
+            long expected = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(123456L * 10L).ToFileTimeUtc();
+            Assert.That(CrashSentinel.ParseDarwinProcBsdInfoStartFileTimeUtc(buf, 136), Is.EqualTo(expected));
+            Assert.That(CrashSentinel.ParseDarwinProcBsdInfoStartFileTimeUtc(buf, 135), Is.EqualTo(0L));
+            Assert.That(CrashSentinel.ParseDarwinProcBsdInfoStartFileTimeUtc(null, 136), Is.EqualTo(0L));
+
+            Buffer.BlockCopy(BitConverter.GetBytes(1_000_000UL), 0, buf, 128, 8);
+            Assert.That(CrashSentinel.ParseDarwinProcBsdInfoStartFileTimeUtc(buf, 136), Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void Harvest_CleansUpAncientOrphanSentinelWhenStartTimeUnavailableAndPidRecycled()
+        {
+            string diagRoot = Path.Combine(tempDir, "diag-recycled");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-recycled")).FullName;
+            DateTime t1 = new DateTime(2025, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+
+            // Simulate a POSIX IL2CPP sentinel (processStartFileTimeUtc = 0) whose PID was later recycled by a live daemon.
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("Battle", "gameplay"),
+                "session-recycled-1", DefaultBuild(), (7001, 0L), LiveProbe, out _);
+            string oldSentinelPath = Path.Combine(diagRoot, "sentinels", "session-session-recycled-1.v1.json");
+            Assert.That(File.Exists(oldSentinelPath), Is.True);
+
+            // Within 1 day, a live PID probe keeps the sentinel untouched (fail-closed).
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddDays(1), new CrashSentinelContext("Start", "startup"),
+                "session-recycled-2", DefaultBuild(), (7002, 0L), LiveProbe, out _);
+            Assert.That(File.Exists(oldSentinelPath), Is.True);
+
+            // After >7 days without a heartbeat and without start-time identity, prune the orphaned sentinel cleanly.
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddDays(8), new CrashSentinelContext("Start", "startup"),
+                "session-recycled-3", DefaultBuild(), (7003, 0L), LiveProbe, out _);
+            Assert.That(File.Exists(oldSentinelPath), Is.False);
+            Assert.That(capture.Events, Is.Empty);
+        }
+
         private readonly struct SyntheticModule
         {
             public readonly ulong BaseAddress;

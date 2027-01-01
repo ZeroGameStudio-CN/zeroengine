@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -161,6 +162,208 @@ def _has_optional_define_constraint(definition):
     return any(_constraint_requires_custom_define(expr) for expr in constraints)
 
 
+_POSIX_IL2CPP_ENVS = (
+    ("OSX", {"ENABLE_IL2CPP": True, "UNITY_STANDALONE_OSX": True}),
+    ("Linux", {"ENABLE_IL2CPP": True, "UNITY_STANDALONE_LINUX": True}),
+    ("Android", {"ENABLE_IL2CPP": True, "UNITY_ANDROID": True}),
+    ("iOS", {"ENABLE_IL2CPP": True, "UNITY_IOS": True}),
+)
+_POSIX_IL2CPP_PROCESS_RE = re.compile(
+    r"\b(?:System\.Diagnostics\.)?Process\s*\.\s*(?:GetProcessById|Start|GetProcesses|GetProcessesByName)\s*\("
+    r"|\bnew\s+(?:System\.Diagnostics\.)?Process(?:\s*\(|\s*\{)"
+    r"|\bGetCurrentProcess\s*\(\s*\)\s*\.\s*(?:Handle|Modules)\b"
+    r"|\.(?:HasExited\b|WaitForExit\s*\()"
+)
+_IL2CPP_UNIMPLEMENTED_ICALL_RE = re.compile(
+    r"\b(?:System\.)?GC\s*\.\s*GetAllocatedBytesForCurrentThread\s*\("
+    r"|\b(?:System\.Threading\.)?Mutex\s*\.\s*(?:OpenExisting|TryOpenExisting)\s*\("
+    r"|\b(?:System\.Threading\.)?Interlocked\s*\.\s*MemoryBarrierProcessWide\s*\("
+    r"|\.(?:DuplicateAndClose|GetStackTraces)\s*\("
+)
+_CS_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_CS_LINE_COMMENT_OR_STRING_RE = re.compile(r'//[^\r\n]*|@"(?:""|[^"])*"|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'')
+_PP_DIRECTIVE_RE = re.compile(r"^\s*#\s*(if|elif|else|endif)\b(.*)$")
+_MACOS_MAX_MINOS = (12, 0)
+
+
+def _strip_cs_block_comments_preserve_lines(source):
+    return _CS_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), source)
+
+
+def _eval_pp_expr(expr, env):
+    cleaned = expr.split("//", 1)[0].strip()
+    parsed = _parse_define_constraint(cleaned)
+    if parsed is None:
+        return True  # fail-open on complex expressions (conservative)
+    return _eval_define_ast(parsed[0], env)
+
+
+def _iter_active_cs_lines(source, env):
+    """Yield (1-based line_no, code_without_strings_or_comments) active under env."""
+    stripped = _strip_cs_block_comments_preserve_lines(source)
+    stack = []  # list of [parent_active, branch_taken, current_active]
+    for line_no, raw_line in enumerate(stripped.splitlines(), 1):
+        m = _PP_DIRECTIVE_RE.match(raw_line)
+        if m:
+            kind, rest = m.group(1), m.group(2)
+            parent_active = stack[-1][2] if stack else True
+            if kind == "if":
+                cond = parent_active and _eval_pp_expr(rest, env)
+                stack.append([parent_active, cond, cond])
+            elif kind == "elif" and stack:
+                p_act, taken, _ = stack[-1]
+                cond = p_act and (not taken) and _eval_pp_expr(rest, env)
+                stack[-1][1] = taken or cond
+                stack[-1][2] = cond
+            elif kind == "else" and stack:
+                p_act, taken, _ = stack[-1]
+                cond = p_act and (not taken)
+                stack[-1][1] = True
+                stack[-1][2] = cond
+            elif kind == "endif" and stack:
+                stack.pop()
+            continue
+        if not stack or stack[-1][2]:
+            yield line_no, _CS_LINE_COMMENT_OR_STRING_RE.sub(" ", raw_line)
+
+
+def _find_posix_il2cpp_hazards(source):
+    """Return list of (code, detail) findings for unguarded POSIX IL2CPP Process or unimplemented icalls."""
+    hits = []
+    seen = set()
+    for target_name, env in _POSIX_IL2CPP_ENVS:
+        for line_no, code in _iter_active_cs_lines(source, env):
+            m = _POSIX_IL2CPP_PROCESS_RE.search(code)
+            if m and ("process", line_no) not in seen:
+                seen.add(("process", line_no))
+                hits.append((
+                    "runtime.posix-il2cpp-process",
+                    f"L{line_no} ({target_name} IL2CPP): '{m.group(0).strip()}' aborts in libil2cpp POSIX icalls (NativeMethods::GetExitCodeProcess/CloseProcess or CreateProcess_internal)",
+                ))
+            m2 = _IL2CPP_UNIMPLEMENTED_ICALL_RE.search(code)
+            if m2 and ("icall", line_no) not in seen:
+                seen.add(("icall", line_no))
+                hits.append((
+                    "runtime.il2cpp-unimplemented-icall",
+                    f"L{line_no} ({target_name} IL2CPP): '{m2.group(0).strip()}' hits IL2CPP_NOT_IMPLEMENTED_ICALL",
+                ))
+    return hits
+
+
+def _iter_macho_slices(data):
+    if len(data) < 32:
+        return ()
+    if struct.unpack_from(">I", data, 0)[0] != 0xCAFEBABE:
+        return (0,)
+    nfat = struct.unpack_from(">I", data, 4)[0]
+    if nfat > 32 or len(data) < 8 + nfat * 20:
+        return ()
+    slices = []
+    for i in range(nfat):
+        _, _, offset, size, _ = struct.unpack_from(">5I", data, 8 + i * 20)
+        if offset + 32 <= len(data) and size >= 32:
+            slices.append(offset)
+    return slices
+
+
+def _read_slice_macos_minos(data, off):
+    magic_le = struct.unpack_from("<I", data, off)[0]
+    header_specs = {
+        0xFEEDFACE: ("<", 28),
+        0xFEEDFACF: ("<", 32),
+        0xCEFAEDFE: (">", 28),
+        0xCFFAEDFE: (">", 32),
+    }
+    spec = header_specs.get(magic_le)
+    if spec is None or off + spec[1] > len(data):
+        return ()
+    endian, hdr_size = spec
+    cputype, _, _, ncmds, _, _ = struct.unpack_from(endian + "6I", data, off + 4)
+    arch = {0x0100000C: "arm64", 0x01000007: "x86_64"}.get(cputype, hex(cputype))
+    pos = off + hdr_size
+    results = []
+    for _ in range(ncmds):
+        if pos + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from(endian + "2I", data, pos)
+        if cmdsize < 8 or pos + cmdsize > len(data):
+            break
+        if cmd == 0x32 and cmdsize >= 20:
+            plat, minos = struct.unpack_from(endian + "2I", data, pos + 8)
+            if plat == 1:
+                results.append((arch, (minos >> 16, (minos >> 8) & 0xFF, minos & 0xFF)))
+        elif cmd == 0x24 and cmdsize >= 16:
+            ver = struct.unpack_from(endian + "I", data, pos + 8)[0]
+            results.append((arch, (ver >> 16, (ver >> 8) & 0xFF, ver & 0xFF)))
+        pos += cmdsize
+    return results
+
+
+def _inspect_macho_macos_minos(data):
+    """Return list of (arch, (major, minor, patch)) for macOS slices inside a Mach-O or Fat binary."""
+    out = []
+    for off in _iter_macho_slices(data):
+        out.extend(_read_slice_macos_minos(data, off))
+    return out
+
+
+_MACHO_MAGICS = (b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")
+_NON_BINARY_PLUGIN_EXTS = frozenset({
+    ".meta", ".cs", ".mm", ".m", ".h", ".c", ".cpp", ".java", ".plist", ".txt", ".md", ".json",
+})
+
+
+def _audit_macho_plugin_file(root, name, path, finding):
+    try:
+        with path.open("rb") as fh:
+            if fh.read(4) not in _MACHO_MAGICS:
+                return
+        raw = path.read_bytes()
+    except OSError:
+        return
+    slices = _inspect_macho_macos_minos(raw)
+    if not slices:
+        return
+    rel = path.relative_to(root).as_posix()
+    archs = set()
+    for arch, (maj, mino, patch) in slices:
+        archs.add(arch)
+        if (maj, mino) > _MACOS_MAX_MINOS:
+            finding(
+                "plugin.macos-minos",
+                name,
+                rel,
+                f"{arch} slice requires macOS {maj}.{mino}.{patch} (> {_MACOS_MAX_MINOS[0]}.{_MACOS_MAX_MINOS[1]} Unity 6 baseline)",
+            )
+    if "arm64" not in archs:
+        finding(
+            "plugin.macos-missing-arm64",
+            name,
+            rel,
+            f"macOS plugin lacks arm64 slice (found: {sorted(archs)}); rebuild universal x86_64 + arm64",
+        )
+
+
+def _audit_package_il2cpp_and_macos_plugins(root, name, manifest, pkg_dir, files, finding):
+    json_call_sites = []
+    for path in files:
+        parts = path.relative_to(pkg_dir).parts
+        if path.suffix == ".cs" and parts and parts[0] in ("Runtime", "Editor") and "Tests" not in parts:
+            code = path.read_text(encoding="utf-8-sig")
+            if any(re.search(r"\bJsonUtility\.(?:ToJson|FromJson|FromJsonOverwrite)\b", line)
+                   and not line.lstrip().startswith("//") for line in code.splitlines()):
+                json_call_sites.append(path.relative_to(root).as_posix())
+            if parts[0] == "Runtime" and "Editor" not in parts and "Samples~" not in parts:
+                for code_id, detail in _find_posix_il2cpp_hazards(code):
+                    finding(code_id, name, path.relative_to(root).as_posix(), detail)
+            continue
+        if "Plugins" not in parts or path.suffix.lower() in _NON_BINARY_PLUGIN_EXTS:
+            continue
+        _audit_macho_plugin_file(root, name, path, finding)
+    if json_call_sites and "com.unity.modules.jsonserialize" not in manifest.get("dependencies", {}):
+        finding("dependency.jsonserialize", name, f"{name}/package.json", json_call_sites)
+
+
 def all_dependency_closure(seed_names, packages):
     found = set()
     pending = list(seed_names)
@@ -240,17 +443,7 @@ def inspect(root):
             if not target.is_relative_to(manifest_path.parent.resolve()) or not target.is_dir():
                 finding("sample.path", name, packages[name]["path"], sample["path"])
 
-        json_call_sites = []
-        for source in files:
-            parts = source.relative_to(manifest_path.parent).parts
-            if source.suffix != ".cs" or not parts or parts[0] not in ("Runtime", "Editor") or "Tests" in parts:
-                continue
-            code = source.read_text(encoding="utf-8-sig")
-            if any(re.search(r"\bJsonUtility\.(?:ToJson|FromJson|FromJsonOverwrite)\b", line)
-                   and not line.lstrip().startswith("//") for line in code.splitlines()):
-                json_call_sites.append(source.relative_to(root).as_posix())
-        if json_call_sites and "com.unity.modules.jsonserialize" not in manifest.get("dependencies", {}):
-            finding("dependency.jsonserialize", name, packages[name]["path"], json_call_sites)
+        _audit_package_il2cpp_and_macos_plugins(root, name, manifest, manifest_path.parent, files, finding)
 
         for path in files:
             relative = path.relative_to(root).as_posix()

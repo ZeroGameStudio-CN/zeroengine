@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -199,17 +200,10 @@ namespace ZGS.Analytics
 
                     CrashSentinelProcessLiveness liveness = livenessProbe(
                         previous.pid, previous.processStartFileTimeUtc, currentPid, currentStartFileTimeUtc);
-                    if (liveness == CrashSentinelProcessLiveness.Live)
+                    if (liveness != CrashSentinelProcessLiveness.ConfirmedExited)
                     {
                         anyUncertainContender = true;
-                        continue;
-                    }
-
-                    if (liveness == CrashSentinelProcessLiveness.Unknown)
-                    {
-                        anyUncertainContender = true;
-                        if (IsAncientOrphanSentinel(previous, nowUtcMs))
-                            TryDeleteFileQuietly(file);
+                        TryPruneAncientOrphanSentinel(file, previous, liveness, nowUtcMs);
                         continue;
                     }
 
@@ -786,6 +780,18 @@ namespace ZGS.Analytics
             }
         }
 
+        private static void TryPruneAncientOrphanSentinel(
+            string file,
+            SessionSentinelRecord previous,
+            CrashSentinelProcessLiveness liveness,
+            long nowUtcMs)
+        {
+            bool canPrune = liveness == CrashSentinelProcessLiveness.Unknown ||
+                            (liveness == CrashSentinelProcessLiveness.Live && previous.processStartFileTimeUtc <= 0);
+            if (canPrune && IsAncientOrphanSentinel(previous, nowUtcMs))
+                TryDeleteFileQuietly(file);
+        }
+
         private static bool IsAncientOrphanSentinel(SessionSentinelRecord previous, long nowUtcMs)
         {
             long referenceMs = ResolveReferenceUtcMs(previous, nowUtcMs);
@@ -858,8 +864,15 @@ namespace ZGS.Analytics
         {
             try
             {
+#if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
+                int pid = posix_getpid();
+                return (pid, ReadDarwinProcessStartTimeUtc(pid));
+#elif ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_LINUX || UNITY_ANDROID)
+                return (posix_getpid(), 0L);
+#else
                 using var current = Process.GetCurrentProcess();
                 return (current.Id, ReadProcessStartTime(current));
+#endif
             }
             catch
             {
@@ -869,9 +882,110 @@ namespace ZGS.Analytics
 
         public static long ReadProcessStartTime(Process process)
         {
+#if ENABLE_IL2CPP && !UNITY_EDITOR && !UNITY_STANDALONE_WIN
+            return 0L;
+#else
             try { return process.StartTime.ToUniversalTime().ToFileTimeUtc(); }
             catch (Exception) { return 0; }
+#endif
         }
+
+        private const int PosixEsrch = 3;
+        private const int DarwinProcPidTbsdInfo = 3;
+        private const int DarwinProcBsdInfoSize = 136;
+        private const int DarwinStartSecOffset = 120;
+        private const int DarwinStartUsecOffset = 128;
+        private const long UnixEpochFileTimeUtc = 116444736000000000L;
+        private const ulong MaxReasonableUnixSeconds = 4_102_444_800UL; // 2100-01-01T00:00:00Z
+
+        internal static long ParseDarwinProcBsdInfoStartFileTimeUtc(byte[] buffer, int bytesReturned)
+        {
+            if (buffer == null || bytesReturned < DarwinProcBsdInfoSize || buffer.Length < DarwinProcBsdInfoSize)
+                return 0L;
+
+            ulong sec = BitConverter.ToUInt64(buffer, DarwinStartSecOffset);
+            ulong usec = BitConverter.ToUInt64(buffer, DarwinStartUsecOffset);
+            if (sec == 0UL || sec > MaxReasonableUnixSeconds || usec >= 1_000_000UL)
+                return 0L;
+
+            long unixTicks = (long)sec * TimeSpan.TicksPerSecond + (long)usec * 10L;
+            return UnixEpochFileTimeUtc + unixTicks;
+        }
+
+        internal static CrashSentinelProcessLiveness ClassifyPosixKillZeroResult(int killResult, int errnoValue)
+        {
+            if (killResult == 0)
+                return CrashSentinelProcessLiveness.Live;
+
+            if (errnoValue == PosixEsrch)
+                return CrashSentinelProcessLiveness.ConfirmedExited;
+
+            // EPERM (1, another UID / sandbox restriction) or any unexpected errno fails closed as Unknown,
+            // matching Windows Win32Exception / UnauthorizedAccessException semantics.
+            return CrashSentinelProcessLiveness.Unknown;
+        }
+
+#if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
+        private const string PosixLibName = "/usr/lib/libSystem.dylib";
+#elif ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_LINUX || UNITY_ANDROID)
+        private const string PosixLibName = "libc";
+#endif
+
+#if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
+        private static long ReadDarwinProcessStartTimeUtc(int pid)
+        {
+            if (pid <= 0)
+                return 0L;
+
+            try
+            {
+                byte[] buffer = new byte[DarwinProcBsdInfoSize];
+                int rc = darwin_proc_pidinfo(pid, DarwinProcPidTbsdInfo, 0UL, buffer, buffer.Length);
+                return ParseDarwinProcBsdInfoStartFileTimeUtc(buffer, rc);
+            }
+            catch
+            {
+                return 0L;
+            }
+        }
+
+        [DllImport(PosixLibName, EntryPoint = "proc_pidinfo")]
+        private static extern int darwin_proc_pidinfo(int pid, int flavor, ulong arg, [Out] byte[] buffer, int bufferSize);
+#endif
+
+#if ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_ANDROID)
+        private static CrashSentinelProcessLiveness ProbePosixProcessLiveness(int pid, long previousStartFileTimeUtc)
+        {
+            if (pid <= 0)
+                return CrashSentinelProcessLiveness.Unknown;
+
+            try
+            {
+                int rc = posix_kill(pid, 0);
+                int err = rc == 0 ? 0 : Marshal.GetLastWin32Error();
+                CrashSentinelProcessLiveness liveness = ClassifyPosixKillZeroResult(rc, err);
+#if UNITY_STANDALONE_OSX
+                if (liveness == CrashSentinelProcessLiveness.Live && previousStartFileTimeUtc > 0)
+                {
+                    long actualStart = ReadDarwinProcessStartTimeUtc(pid);
+                    if (actualStart > 0 && actualStart != previousStartFileTimeUtc)
+                        return CrashSentinelProcessLiveness.ConfirmedExited;
+                }
+#endif
+                return liveness;
+            }
+            catch
+            {
+                return CrashSentinelProcessLiveness.Unknown;
+            }
+        }
+
+        [DllImport(PosixLibName, EntryPoint = "getpid")]
+        private static extern int posix_getpid();
+
+        [DllImport(PosixLibName, EntryPoint = "kill", SetLastError = true)]
+        private static extern int posix_kill(int pid, int sig);
+#endif
 
         public static CrashSentinelProcessLiveness ProbeProcessLiveness(
             int previousPid,
@@ -894,8 +1008,19 @@ namespace ZGS.Analytics
                 return CrashSentinelProcessLiveness.Live;
             }
 
-#if UNITY_IOS && !UNITY_EDITOR
-            // IL2CPP aborts when HasExited probes another process on iOS.
+#if ENABLE_IL2CPP && !UNITY_EDITOR && !UNITY_STANDALONE_WIN
+#if UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_ANDROID
+            // On POSIX IL2CPP, Process.HasExited and Process.Dispose invoke unimplemented icalls
+            // (NativeMethods::GetExitCodeProcess / CloseProcess) that trap via IL2CPP_UNREACHABLE
+            // (SIGTRAP / brk #0x1), bypassing managed try/catch. Probe via POSIX libc kill(pid, 0)
+            // and Darwin proc_pidinfo start-time identity.
+            return ProbePosixProcessLiveness(previousPid, previousStartFileTimeUtc);
+#else
+            // iOS sandbox and other non-Windows IL2CPP targets must never invoke Process.GetProcessById/HasExited.
+            return CrashSentinelProcessLiveness.Unknown;
+#endif
+#elif UNITY_IOS && !UNITY_EDITOR
+            // Never probe other processes on iOS regardless of scripting backend.
             return CrashSentinelProcessLiveness.Unknown;
 #else
             try

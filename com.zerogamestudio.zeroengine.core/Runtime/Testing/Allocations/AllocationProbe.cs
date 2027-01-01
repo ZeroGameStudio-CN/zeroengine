@@ -213,6 +213,13 @@ namespace ZeroEngine.Testing.Allocations
 
         private static AllocationCalibration CalibrateWithThreadCounter()
         {
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            return new AllocationCalibration(
+                AllocationCalibrationStatus.Failed,
+                usedProfilerRecorder: false,
+                0, 0, 0, 0,
+                "GC.GetAllocatedBytesForCurrentThread() is not implemented on IL2CPP.");
+#else
             NoOpAction();
             PositiveSingleAction();
             PositiveDoubleAction();
@@ -224,6 +231,7 @@ namespace ZeroEngine.Testing.Allocations
             long negative = MeasureWithThreadCounter(NegativeControlAction);
 
             return EvaluateCalibration(false, baseline, single, doubled, negative);
+#endif
         }
 
         private static AllocationCalibration EvaluateCalibration(
@@ -319,10 +327,14 @@ namespace ZeroEngine.Testing.Allocations
 
         private static long MeasureWithThreadCounter(Action action)
         {
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            throw new NotSupportedException("GC.GetAllocatedBytesForCurrentThread() is not implemented on IL2CPP.");
+#else
             long before = GC.GetAllocatedBytesForCurrentThread();
             action();
             long after = GC.GetAllocatedBytesForCurrentThread();
             return after - before;
+#endif
         }
 
         private static void AllocateCalibrationChunks(int count)

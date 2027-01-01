@@ -678,9 +678,63 @@ namespace ZeroEngine.Feedback.Tests.Editor
             Assert.GreaterOrEqual(archCount, 2u);
             var cpuTypes = new HashSet<uint>();
             for (uint i = 0; i < archCount; i++)
+            {
                 cpuTypes.Add(ReadBigEndianUInt32(header, (int)(8 + i * 20)));
+                int sliceOffset = (int)ReadBigEndianUInt32(header, (int)(8 + i * 20 + 8));
+                AssertMacOsSliceMinVersionAtMost(header, sliceOffset, 12, 0, "ZEFeedbackMacPicker");
+            }
             CollectionAssert.Contains(cpuTypes, 0x01000007u, "Missing x86_64 slice.");
             CollectionAssert.Contains(cpuTypes, 0x0100000Cu, "Missing arm64 slice.");
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_GuardsLinuxProcessSpawningAgainstIl2Cpp()
+        {
+            var pkgInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(FeedbackPanel).Assembly);
+            Assert.IsNotNull(pkgInfo, "Could not resolve ZeroEngine.Feedback PackageInfo.");
+            string pickerSource = File.ReadAllText(Path.Combine(pkgInfo.resolvedPath, "Runtime", "FeedbackNativeAttachmentPicker.cs"));
+            StringAssert.Contains("#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR && !ENABLE_IL2CPP", pickerSource);
+            StringAssert.Contains("#elif UNITY_STANDALONE_LINUX && !ENABLE_IL2CPP", pickerSource);
+            StringAssert.DoesNotContain("#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR\r", pickerSource);
+            StringAssert.DoesNotContain("#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR\n", pickerSource);
+        }
+
+        private static void AssertMacOsSliceMinVersionAtMost(byte[] data, int sliceOffset, int maxMajor, int maxMinor, string label)
+        {
+            uint magic = BitConverter.ToUInt32(data, sliceOffset);
+            Assert.That(magic, Is.EqualTo(0xFEEDFACFu), $"{label} slice at {sliceOffset} must be 64-bit little-endian Mach-O.");
+            uint ncmds = BitConverter.ToUInt32(data, sliceOffset + 16);
+            int pos = sliceOffset + 32;
+            bool found = false;
+            for (uint c = 0; c < ncmds; c++)
+            {
+                uint cmd = BitConverter.ToUInt32(data, pos);
+                uint cmdSize = BitConverter.ToUInt32(data, pos + 4);
+                if (cmd == 0x32u) // LC_BUILD_VERSION
+                {
+                    uint platform = BitConverter.ToUInt32(data, pos + 8);
+                    uint minos = BitConverter.ToUInt32(data, pos + 12);
+                    if (platform == 1u) // PLATFORM_MACOS
+                    {
+                        int major = (int)(minos >> 16);
+                        int minor = (int)((minos >> 8) & 0xFF);
+                        Assert.That(major < maxMajor || (major == maxMajor && minor <= maxMinor), Is.True,
+                            $"{label} slice minos {major}.{minor} exceeds macOS {maxMajor}.{maxMinor}.");
+                        found = true;
+                    }
+                }
+                else if (cmd == 0x24u) // LC_VERSION_MIN_MACOSX
+                {
+                    uint ver = BitConverter.ToUInt32(data, pos + 8);
+                    int major = (int)(ver >> 16);
+                    int minor = (int)((ver >> 8) & 0xFF);
+                    Assert.That(major < maxMajor || (major == maxMajor && minor <= maxMinor), Is.True,
+                        $"{label} slice minos {major}.{minor} exceeds macOS {maxMajor}.{maxMinor}.");
+                    found = true;
+                }
+                pos += (int)cmdSize;
+            }
+            Assert.That(found, Is.True, $"{label} slice at {sliceOffset} is missing macOS deployment target load command.");
         }
 
         [Test]

@@ -17,7 +17,7 @@ namespace ZeroEngine.Feedback
     /// - Unity Editor: EditorUtility.OpenFilePanelWithFilters (png/jpg/jpeg).
     /// - Windows Standalone: Win32 comdlg32.dll GetOpenFileNameW (pointer-only IL2CPP-safe struct, multi-select).
     /// - macOS Standalone: Universal (arm64 + x86_64) AppKit NSOpenPanel bundle (ZEFeedbackMacPicker).
-    /// - Linux Standalone: Background zenity / kdialog process when available on PATH (no GTK ABI coupling).
+    /// - Linux Standalone (Mono): Background zenity / kdialog process when available on PATH (no GTK ABI coupling; IL2CPP yields to screenshot capture because Process.Start/HasExited/Dispose are unimplemented on POSIX IL2CPP).
     /// - Android: Permission-free system Photo Picker (ACTION_PICK_IMAGES) with ACTION_OPEN_DOCUMENT / ACTION_GET_CONTENT fallback.
     /// - iOS: Permission-free PHPickerViewController (iOS 14+) with HEIC/EXIF normalization into managed temp cache.
     /// Automatically yields to in-game screenshot capture on Steam Deck / Big Picture, headless/batchmode,
@@ -34,7 +34,7 @@ namespace ZeroEngine.Feedback
         private static readonly object PendingLock = new();
 #endif
 
-#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR && !ENABLE_IL2CPP
         private static bool _linuxToolProbed;
         private static string _cachedZenityPath;
         private static string _cachedKdialogPath;
@@ -64,14 +64,14 @@ namespace ZeroEngine.Feedback
 #endif
             }
 #endif
-#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR && !ENABLE_IL2CPP
             CancelActiveLinuxPick();
 #endif
         }
 
         internal static void CancelActivePendingPicks()
         {
-#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR && !ENABLE_IL2CPP
             CancelActiveLinuxPick();
 #endif
         }
@@ -94,7 +94,7 @@ namespace ZeroEngine.Feedback
                 return false;
 #if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX
             return !IsSteamDeckOrBigPicture();
-#elif UNITY_STANDALONE_LINUX
+#elif UNITY_STANDALONE_LINUX && !ENABLE_IL2CPP
             return !IsSteamDeckOrBigPicture() && HasLinuxDialogTool();
 #elif UNITY_ANDROID
             return true;
@@ -134,7 +134,7 @@ namespace ZeroEngine.Feedback
                 completed(FilterExistingPaths(OpenWindowsFilePanel(remainingSlots), remainingSlots));
 #elif UNITY_STANDALONE_OSX
                 completed(FilterExistingPaths(OpenMacFilePanel(remainingSlots), remainingSlots));
-#elif UNITY_STANDALONE_LINUX
+#elif UNITY_STANDALONE_LINUX && !ENABLE_IL2CPP
                 OpenLinuxFilePanelAsync(remainingSlots, completed);
 #elif UNITY_ANDROID
                 OpenAndroidPhotoPickerAsync(remainingSlots, completed);
@@ -472,7 +472,7 @@ namespace ZeroEngine.Feedback
         private static extern void ZEFeedbackMac_FreeString(IntPtr ptr);
 #endif
 
-#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR && !ENABLE_IL2CPP
         private static bool HasLinuxDialogTool()
         {
             if (!_linuxToolProbed)
