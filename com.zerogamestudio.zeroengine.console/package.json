@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.console",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "displayName": "ZeroEngine Console",
   "description": "Consolidated developer console suite: AI-friendly CLI/schema/snapshot protocol, fuzzy & Chinese completion, unified single-window uGUI Terminal/Quick/Commands visual studio with universal frosted backdrop blur, persistent history & pinned quick commands, Quantum adapter, and test session helpers.",
   "unity": "6000.6",

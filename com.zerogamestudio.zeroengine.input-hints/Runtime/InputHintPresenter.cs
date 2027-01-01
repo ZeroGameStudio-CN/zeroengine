@@ -54,6 +54,13 @@ namespace ZeroEngine.InputHints
         /// <summary>Resolves a binding path against the layout-matched device from the tracker (e.g. Keyboard even while Mouse is active).</summary>
         public static bool TryResolveBinding(string effectivePath, InputDevicePresentationTracker devices, out InputHintBinding binding)
         {
+            if (devices != null && TryInferPrimaryDeviceLayout(effectivePath, out string fastLayout))
+            {
+                var fastDevice = devices.ResolveDevice(fastLayout);
+                if (fastDevice != null && InputHintBinding.TryResolve(effectivePath, out binding, fastDevice))
+                    return true;
+            }
+
             if (!InputHintBinding.TryResolve(effectivePath, out binding))
                 return false;
 
@@ -68,6 +75,17 @@ namespace ZeroEngine.InputHints
             if (device != null && InputHintBinding.TryResolve(effectivePath, out var localized, device))
                 binding = localized;
             return true;
+        }
+
+        private static bool TryInferPrimaryDeviceLayout(string path, out string layout)
+        {
+            layout = null;
+            if (string.IsNullOrWhiteSpace(path) || path[0] != '<' || path.IndexOf('<', 1) >= 0)
+                return false;
+            if (path.StartsWith("<Keyboard>/", StringComparison.OrdinalIgnoreCase)) { layout = "Keyboard"; return true; }
+            if (path.StartsWith("<Mouse>/", StringComparison.OrdinalIgnoreCase)) { layout = "Mouse"; return true; }
+            if (path.StartsWith("<Gamepad>/", StringComparison.OrdinalIgnoreCase)) { layout = "Gamepad"; return true; }
+            return false;
         }
 
         public void Refresh()

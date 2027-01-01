@@ -46,6 +46,13 @@ namespace ZeroEngine.Console.UI
         private bool lastTitleBadgeNarrow;
         private string lastTitleBadgeText = string.Empty;
         private Color lastTitleBadgeColor;
+        private bool chromeLayoutInitialized;
+        private float lastChromeWidth;
+        private float lastChromeHeight;
+        private ConsoleViewMode lastChromeViewMode;
+        private bool lastChromeSearchVisible;
+        private bool lastChromeSearchRowYielded;
+        private bool lastChromeHasSearchRow;
         internal float? TestKeyboardHeightOverride;
         private RectTransform actionHint, actionHintTarget;
         private Text actionHintLabel;
@@ -359,6 +366,7 @@ namespace ZeroEngine.Console.UI
             lastTitleBadgeNarrow = false;
             lastTitleBadgeText = string.Empty;
             lastTitleBadgeColor = default;
+            chromeLayoutInitialized = false;
             viewCanvas = null;
             viewScaler = null;
             commandHint = null;
@@ -385,16 +393,38 @@ namespace ZeroEngine.Console.UI
             if (panel.localScale != localScale) panel.localScale = localScale;
             float keyboard = ResolveSoftKeyboardHeight(touch);
             ComputePanelGeometry(area, scale, keyboard, touch, out Vector2 size, out Vector2 position);
-            if (resizeGrip) resizeGrip.gameObject.SetActive(!touch && !isMaximized);
+            bool showResizeGrip = !touch && !isMaximized;
+            if (resizeGrip && resizeGrip.gameObject.activeSelf != showResizeGrip) resizeGrip.gameObject.SetActive(showResizeGrip);
             if (panel.anchoredPosition != position) panel.anchoredPosition = position;
             bool sizeChanged = panel.sizeDelta != size;
             if (sizeChanged) panel.sizeDelta = size;
             UpdateBackdropUv(area);
-            LayoutModeSwitcher(size.x);
-            LayoutToolbar(size.x, size.y);
+            SyncChromeLayoutIfNeeded(size.x, size.y, force || sizeChanged);
             RefreshTitleBadge();
             if (!IsOpen || !view || !panel || (!sizeChanged && !force)) return;
             ApplyPostLayoutForCurrentMode(size.x, size.y);
+        }
+
+        private void SyncChromeLayoutIfNeeded(float panelWidth, float panelHeight, bool force)
+        {
+            bool hasSearchRow = (bool)searchRow;
+            if (!force && chromeLayoutInitialized &&
+                lastChromeWidth == panelWidth &&
+                lastChromeHeight == panelHeight &&
+                lastChromeViewMode == viewMode &&
+                lastChromeSearchVisible == searchVisible &&
+                lastChromeSearchRowYielded == searchRowYielded &&
+                lastChromeHasSearchRow == hasSearchRow)
+                return;
+            LayoutModeSwitcher(panelWidth);
+            LayoutToolbar(panelWidth, panelHeight);
+            chromeLayoutInitialized = true;
+            lastChromeWidth = panelWidth;
+            lastChromeHeight = panelHeight;
+            lastChromeViewMode = viewMode;
+            lastChromeSearchVisible = searchVisible;
+            lastChromeSearchRowYielded = searchRowYielded;
+            lastChromeHasSearchRow = (bool)searchRow;
         }
 
         private void UpdateCanvasScalerIfNeeded(bool force, bool touch, bool landscape)

@@ -70,6 +70,9 @@ namespace ZeroEngine.Localization
             }
         }
 
+        private static readonly Func<LocalizedLocaleValue[], int, KeyValuePair<string, string>> ValuePairSelector =
+            (values, index) => new KeyValuePair<string, string>(values[index].Locale, values[index].Value);
+
         private InMemoryLocalizationTable EnsureIndex()
         {
             if (_index != null) return _index;
@@ -80,9 +83,8 @@ namespace ZeroEngine.Localization
                 {
                     var e = _entries[i];
                     if (string.IsNullOrEmpty(e.Key)) continue;
-                    var map = new Dictionary<string, string>(e.Values.Length, StringComparer.OrdinalIgnoreCase);
-                    for (int v = 0; v < e.Values.Length; v++) { string l = LocaleId.Normalize(e.Values[v].Locale); if (l.Length > 0) map[l] = e.Values[v].Value ?? ""; }
-                    recs.Add(new LocalizationEntryRecord(e.Key, map, e.Notes));
+                    var values = e.Values;
+                    recs.Add(LocalizationEntryRecord.Create(e.Key, values.Length, values, ValuePairSelector, e.Notes));
                 }
             }
             return _index = new InMemoryLocalizationTable(TableId, _locales, recs, _fallbackLocale);

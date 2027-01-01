@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -11,10 +12,26 @@ namespace ZeroEngine.Localization
     /// <summary>Canonical BCP-47 locale identifier with strict Hans/Hant script separation.</summary>
     public readonly struct LocaleId : IEquatable<LocaleId>
     {
+        private const int MaxNormalizedCacheEntries = 256;
+        private static readonly char[] DashSeparator = { '-' };
+        private static readonly ConcurrentDictionary<string, LocaleId> NormalizedCache =
+            new ConcurrentDictionary<string, LocaleId>(StringComparer.Ordinal);
+
         public LocaleId(string rawCode)
         {
+            if (string.IsNullOrEmpty(rawCode))
+            {
+                CanonicalCode = ""; Language = ""; Script = LocaleScript.Unknown; Region = "";
+                return;
+            }
+            if (NormalizedCache.TryGetValue(rawCode, out var cached))
+            {
+                CanonicalCode = cached.CanonicalCode; Language = cached.Language; Script = cached.Script; Region = cached.Region;
+                return;
+            }
             CanonicalCode = NormalizeTag(rawCode, out string lang, out LocaleScript script, out string region);
             Language = lang; Script = script; Region = region;
+            if (NormalizedCache.Count < MaxNormalizedCacheEntries) NormalizedCache.TryAdd(rawCode, this);
         }
 
         public string CanonicalCode { get; }
@@ -22,7 +39,11 @@ namespace ZeroEngine.Localization
         public LocaleScript Script { get; }
         public string Region { get; }
         public bool IsValid => !string.IsNullOrEmpty(CanonicalCode);
-        public static string Normalize(string rawCode) => new LocaleId(rawCode).CanonicalCode;
+        public static string Normalize(string rawCode)
+        {
+            if (string.IsNullOrEmpty(rawCode)) return "";
+            return NormalizedCache.TryGetValue(rawCode, out var cached) ? cached.CanonicalCode : new LocaleId(rawCode).CanonicalCode;
+        }
 
         public bool IsScriptCompatibleWith(LocaleId other) =>
             IsValid && other.IsValid && string.Equals(Language, other.Language, StringComparison.OrdinalIgnoreCase) &&
@@ -39,7 +60,7 @@ namespace ZeroEngine.Localization
         {
             lang = ""; script = LocaleScript.Unknown; region = "";
             if (string.IsNullOrWhiteSpace(raw)) return "";
-            string[] parts = raw.Trim().Replace('_', '-').Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] parts = raw.Trim().Replace('_', '-').Split(DashSeparator, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) return "";
 
             lang = parts[0].ToLowerInvariant();
@@ -152,9 +173,13 @@ namespace ZeroEngine.Localization
         {
             profile = null;
             if (string.IsNullOrWhiteSpace(code)) return false;
-            string t = code.Trim(), n = LocaleId.Normalize(t);
-            return _byCode.TryGetValue(t, out profile) || (_aliases.TryGetValue(t, out string m) && _byCode.TryGetValue(m, out profile))
-                || _byCode.TryGetValue(n, out profile) || (_aliases.TryGetValue(n, out m) && _byCode.TryGetValue(m, out profile));
+            if (_byCode.TryGetValue(code, out profile) || (_aliases.TryGetValue(code, out string m) && _byCode.TryGetValue(m, out profile)))
+                return true;
+            string t = code.Trim();
+            if (!ReferenceEquals(t, code) && (_byCode.TryGetValue(t, out profile) || (_aliases.TryGetValue(t, out m) && _byCode.TryGetValue(m, out profile))))
+                return true;
+            string n = LocaleId.Normalize(t);
+            return _byCode.TryGetValue(n, out profile) || (_aliases.TryGetValue(n, out m) && _byCode.TryGetValue(m, out profile));
         }
 
         public LocaleProfile GetProfileOrDefault(string code, string fallback = "en-US") =>

@@ -273,5 +273,41 @@ namespace ZeroEngine.InputHints.Tests
                 Object.DestroyImmediate(ev.gameObject);
             }
         }
+
+        [Test]
+        public void BindingResolutionCache_PreservesExactOutputAndInvalidatesOnDeviceChange()
+        {
+            var keyboard = NativeInput.AddDevice<Keyboard>();
+            var gamepad = NativeInput.AddDevice<Gamepad>();
+            try
+            {
+                var tracker = new InputDevicePresentationTracker();
+                tracker.RecordIntent(keyboard);
+
+                Assert.That(InputHintBinding.TryResolve("<Keyboard>/leftShift", out var first, keyboard), Is.True);
+                Assert.That(InputHintBinding.TryResolve("<Keyboard>/leftShift", out var second, keyboard), Is.True);
+                Assert.That(second.ControlId, Is.EqualTo(first.ControlId));
+                Assert.That(second.DisplayName, Is.EqualTo(first.DisplayName));
+                Assert.That(second.Label, Is.EqualTo("SHIFT"));
+
+                Assert.That(InputHintPresenter.TryResolveBinding("<Keyboard>/a", tracker, out var fastKb), Is.True);
+                Assert.That(InputHintBinding.TryResolve("<Keyboard>/a", out var directKb, keyboard), Is.True);
+                Assert.That(fastKb.ControlId, Is.EqualTo(directKb.ControlId));
+                Assert.That(fastKb.Label, Is.EqualTo(directKb.Label));
+
+                Assert.That(InputHintPresenter.TryResolveBinding("<Gamepad>/buttonSouth", tracker, out var padBind), Is.True);
+                Assert.That(padBind.ControlId, Is.EqualTo("Gamepad/buttonSouth"));
+                Assert.That(InputHintBinding.TryResolve("", out _, keyboard), Is.False);
+            }
+            finally
+            {
+                NativeInput.RemoveDevice(gamepad);
+                NativeInput.RemoveDevice(keyboard);
+            }
+
+            // Cache must remain coherent after device removal.
+            Assert.That(InputHintBinding.TryResolve("<Keyboard>/leftShift", out var afterRemoval), Is.True);
+            Assert.That(afterRemoval.Label, Is.EqualTo("SHIFT"));
+        }
     }
 }

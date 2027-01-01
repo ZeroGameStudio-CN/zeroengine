@@ -936,6 +936,44 @@ namespace ZeroEngine.Console.UI.Tests
             finally { module?.Dispose(); Object.DestroyImmediate(root); }
         }
 
+        [UnityTest]
+        public IEnumerator ChromeLayoutDirtyGuard_UpdatesOnResizeModeSwitchAndViewRelease()
+        {
+            var root = new GameObject("Chrome layout dirty guard");
+            try
+            {
+                root.AddComponent<ConsoleHost>();
+                var view = root.AddComponent<NativeConsole>();
+                view.ReleaseViewOnClose = true;
+                view.PreferredSize = new Vector2(820f, 480f);
+                view.Open();
+                yield return null;
+                yield return null;
+
+                var clearBtn = Button(view, "清空");
+                var modeSwitcher = view.GetComponentsInChildren<RectTransform>(true)
+                    .Single(rt => rt.gameObject.name == "ModeSwitcher");
+                Assert.That(clearBtn.gameObject.activeSelf, Is.True);
+                float wideSwitcherLeft = modeSwitcher.offsetMin.x;
+
+                view.PreferredSize = new Vector2(460f, 480f);
+                yield return null;
+                Assert.That(modeSwitcher.offsetMin.x, Is.LessThan(wideSwitcherLeft));
+
+                view.SetViewMode(ConsoleViewMode.Quick);
+                yield return null;
+                Assert.That(clearBtn.gameObject.activeSelf, Is.False);
+
+                view.Close();
+                yield return null;
+                view.PreferredSize = new Vector2(820f, 480f);
+                view.Open(ConsoleViewMode.Terminal);
+                yield return null;
+                Assert.That(Button(view, "清空").gameObject.activeSelf, Is.True);
+            }
+            finally { Object.DestroyImmediate(root); }
+        }
+
         private static UnityEngine.UI.Button Button(NativeConsole view, string name) =>
             view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(button => button.gameObject.name == name);
 

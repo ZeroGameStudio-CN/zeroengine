@@ -30,16 +30,41 @@ namespace ZeroEngine.Localization
 
     public sealed class LocalizationEntryRecord
     {
-        private readonly Dictionary<string, string> _values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _values;
         public LocalizationEntryRecord(string key, IReadOnlyDictionary<string, string> valuesByLocale, string notes = null)
         {
             Key = (key ?? "").Trim(); Notes = notes ?? "";
+            _values = new Dictionary<string, string>(valuesByLocale != null ? valuesByLocale.Count : 0, StringComparer.OrdinalIgnoreCase);
             if (valuesByLocale != null) foreach (var p in valuesByLocale) { string l = LocaleId.Normalize(p.Key); if (l.Length > 0) _values[l] = p.Value ?? ""; }
+        }
+        private LocalizationEntryRecord(string key, Dictionary<string, string> ownedValues, string notes)
+        {
+            Key = key; Notes = notes; _values = ownedValues;
+        }
+        public static LocalizationEntryRecord Create<TState>(string key, int valueCount, TState state, Func<TState, int, KeyValuePair<string, string>> valueAt, string notes = null)
+        {
+            int count = valueCount > 0 && valueAt != null ? valueCount : 0;
+            var values = new Dictionary<string, string>(count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < count; i++)
+            {
+                var pair = valueAt(state, i);
+                string l = LocaleId.Normalize(pair.Key);
+                if (l.Length > 0) values[l] = pair.Value ?? "";
+            }
+            return new LocalizationEntryRecord((key ?? "").Trim(), values, notes ?? "");
         }
         public string Key { get; }
         public string Notes { get; }
         public IReadOnlyDictionary<string, string> ValuesByLocale => _values;
-        public bool TryGetExact(string locale, out string value) { value = null; string l = LocaleId.Normalize(locale); return l.Length > 0 && _values.TryGetValue(l, out value); }
+        internal Dictionary<string, string> InternalValues => _values;
+        public bool TryGetExact(string locale, out string value)
+        {
+            value = null;
+            if (string.IsNullOrEmpty(locale)) return false;
+            if (_values.TryGetValue(locale, out value)) return true;
+            string l = LocaleId.Normalize(locale);
+            return l.Length > 0 && _values.TryGetValue(l, out value);
+        }
     }
 
     public readonly struct DuplicateKeyRecord
@@ -56,16 +81,24 @@ namespace ZeroEngine.Localization
 
     public sealed class InMemoryLocalizationTable : ILocalizationTableSnapshot, ILocalizationDuplicateKeyProvider
     {
-        private readonly Dictionary<string, LocalizationEntryRecord> _entries = new Dictionary<string, LocalizationEntryRecord>(StringComparer.Ordinal);
+        private readonly Dictionary<string, LocalizationEntryRecord> _entries;
         private readonly string _fallback;
         private readonly LocaleRegistry _reg;
 
         public InMemoryLocalizationTable(string tableId, IEnumerable<string> locales, IEnumerable<LocalizationEntryRecord> entries, string fallbackLocale = "en-US", LocaleRegistry registry = null, IReadOnlyList<DuplicateKeyRecord> duplicateKeys = null)
         {
             TableId = (tableId ?? "").Trim(); _fallback = LocaleId.Normalize(fallbackLocale); _reg = registry ?? LocaleRegistry.Default;
+            int capacity = entries is ICollection<LocalizationEntryRecord> col ? col.Count
+                : entries is IReadOnlyCollection<LocalizationEntryRecord> rcol ? rcol.Count
+                : 0;
+            _entries = capacity > 0
+                ? new Dictionary<string, LocalizationEntryRecord>(capacity, StringComparer.Ordinal)
+                : new Dictionary<string, LocalizationEntryRecord>(StringComparer.Ordinal);
             var locList = new List<string>(); var locSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (locales != null) foreach (var l in locales) { string n = LocaleId.Normalize(l); if (n.Length > 0 && locSet.Add(n)) locList.Add(n); }
-            var keyList = new List<string>(); var dupes = new List<DuplicateKeyRecord>(); var firstRow = new Dictionary<string, int>(StringComparer.Ordinal);
+            var keyList = capacity > 0 ? new List<string>(capacity) : new List<string>();
+            var dupes = new List<DuplicateKeyRecord>();
+            var firstRow = capacity > 0 ? new Dictionary<string, int>(capacity, StringComparer.Ordinal) : new Dictionary<string, int>(StringComparer.Ordinal);
             int seq = 0;
             if (entries != null)
                 foreach (var e in entries)
@@ -74,7 +107,7 @@ namespace ZeroEngine.Localization
                     if (!firstRow.TryGetValue(e.Key, out int first)) { firstRow[e.Key] = seq; keyList.Add(e.Key); }
                     else if (duplicateKeys == null) dupes.Add(new DuplicateKeyRecord(e.Key, first, seq));
                     _entries[e.Key] = e;
-                    foreach (var p in e.ValuesByLocale) if (locSet.Add(p.Key)) locList.Add(p.Key);
+                    foreach (var p in e.InternalValues) if (locSet.Add(p.Key)) locList.Add(p.Key);
                 }
             Locales = locList.ToArray(); Keys = keyList.ToArray();
             DuplicateKeys = duplicateKeys != null ? duplicateKeys.ToArray() : dupes.ToArray();
@@ -163,6 +196,8 @@ namespace ZeroEngine.Localization
     /// <summary>Strict RFC-4180 CSV codec preserving real newlines, literal \n visibility, and duplicate-key line numbers.</summary>
     public static class LocalizationCsvCodec
     {
+        private static readonly char[] CsvQuoteChars = { ',', '"', '\r', '\n' };
+
         public static List<string[]> ParseRows(string csv)
         {
             var rows = new List<string[]>(); if (string.IsNullOrEmpty(csv)) return rows;
@@ -193,7 +228,7 @@ namespace ZeroEngine.Localization
                 {
                     if (c > 0) sb.Append(',');
                     string v = row[c] ?? "";
-                    if (v.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) sb.Append(v);
+                    if (v.IndexOfAny(CsvQuoteChars) < 0) sb.Append(v);
                     else sb.Append('"').Append(v.Replace("\"", "\"\"")).Append('"');
                 }
             }

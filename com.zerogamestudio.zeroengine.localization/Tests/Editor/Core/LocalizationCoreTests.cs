@@ -719,6 +719,38 @@ namespace ZeroEngine.Localization.Tests
             Assert.That(updated.TryGetExact("B4", "en-US", out string b4) && b4 == "HP +{0}", Is.True);
         }
 
+        [Test]
+        public void LocaleIdCacheAndTableFastPaths_PreserveExactSemanticsAcrossCanonicalAndAliasInputs()
+        {
+            Assert.That(LocaleId.Normalize(null), Is.EqualTo(""));
+            Assert.That(LocaleId.Normalize(""), Is.EqualTo(""));
+            Assert.That(LocaleId.Normalize("   "), Is.EqualTo(""));
+            Assert.That(LocaleId.Normalize("zh_Hant_HK"), Is.EqualTo("zh-HK"));
+            Assert.That(LocaleId.Normalize("zh_Hant_HK"), Is.EqualTo("zh-HK"));
+            Assert.That(LocaleId.Normalize("  zh-hans-cn "), Is.EqualTo("zh-CN"));
+            Assert.That(new LocaleId("zh_CN").Script, Is.EqualTo(LocaleScript.Hans));
+            Assert.That(new LocaleId("zh_TW").Script, Is.EqualTo(LocaleScript.Hant));
+
+            var reg = LocaleRegistry.Default;
+            Assert.That(reg.TryGetProfile("zh-CN", out var zhCn) && zhCn.CanonicalCode == "zh-CN", Is.True);
+            Assert.That(reg.TryGetProfile("  zh-CN  ", out var zhCnTrim) && ReferenceEquals(zhCnTrim, zhCn), Is.True);
+            Assert.That(reg.TryGetProfile("zh_Hans_CN", out var zhHans) && ReferenceEquals(zhHans, zhCn), Is.True);
+            Assert.That(reg.TryGetProfile("zh-Hant", out var zhTw) && zhTw.CanonicalCode == "zh-TW", Is.True);
+
+            var pairs = new[]
+            {
+                new KeyValuePair<string, string>("zh_Hans_CN", "你好"),
+                new KeyValuePair<string, string>("en-US", "Hello")
+            };
+            var rec = LocalizationEntryRecord.Create("Greeting", pairs.Length, pairs, (arr, idx) => arr[idx], "note");
+            var tbl = new InMemoryLocalizationTable("UI", new[] { "zh-CN", "en-US" }, new[] { rec });
+            Assert.That(tbl.TryGetExact("Greeting", "zh-CN", out string cn) && cn == "你好", Is.True);
+            Assert.That(tbl.TryGetExact("Greeting", "zh-cn", out string cnLower) && cnLower == "你好", Is.True);
+            Assert.That(tbl.TryGetExact("Greeting", "zh_Hans_CN", out string cnAlias) && cnAlias == "你好", Is.True);
+            Assert.That(tbl.TryGetExact("Greeting", "en_us", out string en) && en == "Hello", Is.True);
+            Assert.That(tbl.TryGetExact("Greeting", "", out _), Is.False);
+        }
+
         private sealed class FakeCustomRule : ILocalizationAuditRule
         {
             public string GateId => "gate.custom-test";
