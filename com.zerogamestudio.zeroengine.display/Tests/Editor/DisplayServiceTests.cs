@@ -219,6 +219,61 @@ namespace ZeroEngine.Display.Tests
             }
         }
 
+        [Test]
+        public void DisplayRuntimeHost_SceneAttachedClaimsInstance_AndOrphanSelfDestructsWithoutForwardingEvents()
+        {
+            var awake = typeof(DisplayRuntimeHost).GetMethod("Awake", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var update = typeof(DisplayRuntimeHost).GetMethod("Update", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var onFocus = typeof(DisplayRuntimeHost).GetMethod("OnApplicationFocus", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var onQuit = typeof(DisplayRuntimeHost).GetMethod("OnApplicationQuit", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(awake, Is.Not.Null);
+            Assert.That(update, Is.Not.Null);
+            Assert.That(onFocus, Is.Not.Null);
+            Assert.That(onQuit, Is.Not.Null);
+
+            DisplayRuntimeHost.ResetStaticStateForDomainReloadDisabled();
+            var backend = new FakePlatformDisplayBackend(DisplayPlatformFamily.Windows) { IsFocused = true };
+            var service = new DisplayService(DisplayPolicy.CreateDefault(), backend);
+            service.SetCursorConfinement(true);
+            Assert.That(backend.CursorLockState, Is.EqualTo(CursorLockMode.Confined));
+
+            var sharedGo = new GameObject("SharedSceneDisplayHost");
+            try
+            {
+                using (ServiceRegistry.OverrideForTests<IDisplayService>(service))
+                {
+                    var host = sharedGo.AddComponent<DisplayRuntimeHost>();
+                    awake.Invoke(host, null);
+                    Assert.That(DisplayRuntimeHost.Instance, Is.SameAs(host));
+
+                    // Scene-attached host survives Update() and keeps shared GameObject intact.
+                    update.Invoke(host, null);
+                    Assert.That(host != null, Is.True);
+                    Assert.That(sharedGo != null, Is.True);
+
+                    // Simulate Domain Reload clearing static _instance without re-running Awake on an orphan instance.
+                    var instanceField = typeof(DisplayRuntimeHost).GetField("_instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                    instanceField.SetValue(null, null);
+
+                    // Orphan must NOT forward Focus/Quit events before self-destructing.
+                    onFocus.Invoke(host, new object[] { false });
+                    Assert.That(backend.CursorLockState, Is.EqualTo(CursorLockMode.Confined));
+                    onQuit.Invoke(host, null);
+                    Assert.That(backend.CursorLockState, Is.EqualTo(CursorLockMode.Confined));
+
+                    // Orphan Update destroys only the unowned component, preserving the shared GameObject.
+                    update.Invoke(host, null);
+                    Assert.That(host == null, Is.True);
+                    Assert.That(sharedGo != null, Is.True);
+                }
+            }
+            finally
+            {
+                DisplayRuntimeHost.ResetStaticStateForDomainReloadDisabled();
+                if (sharedGo != null) UnityEngine.Object.DestroyImmediate(sharedGo);
+            }
+        }
+
         private sealed class DummyUnrelatedService { }
 
         private sealed class FakePlatformDisplayBackend : IPlatformDisplayBackend

@@ -258,5 +258,45 @@ namespace ZeroEngine.Tests.Editor.Tween
             Assert.Throws<AggregateException>(() => t2.Wait(TimeSpan.FromSeconds(1)));
             Assert.That(t2.IsCanceled, Is.True);
         }
+
+        [Test]
+        public void OrphanTweenDriver_UpdateDoesNotTickAndSelfDestructs_AndResetAllPurgesStrays()
+        {
+            var driverType = typeof(ZeroTweenScheduler).GetNestedType("ZeroTweenDriver", System.Reflection.BindingFlags.NonPublic);
+            Assert.That(driverType, Is.Not.Null);
+            var updateMethod = driverType.GetMethod("Update", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(updateMethod, Is.Not.Null);
+
+            int completed = 0;
+            // Use 0f duration so even Time.deltaTime == 0f in EditMode would complete if Tick() ran unguarded.
+            ZeroTween.Delay(0f, () => completed++);
+            var orphanGo = new GameObject("OrphanTweenDriverTest");
+            try
+            {
+                var orphan = orphanGo.AddComponent(driverType);
+                updateMethod.Invoke(orphan, null);
+                Assert.That(completed, Is.EqualTo(0));
+                Assert.That(ZeroTween.ActiveCount, Is.EqualTo(1));
+                Assert.That(orphanGo == null, Is.True);
+            }
+            finally
+            {
+                if (orphanGo != null)
+                    UnityEngine.Object.DestroyImmediate(orphanGo);
+            }
+
+            var strayGo = new GameObject("StrayTweenDriverTest");
+            try
+            {
+                strayGo.AddComponent(driverType);
+                ZeroTweenScheduler.ResetAll(destroyDriver: true);
+                Assert.That(strayGo == null, Is.True);
+            }
+            finally
+            {
+                if (strayGo != null)
+                    UnityEngine.Object.DestroyImmediate(strayGo);
+            }
+        }
     }
 }

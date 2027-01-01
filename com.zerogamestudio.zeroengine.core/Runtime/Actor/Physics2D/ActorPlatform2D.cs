@@ -40,14 +40,30 @@ namespace ZeroEngine.Actor.Physics2D
 
         public static int RegisteredCount => Riders.Count;
 
+        private bool ownsGameObject;
+
+        private static void DestroySchedulerTarget(ActorPlatformCarryScheduler2D target)
+        {
+            if (target == null) return;
+            UnityEngine.Object toDestroy = target.ownsGameObject ? (UnityEngine.Object)target.gameObject : target;
+            if (Application.isPlaying)
+                Destroy(toDestroy);
+            else
+                DestroyImmediate(toDestroy);
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
             Riders.Clear();
             PendingAdd.Clear();
             PendingRemove.Clear();
-            host = null;
             isStepping = false;
+            isQuitting = true;
+            var existing = host;
+            host = null;
+            if (existing != null)
+                DestroySchedulerTarget(existing);
             isQuitting = false;
         }
 
@@ -164,17 +180,18 @@ namespace ZeroEngine.Actor.Physics2D
             }
             var go = new GameObject("[ZeroEngine] ActorPlatformCarryScheduler2D")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild
             };
             DontDestroyOnLoad(go);
             host = go.AddComponent<ActorPlatformCarryScheduler2D>();
+            host.ownsGameObject = true;
         }
 
         private void Awake()
         {
             if (host != null && host && host != this)
             {
-                Destroy(this);
+                DestroySchedulerTarget(this);
                 return;
             }
             host = this;
@@ -182,7 +199,11 @@ namespace ZeroEngine.Actor.Physics2D
 
         private void FixedUpdate()
         {
-            if (host != this) return;
+            if (!ReferenceEquals(host, this))
+            {
+                DestroySchedulerTarget(this);
+                return;
+            }
             StepAll();
         }
 

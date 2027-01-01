@@ -22,7 +22,15 @@ namespace ZeroEngine.Feedback
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
         {
+            var existing = _instance;
             _instance = null;
+            if (existing != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(existing.gameObject);
+                else
+                    DestroyImmediate(existing.gameObject);
+            }
             _activeSubmissionCount = 0;
         }
 
@@ -50,7 +58,9 @@ namespace ZeroEngine.Feedback
 
             var go = new GameObject("ZeroEngine Feedback Submission Runner")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = Application.isPlaying
+                    ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
+                    : HideFlags.HideAndDontSave
             };
             if (Application.isPlaying)
                 DontDestroyOnLoad(go);

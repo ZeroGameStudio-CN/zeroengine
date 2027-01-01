@@ -126,6 +126,12 @@ namespace ZeroEngine.PlayerRouting.Unity
 
         internal static bool HasActiveInstance => _instance != null;
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            DestroyIfExists();
+        }
+
         internal static void EnsureRunning()
         {
             if (!Application.isPlaying || PlayerRoutingMainThreadDispatcher.IsShuttingDown || PlayerRoutingHub.IsAutomationIsolated)
@@ -139,7 +145,7 @@ namespace ZeroEngine.PlayerRouting.Unity
             }
 
             var host = new GameObject("[ZeroEngine.PlayerRouting.Lifecycle]");
-            host.hideFlags = HideFlags.HideAndDontSave;
+            host.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild;
             DontDestroyOnLoad(host);
             _instance = host.AddComponent<PlayerRoutingLifecycleObserver>();
         }
@@ -179,6 +185,12 @@ namespace ZeroEngine.PlayerRouting.Unity
 
         private void Update()
         {
+            if (!ReferenceEquals(_instance, this))
+            {
+                Destroy(gameObject);
+                return;
+            }
+
             double now = Time.realtimeSinceStartupAsDouble;
             if (now - _lastPollRealtime >= NetworkChangeDebounceState.ReachabilityPollIntervalSeconds)
             {

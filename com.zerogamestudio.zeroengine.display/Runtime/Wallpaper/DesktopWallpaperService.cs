@@ -70,13 +70,27 @@ namespace ZeroEngine.Wallpaper
     {
         private static WallpaperRuntimeHost _instance;
         private IDesktopWallpaperService _service;
+        private bool _ownsGameObject;
 
         public static WallpaperRuntimeHost Instance => _instance;
+
+        private static void DestroyHostTarget(WallpaperRuntimeHost target)
+        {
+            if (target == null) return;
+            UnityEngine.Object toDestroy = target._ownsGameObject ? (UnityEngine.Object)target.gameObject : target;
+            if (Application.isPlaying)
+                Destroy(toDestroy);
+            else
+                DestroyImmediate(toDestroy);
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         internal static void ResetStaticStateForDomainReloadDisabled()
         {
+            var existing = _instance;
             _instance = null;
+            if (existing != null)
+                DestroyHostTarget(existing);
         }
 
         public static WallpaperRuntimeHost EnsureCreated(IDesktopWallpaperService service)
@@ -91,11 +105,23 @@ namespace ZeroEngine.Wallpaper
             }
 
             var go = new GameObject("ZeroEngineWallpaperRuntimeHost");
-            go.hideFlags = HideFlags.HideAndDontSave;
+            go.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild;
             DontDestroyOnLoad(go);
             _instance = go.AddComponent<WallpaperRuntimeHost>();
+            _instance._ownsGameObject = true;
             _instance._service = service;
             return _instance;
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && !ReferenceEquals(_instance, this))
+            {
+                DestroyHostTarget(this);
+                return;
+            }
+
+            _instance = this;
         }
 
         private IDesktopWallpaperService ResolveService() =>
@@ -103,11 +129,18 @@ namespace ZeroEngine.Wallpaper
 
         private void Update()
         {
+            if (!ReferenceEquals(_instance, this))
+            {
+                DestroyHostTarget(this);
+                return;
+            }
+
             ResolveService()?.Tick();
         }
 
         private void OnApplicationQuit()
         {
+            if (!ReferenceEquals(_instance, this)) return;
             IDesktopWallpaperService svc = ResolveService();
             if (svc == null) return;
             svc.EndVisibilityMonitoring();

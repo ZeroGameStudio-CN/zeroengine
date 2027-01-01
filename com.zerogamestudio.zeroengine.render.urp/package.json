@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.render.urp",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "displayName": "ZeroEngine Render URP",
   "description": "URP rendering features, rim/silhouette/body visual passes, and world-shift transition presentation.",
   "unity": "6000.6",

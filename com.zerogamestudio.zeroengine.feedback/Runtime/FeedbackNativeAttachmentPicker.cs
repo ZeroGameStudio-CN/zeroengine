@@ -812,7 +812,15 @@ namespace ZeroEngine.Feedback
             while (Queue.TryDequeue(out _))
             {
             }
+            var existing = _instance;
             _instance = null;
+            if (existing != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(existing.gameObject);
+                else
+                    DestroyImmediate(existing.gameObject);
+            }
         }
 
         internal static void EnsureInitialized()
@@ -822,7 +830,9 @@ namespace ZeroEngine.Feedback
 
             var host = new GameObject("ZeroEngineFeedbackDispatcher")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = Application.isPlaying
+                    ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
+                    : HideFlags.HideAndDontSave
             };
             if (Application.isPlaying)
                 DontDestroyOnLoad(host);
@@ -837,6 +847,12 @@ namespace ZeroEngine.Feedback
 
         private void Update()
         {
+            if (!ReferenceEquals(_instance, this))
+            {
+                Destroy(gameObject);
+                return;
+            }
+
             while (Queue.TryDequeue(out Action action))
             {
                 try

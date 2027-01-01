@@ -49,7 +49,21 @@ namespace ZeroEngine.UI
 
         sealed class InlineChromePump : MonoBehaviour
         {
-            void LateUpdate() => FlushPending();
+            void LateUpdate()
+            {
+                if (!ReferenceEquals(pump, this))
+                {
+                    DestroyRuntimeObject(gameObject);
+                    return;
+                }
+                FlushPending();
+            }
+
+            void OnDestroy()
+            {
+                if (ReferenceEquals(pump, this))
+                    pump = null;
+            }
         }
 
         static readonly Dictionary<TMP_Text, InlineChromeBinding> activeBindings = new();
@@ -402,7 +416,7 @@ namespace ZeroEngine.UI
             if (pump || !Application.isPlaying) return;
             var go = new GameObject("ZeroEngine_InlineChromePump")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild
             };
             UnityEngine.Object.DontDestroyOnLoad(go);
             pump = go.AddComponent<InlineChromePump>();

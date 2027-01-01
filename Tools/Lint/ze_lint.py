@@ -9,6 +9,9 @@ Enforces:
    with actionable Fix instructions.
 3. editorconfig-ssot: validates root .editorconfig preserves *.Hot.cs zgs_hot_path = true and
    UAC2000-UAC2015 = error rules.
+4. runtime-driver-hideflags: bans HideFlags.HideAndDontSave / DontSave / DontSaveInEditor on
+   runtime DontDestroyOnLoad MonoBehaviour drivers (causes surviving orphan GameObjects in Unity
+   Editor after Play exit + Domain Reload, leading to 2x/Nx Update ticks).
 """
 from __future__ import annotations
 
@@ -72,6 +75,22 @@ PP_IF_RE = re.compile(r"^\s*#\s*if\b(.*)$")
 PP_ELIF_RE = re.compile(r"^\s*#\s*elif\b(.*)$")
 PP_ELSE_RE = re.compile(r"^\s*#\s*else\b")
 PP_ENDIF_RE = re.compile(r"^\s*#\s*endif\b")
+
+DDOL_CALL_RE = re.compile(r"\bDontDestroyOnLoad\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)")
+DONT_SAVE_EDITOR_HIDEFLAGS_RE = re.compile(
+    r"\bHideFlags\.(?:HideAndDontSave|DontSave|DontSaveInEditor)\b"
+)
+PLAYING_TERNARY_SAFE_RE = re.compile(
+    r"(?<![!.\w])Application\.isPlaying\s*\?"
+    r"(?:(?!HideFlags\.(?:HideAndDontSave|DontSave|DontSaveInEditor)\b)[^:;]){0,200}"
+    r":[^;]{0,200}\bHideFlags\.(?:HideAndDontSave|DontSave|DontSaveInEditor)\b"
+)
+LHS_HIDEFLAGS_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_.]*)\s*\.\s*hideFlags\s*=")
+NON_GO_ASSET_INIT_RE = re.compile(
+    r"\b(?:new\s+(?:UnityEngine\.)?(?:Material|Mesh|Texture2D|Texture3D|RenderTexture|Sprite|Shader|ComputeBuffer|AnimationClip)|"
+    r"ScriptableObject\.CreateInstance|Sprite\.Create)\b"
+)
+GO_INIT_RE = re.compile(r"\b(?:new\s+(?:UnityEngine\.)?GameObject|Instantiate\s*(?:<[^>]+>)?\s*\()")
 
 
 def strip_csharp_comments_and_strings(source: str) -> str:
@@ -267,6 +286,87 @@ def check_hotpath(root: Path, cs_files: list[Path]) -> dict:
     }
 
 
+def _normalize_expr(expr: str) -> str:
+    return expr[5:] if expr.startswith("this.") else expr
+
+
+def _matches_ddol_target(lhs: str, ddol_args: set[str]) -> bool:
+    norm_lhs = _normalize_expr(lhs)
+    for raw_arg in ddol_args:
+        arg = _normalize_expr(raw_arg)
+        if norm_lhs == arg or norm_lhs == f"{arg}.gameObject" or arg == f"{norm_lhs}.gameObject":
+            return True
+        if norm_lhs == "gameObject" and arg in ("gameObject", "this"):
+            return True
+    return False
+
+
+def find_runtime_driver_hideflags_hits(source: str) -> list[int]:
+    """Return 1-based line numbers where a DontDestroyOnLoad GameObject sets DontSaveInEditor flags in PlayMode."""
+    cleaned = strip_csharp_comments_and_strings(source)
+    if not DDOL_CALL_RE.search(cleaned):
+        return []
+    lines = cleaned.splitlines()
+    hits: list[int] = []
+    for idx, line in enumerate(lines):
+        if not DONT_SAVE_EDITOR_HIDEFLAGS_RE.search(line):
+            continue
+        ternary_ctx = "\n".join(lines[max(0, idx - 3):min(len(lines), idx + 2)])
+        if PLAYING_TERNARY_SAFE_RE.search(ternary_ctx):
+            continue
+        window = "\n".join(lines[max(0, idx - 6):min(len(lines), idx + 8)])
+        ddol_args = {m.group(1) for m in DDOL_CALL_RE.finditer(window)}
+        if not ddol_args:
+            continue
+        stmt_ctx = "\n".join(lines[max(0, idx - 4):idx + 1]).rstrip()
+        if stmt_ctx.endswith(";"):
+            stmt_ctx = stmt_ctx[:-1]
+        stmt_tail = stmt_ctx.rsplit(";", 1)[-1]
+        lhs_match = LHS_HIDEFLAGS_RE.search(line) or LHS_HIDEFLAGS_RE.search(stmt_tail)
+        if lhs_match:
+            if not _matches_ddol_target(lhs_match.group(1), ddol_args):
+                continue
+            hits.append(idx + 1)
+            continue
+        if NON_GO_ASSET_INIT_RE.search(stmt_tail):
+            continue
+        if GO_INIT_RE.search(stmt_tail):
+            hits.append(idx + 1)
+    return hits
+
+
+def check_runtime_driver_hideflags(root: Path, cs_files: list[Path]) -> dict:
+    t0 = time.perf_counter()
+    failures: list[str] = []
+    scanned = 0
+    for cs in cs_files:
+        rel = cs.relative_to(root).as_posix()
+        parts = set(rel.split("/"))
+        if "Tests" in parts or "Editor" in parts or "Samples~" in parts:
+            continue
+        scanned += 1
+        try:
+            text = cs.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        if "DontDestroyOnLoad" not in text or "HideFlags." not in text:
+            continue
+        for lineno in find_runtime_driver_hideflags_hits(text):
+            failures.append(
+                f"{rel}:{lineno}: Runtime DontDestroyOnLoad GameObject must not use HideFlags.HideAndDontSave/DontSave/DontSaveInEditor "
+                "(survives Play exit + Domain Reload in Unity Editor and causes duplicate Update/Tick calls). "
+                "Fix: use HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild for PlayMode drivers (or gate EditMode fallback with "
+                "Application.isPlaying ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild) : HideFlags.HideAndDontSave) "
+                "and add a singleton ReferenceEquals self-destroy guard in Update/FixedUpdate/LateUpdate."
+            )
+    return {
+        "ok": not failures,
+        "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 2),
+        "filesScanned": scanned,
+        "failures": failures,
+    }
+
+
 def check_editorconfig_ssot(root: Path) -> dict:
     t0 = time.perf_counter()
     failures: list[str] = []
@@ -335,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         "allocation-counter": check_allocation_counter(root, cs_files),
         "hotpath": check_hotpath(root, cs_files),
         "editorconfig-ssot": check_editorconfig_ssot(root),
+        "runtime-driver-hideflags": check_runtime_driver_hideflags(root, cs_files),
     }
     ok = all(c["ok"] for c in checks.values())
     report = {

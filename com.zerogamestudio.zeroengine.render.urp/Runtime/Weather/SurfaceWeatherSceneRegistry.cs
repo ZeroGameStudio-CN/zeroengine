@@ -45,7 +45,10 @@ namespace ZeroEngine.Render.Urp.Weather
             _cache = cache;
             if (Application.isPlaying)
             {
-                _persistentWitness = new GameObject("ZeroSurfaceWeather_PersistentDiscovery") { hideFlags = HideFlags.DontSave };
+                _persistentWitness = new GameObject("ZeroSurfaceWeather_PersistentDiscovery")
+                {
+                    hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild
+                };
                 UnityEngine.Object.DontDestroyOnLoad(_persistentWitness);
             }
             SceneManager.sceneLoaded += OnSceneLoaded;

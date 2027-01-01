@@ -12,16 +12,30 @@ namespace ZeroEngine.Display
     {
         private static DisplayRuntimeHost _instance;
         private IDisplayService _service;
+        private bool _ownsGameObject;
         private int _framesWaited;
         private bool _startupCheckDone;
 
         public static DisplayRuntimeHost Instance => _instance;
 
+        private static void DestroyHostTarget(DisplayRuntimeHost target)
+        {
+            if (target == null) return;
+            UnityEngine.Object toDestroy = target._ownsGameObject ? (UnityEngine.Object)target.gameObject : target;
+            if (Application.isPlaying)
+                Destroy(toDestroy);
+            else
+                DestroyImmediate(toDestroy);
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         internal static void ResetStaticStateForDomainReloadDisabled()
         {
             // Only reset ZeroEngine.Display's own static state; never clear other packages in ServiceRegistry.
+            var existing = _instance;
             _instance = null;
+            if (existing != null)
+                DestroyHostTarget(existing);
         }
 
         public static DisplayRuntimeHost EnsureCreated(IDisplayService service)
@@ -36,11 +50,23 @@ namespace ZeroEngine.Display
             }
 
             var go = new GameObject("ZeroEngineDisplayRuntimeHost");
-            go.hideFlags = HideFlags.HideAndDontSave;
+            go.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild;
             DontDestroyOnLoad(go);
             _instance = go.AddComponent<DisplayRuntimeHost>();
+            _instance._ownsGameObject = true;
             _instance._service = service;
             return _instance;
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && !ReferenceEquals(_instance, this))
+            {
+                DestroyHostTarget(this);
+                return;
+            }
+
+            _instance = this;
         }
 
         private IDisplayService ResolveService() =>
@@ -48,6 +74,12 @@ namespace ZeroEngine.Display
 
         private void Update()
         {
+            if (!ReferenceEquals(_instance, this))
+            {
+                DestroyHostTarget(this);
+                return;
+            }
+
             IDisplayService service = ResolveService();
             if (service == null) return;
 
@@ -67,11 +99,13 @@ namespace ZeroEngine.Display
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            if (!ReferenceEquals(_instance, this)) return;
             ResolveService()?.NotifyApplicationFocus(hasFocus);
         }
 
         private void OnApplicationQuit()
         {
+            if (!ReferenceEquals(_instance, this)) return;
             ResolveService()?.NotifyApplicationQuit();
         }
 

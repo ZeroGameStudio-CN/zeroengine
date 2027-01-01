@@ -78,20 +78,21 @@ namespace ZGS.Analytics
         {
             Application.quitting -= HandleApplicationQuitting;
             SceneManager.activeSceneChanged -= HandleActiveSceneChanged;
-            if (activeRunner != null)
+            var existingRunner = activeRunner;
+            activeRunner = null;
+            if (existingRunner != null)
             {
                 try
                 {
                     if (Application.isPlaying)
-                        UnityEngine.Object.Destroy(activeRunner.gameObject);
+                        UnityEngine.Object.Destroy(existingRunner.gameObject);
                     else
-                        UnityEngine.Object.DestroyImmediate(activeRunner.gameObject);
+                        UnityEngine.Object.DestroyImmediate(existingRunner.gameObject);
                 }
                 catch
                 {
                     // Ignore runner teardown failures during domain/play reset.
                 }
-                activeRunner = null;
             }
 
             configuredOptions = null;
@@ -189,7 +190,7 @@ namespace ZGS.Analytics
                 if (options.SpawnRunner && activeRunner == null)
                 {
                     var host = new GameObject("[ZGS.CrashSentinel]");
-                    host.hideFlags = HideFlags.HideAndDontSave;
+                    host.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild;
                     UnityEngine.Object.DontDestroyOnLoad(host);
                     activeRunner = host.AddComponent<CrashSentinelRunner>();
                 }
@@ -656,6 +657,12 @@ namespace ZGS.Analytics
 
             private void Update()
             {
+                if (!ReferenceEquals(activeRunner, this))
+                {
+                    Destroy(gameObject);
+                    return;
+                }
+
                 double now = Time.realtimeSinceStartupAsDouble;
                 CrashSentinel.Tick(now);
 
@@ -677,6 +684,12 @@ namespace ZGS.Analytics
                             nextDeferredAttempt = now + 10;
                     }
                 }
+            }
+
+            private void OnDestroy()
+            {
+                if (ReferenceEquals(activeRunner, this))
+                    activeRunner = null;
             }
         }
     }

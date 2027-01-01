@@ -107,7 +107,9 @@ namespace ZeroEngine.Render.Urp
             _hostObject = new GameObject(_name)
             {
                 layer = _layer,
-                hideFlags = HideFlags.DontSave
+                hideFlags = Application.isPlaying
+                    ? HideFlags.DontSaveInBuild
+                    : HideFlags.DontSave
             };
 
             if (_dontDestroyOnLoad && Application.isPlaying)

@@ -57,7 +57,9 @@ namespace ZeroEngine.Render.Urp
 
             var host = new GameObject("ZE Low Quality Post Budget")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = Application.isPlaying
+                    ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
+                    : HideFlags.HideAndDontSave
             };
             if (Application.isPlaying)
                 Object.DontDestroyOnLoad(host);

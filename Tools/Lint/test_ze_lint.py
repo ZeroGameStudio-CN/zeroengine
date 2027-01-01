@@ -107,6 +107,129 @@ class ZeLintTests(unittest.TestCase):
             self.assertIn("LINQ", hot_errs)
             self.assertIn("Fix:", hot_errs)
 
+    def test_runtime_driver_hideflags_rule(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ze-lint-hideflags-") as tmp:
+            root = Path(tmp)
+            self._seed_editorconfig(root)
+            pkg = root / "com.zerogamestudio.zeroengine.sample"
+
+            # Positive 1: PlayMode HideInHierarchy | DontSaveInBuild is allowed.
+            good1 = pkg / "Runtime/GoodDriver.cs"
+            good1.parent.mkdir(parents=True, exist_ok=True)
+            good1.write_text(
+                "using UnityEngine;\n"
+                "public sealed class GoodDriver : MonoBehaviour {\n"
+                "  static GoodDriver _inst;\n"
+                "  static void Ensure() {\n"
+                "    var go = new GameObject(\"Good\") { hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild };\n"
+                "    DontDestroyOnLoad(go);\n"
+                "    _inst = go.AddComponent<GoodDriver>();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Positive 2: Application.isPlaying ternary fallback is allowed.
+            good2 = pkg / "Runtime/GoodHybridDriver.cs"
+            good2.write_text(
+                "using UnityEngine;\n"
+                "public sealed class GoodHybridDriver : MonoBehaviour {\n"
+                "  static void Ensure() {\n"
+                "    var go = new GameObject(\"Hybrid\") {\n"
+                "      hideFlags = Application.isPlaying ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild) : HideFlags.HideAndDontSave\n"
+                "    };\n"
+                "    if (Application.isPlaying) DontDestroyOnLoad(go);\n"
+                "    go.AddComponent<GoodHybridDriver>();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Positive 3: Procedural Material with HideAndDontSave near DontDestroyOnLoad must NOT false-positive.
+            good3 = pkg / "Runtime/GoodWithMaterial.cs"
+            good3.write_text(
+                "using UnityEngine;\n"
+                "public sealed class GoodWithMaterial : MonoBehaviour {\n"
+                "  static void Ensure(Shader s) {\n"
+                "    var go = new GameObject(\"Good\") { hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild };\n"
+                "    DontDestroyOnLoad(go);\n"
+                "    var mat = new Material(s) { hideFlags = HideFlags.HideAndDontSave };\n"
+                "    var prof = ScriptableObject.CreateInstance<ScriptableObject>();\n"
+                "    prof.hideFlags = HideFlags.HideAndDontSave;\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rc, report = _run_lint(root, "--stage", "audit")
+            self.assertEqual(rc, 0, report)
+            self.assertTrue(report["checks"]["runtime-driver-hideflags"]["ok"])
+
+            # Negatives: direct HideAndDontSave, inverted/negated ternary, non-MonoBehaviour helper, MonoBehaviour subclass.
+            (pkg / "Runtime/BadDriver.cs").write_text(
+                "using UnityEngine;\n"
+                "public sealed class BadDriver : MonoBehaviour {\n"
+                "  static void Ensure() {\n"
+                "    var go = new GameObject(\"Bad\") { hideFlags = HideFlags.HideAndDontSave };\n"
+                "    DontDestroyOnLoad(go);\n"
+                "    go.AddComponent<BadDriver>();\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (pkg / "Runtime/BadInvertedTernary.cs").write_text(
+                "using UnityEngine;\n"
+                "public sealed class BadInvertedTernary {\n"
+                "  static void Ensure() {\n"
+                "    var go = new GameObject(\"Inv\") {\n"
+                "      hideFlags = Application.isPlaying ? HideFlags.HideAndDontSave : HideFlags.None\n"
+                "    };\n"
+                "    DontDestroyOnLoad(go);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (pkg / "Runtime/BadNegatedTernary.cs").write_text(
+                "using UnityEngine;\n"
+                "public sealed class BadNegatedTernary {\n"
+                "  static void Ensure() {\n"
+                "    var go = new GameObject(\"Neg\") {\n"
+                "      hideFlags = !Application.isPlaying ? HideFlags.HideInHierarchy : HideFlags.HideAndDontSave\n"
+                "    };\n"
+                "    DontDestroyOnLoad(go);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (pkg / "Runtime/BadHelperHost.cs").write_text(
+                "using UnityEngine;\n"
+                "public sealed class BadHelperHost {\n"
+                "  static void Ensure() {\n"
+                "    var host = new GameObject(\"Vol\");\n"
+                "    host.hideFlags =\n"
+                "      HideFlags.DontSave;\n"
+                "    DontDestroyOnLoad(host);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (pkg / "Runtime/BadThisGameObject.cs").write_text(
+                "using UnityEngine;\n"
+                "public sealed class BadThisGameObject : MonoBehaviour {\n"
+                "  void Awake() {\n"
+                "    gameObject.hideFlags = HideFlags.HideAndDontSave;\n"
+                "    DontDestroyOnLoad(this.gameObject);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rc2, report2 = _run_lint(root, "--stage", "audit")
+            self.assertEqual(rc2, 1, report2)
+            errs = "\n".join(report2["checks"]["runtime-driver-hideflags"]["failures"])
+            self.assertIn("BadDriver.cs:4", errs)
+            self.assertIn("BadInvertedTernary.cs:5", errs)
+            self.assertIn("BadNegatedTernary.cs:5", errs)
+            self.assertIn("BadHelperHost.cs:6", errs)
+            self.assertIn("BadThisGameObject.cs:4", errs)
+            self.assertIn("Fix:", errs)
+
     def test_real_repo_audit_and_fast_incremental(self) -> None:
         manifest = json.loads((REPO_ROOT / ".zgs-lint.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["script"], "Tools/Lint/ze_lint.py")

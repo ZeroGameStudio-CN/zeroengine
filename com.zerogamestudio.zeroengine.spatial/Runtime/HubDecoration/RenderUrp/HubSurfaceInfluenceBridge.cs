@@ -195,6 +195,11 @@ namespace ZeroEngine.HubDecoration.RenderUrp
 
             private void LateUpdate()
             {
+                if (!ReferenceEquals(_sharedDriver, this))
+                {
+                    Destroy(gameObject);
+                    return;
+                }
                 if (_pending.Count == 0)
                     return;
                 float now = Time.unscaledTime;
@@ -210,12 +215,29 @@ namespace ZeroEngine.HubDecoration.RenderUrp
                         _pending.RemoveAt(i);
                 }
             }
+
+            private void OnDestroy()
+            {
+                if (ReferenceEquals(_sharedDriver, this))
+                    _sharedDriver = null;
+            }
         }
 
         private static CoalesceDriver _sharedDriver;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStaticDriver() => _sharedDriver = null;
+        private static void ResetStaticDriver()
+        {
+            var existing = _sharedDriver;
+            _sharedDriver = null;
+            if (existing != null)
+            {
+                if (Application.isPlaying)
+                    UnityEngine.Object.Destroy(existing.gameObject);
+                else
+                    UnityEngine.Object.DestroyImmediate(existing.gameObject);
+            }
+        }
 
         private readonly Action<IReadOnlyList<SurfaceInfluenceEmitter>> _publishEmitters;
         private readonly float _minIntervalSeconds;
@@ -319,7 +341,7 @@ namespace ZeroEngine.HubDecoration.RenderUrp
                 return _sharedDriver;
             var go = new GameObject("[HubDecoration] SurfaceInfluenceCoalescer")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild
             };
             UnityEngine.Object.DontDestroyOnLoad(go);
             _sharedDriver = go.AddComponent<CoalesceDriver>();

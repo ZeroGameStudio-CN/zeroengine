@@ -297,5 +297,47 @@ namespace ZeroEngine.Timing.Tests
             Assert.That(ManagedTimerScheduler.IsActive(spawned), Is.True);
             Assert.That(ManagedTimerScheduler.GetRemainingTime(spawned), Is.EqualTo(5f).Within(0.0001f));
         }
+
+        [Test]
+        public void OrphanDriver_UpdateDoesNotTickAndSelfDestructs_AndResetAllPurgesStrays()
+        {
+            var driverType = typeof(ManagedTimerScheduler).GetNestedType("ManagedTimerDriver", System.Reflection.BindingFlags.NonPublic);
+            Assert.That(driverType, Is.Not.Null);
+            var updateMethod = driverType.GetMethod("Update", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(updateMethod, Is.Not.Null);
+
+            int fired = 0;
+            // Use 0f duration so even Time.deltaTime == 0f in EditMode would fire if Tick() ran unguarded.
+            var handle = ManagedTimerScheduler.Start(0f, () => fired++);
+            var orphanGo = new UnityEngine.GameObject("OrphanTimerDriverTest");
+            try
+            {
+                var orphan = orphanGo.AddComponent(driverType);
+                // Active static driver is null (simulating Domain Reload); orphan Update must self-destruct without ticking.
+                updateMethod.Invoke(orphan, null);
+                Assert.That(fired, Is.EqualTo(0));
+                Assert.That(ManagedTimerScheduler.IsActive(handle), Is.True);
+                Assert.That(orphanGo == null, Is.True);
+            }
+            finally
+            {
+                if (orphanGo != null)
+                    UnityEngine.Object.DestroyImmediate(orphanGo);
+            }
+
+            // ResetAll(destroyDriver: true) must also sweep any stray ManagedTimerDriver left without static reference.
+            var strayGo = new UnityEngine.GameObject("StrayTimerDriverTest");
+            try
+            {
+                strayGo.AddComponent(driverType);
+                ManagedTimerScheduler.ResetAll(destroyDriver: true);
+                Assert.That(strayGo == null, Is.True);
+            }
+            finally
+            {
+                if (strayGo != null)
+                    UnityEngine.Object.DestroyImmediate(strayGo);
+            }
+        }
     }
 }

@@ -135,8 +135,8 @@ namespace ZeroEngine.Feedback
             _activeSession = null;
             _detailsCanvas = null;
             _details = null;
-            _captureHost = null;
-            _snapshotHost = null;
+            DestroyCaptureHost();
+            DestroySnapshotHost();
             _isCapturingBeforeOpen = false;
             _isCapturingPendingSnapshot = false;
             _isOpening = false;
@@ -185,9 +185,12 @@ namespace ZeroEngine.Feedback
             {
                 var hostGo = new GameObject("ZeroEngine Feedback Snapshot Host")
                 {
-                    hideFlags = HideFlags.HideAndDontSave
+                    hideFlags = Application.isPlaying
+                        ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
+                        : HideFlags.HideAndDontSave
                 };
-                Object.DontDestroyOnLoad(hostGo);
+                if (Application.isPlaying)
+                    Object.DontDestroyOnLoad(hostGo);
                 _snapshotHost = hostGo.AddComponent<CaptureHost>();
             }
             else
@@ -325,9 +328,12 @@ namespace ZeroEngine.Feedback
             {
                 var hostGo = new GameObject("ZeroEngine Feedback Capture Host")
                 {
-                    hideFlags = HideFlags.HideAndDontSave
+                    hideFlags = Application.isPlaying
+                        ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
+                        : HideFlags.HideAndDontSave
                 };
-                Object.DontDestroyOnLoad(hostGo);
+                if (Application.isPlaying)
+                    Object.DontDestroyOnLoad(hostGo);
                 _captureHost = hostGo.AddComponent<CaptureHost>();
             }
 

@@ -57,7 +57,22 @@ namespace ZeroEngine.Combat.MultiPart
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
-            ActiveRunners.Clear();
+            if (ActiveRunners.Count > 0)
+            {
+                var snapshot = new List<PartCueVisualRunner>(ActiveRunners.Values);
+                ActiveRunners.Clear();
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    var runner = snapshot[i];
+                    if (!runner) continue;
+                    if (Application.isPlaying) Destroy(runner.gameObject);
+                    else DestroyImmediate(runner.gameObject);
+                }
+            }
+            else
+            {
+                ActiveRunners.Clear();
+            }
         }
 
         public static PartCueVisualRunner Acquire(Transform owner, ICombatCueSource cueSource)
@@ -71,7 +86,7 @@ namespace ZeroEngine.Combat.MultiPart
             }
 
             var hostGo = new GameObject($"[PartCueVisualHost_{owner.name}]");
-            hostGo.hideFlags = HideFlags.DontSave;
+            hostGo.hideFlags = Application.isPlaying ? HideFlags.DontSaveInBuild : HideFlags.DontSave;
             var runner = hostGo.AddComponent<PartCueVisualRunner>();
             runner.BindSource(owner, cueSource);
             ActiveRunners[owner] = runner;

@@ -170,13 +170,23 @@ namespace ZeroEngine.Timing
             tickSequence = 0;
             tickDepth = 0;
 
-            if (destroyDriver && driver != null)
+            if (destroyDriver)
             {
-                if (Application.isPlaying)
-                    UnityEngine.Object.Destroy(driver.gameObject);
-                else
-                    UnityEngine.Object.DestroyImmediate(driver.gameObject);
-                driver = null;
+                GameObject destroyedDriverGo = null;
+                if (driver != null)
+                {
+                    destroyedDriverGo = driver.gameObject;
+                    DestroyDriverObject(destroyedDriverGo);
+                    driver = null;
+                }
+
+                var strayDrivers = Resources.FindObjectsOfTypeAll<ManagedTimerDriver>();
+                for (int i = 0; i < strayDrivers.Length; i++)
+                {
+                    var stray = strayDrivers[i];
+                    if (stray == null || stray.gameObject == destroyedDriverGo) continue;
+                    DestroyDriverObject(stray.gameObject);
+                }
             }
 
             if (pendingStops != null)
@@ -196,7 +206,7 @@ namespace ZeroEngine.Timing
 
             var go = new GameObject("ZeroEngine_ManagedTimerDriver")
             {
-                hideFlags = HideFlags.HideAndDontSave
+                hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild
             };
             UnityEngine.Object.DontDestroyOnLoad(go);
             driver = go.AddComponent<ManagedTimerDriver>();
@@ -628,11 +638,26 @@ namespace ZeroEngine.Timing
             inactiveInOrderCount = 0;
         }
 
+        private static void DestroyDriverObject(GameObject go)
+        {
+            if (go == null) return;
+            if (Application.isPlaying)
+                UnityEngine.Object.Destroy(go);
+            else
+                UnityEngine.Object.DestroyImmediate(go);
+        }
+
         [DefaultExecutionOrder(-100)]
         private sealed class ManagedTimerDriver : MonoBehaviour
         {
             private void Update()
             {
+                if (!ReferenceEquals(driver, this))
+                {
+                    DestroyDriverObject(gameObject);
+                    return;
+                }
+
                 Tick(Time.deltaTime, Time.unscaledDeltaTime);
             }
 

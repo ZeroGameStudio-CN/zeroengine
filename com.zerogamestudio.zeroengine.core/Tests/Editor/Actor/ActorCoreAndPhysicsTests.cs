@@ -1212,6 +1212,48 @@ namespace ZeroEngine.Tests.Actor
                 UnityEngine.Physics2D.simulationMode = prevSimMode;
             }
         }
+
+        [Test]
+        public void ActorPlatformCarryScheduler2D_DuplicateOrReset_PreservesSharedSceneGameObject()
+        {
+            var reset = typeof(ActorPlatformCarryScheduler2D).GetMethod("ResetStatics", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var awake = typeof(ActorPlatformCarryScheduler2D).GetMethod("Awake", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var fixedUpdate = typeof(ActorPlatformCarryScheduler2D).GetMethod("FixedUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(reset, Is.Not.Null);
+            Assert.That(awake, Is.Not.Null);
+            Assert.That(fixedUpdate, Is.Not.Null);
+
+            reset.Invoke(null, null);
+            var sharedHostGo = Track(new GameObject("SharedSceneHost"));
+            var siblingMarker = sharedHostGo.AddComponent<BoxCollider2D>();
+            var first = sharedHostGo.AddComponent<ActorPlatformCarryScheduler2D>();
+            awake.Invoke(first, null);
+
+            var dupHostGo = Track(new GameObject("SharedSceneDuplicateHost"));
+            var dupSibling = dupHostGo.AddComponent<BoxCollider2D>();
+            var duplicate = dupHostGo.AddComponent<ActorPlatformCarryScheduler2D>();
+            awake.Invoke(duplicate, null);
+
+            // Duplicate component on a shared GameObject must destroy only the component, leaving the GO and sibling intact.
+            Assert.That(duplicate == null, Is.True);
+            Assert.That(dupHostGo != null, Is.True);
+            Assert.That(dupSibling != null, Is.True);
+
+            // ResetStatics on a non-owned scene scheduler destroys only the component, never sibling components.
+            reset.Invoke(null, null);
+            Assert.That(first == null, Is.True);
+            Assert.That(sharedHostGo != null, Is.True);
+            Assert.That(siblingMarker != null, Is.True);
+
+            // Orphan FixedUpdate after reset destroys only an unowned component and preserves the shared GO.
+            var orphanGo = Track(new GameObject("SharedSceneOrphanHost"));
+            var orphanSibling = orphanGo.AddComponent<BoxCollider2D>();
+            var orphan = orphanGo.AddComponent<ActorPlatformCarryScheduler2D>();
+            fixedUpdate.Invoke(orphan, null);
+            Assert.That(orphan == null, Is.True);
+            Assert.That(orphanGo != null, Is.True);
+            Assert.That(orphanSibling != null, Is.True);
+        }
 #endif
 
 #if ZEROENGINE_PHYSICS3D
