@@ -16,6 +16,7 @@ namespace ZeroEngine.Capture
         private readonly bool _previousBackground;
         private int _lastTick;
         private int _simulationFrames;
+        private bool _finishing;
 
         public string DirectoryPath { get; }
         public string VideoPath { get; private set; } = "";
@@ -60,6 +61,7 @@ namespace ZeroEngine.Capture
                     var rawRgb = _writer.CaptureRawRgb24(_camera(), _overlays?.Invoke());
                     EnsurePipeWriter();
                     _pipeWriter.WriteFrame(rawRgb);
+                    Codec = _pipeWriter.Codec;
                 }
                 else
                 {
@@ -105,6 +107,35 @@ namespace ZeroEngine.Capture
 
         private void Finish(string state, string error)
         {
+            if (_finishing) return;
+            _finishing = true;
+            bool wasCompleting = state == "completed";
+            Exception pipeFailure = null;
+            try
+            {
+                ReleaseCaptureResources();
+            }
+            catch (Exception exception)
+            {
+                AbortAndDisposePipeBestEffort();
+                State = "failed";
+                Error = exception.Message;
+                VideoPath = "";
+                throw;
+            }
+            FinalizePipe(wasCompleting, ref state, ref error, out pipeFailure);
+            State = state;
+            Error = error;
+            bool completed = state == "completed";
+            if (!completed) VideoPath = "";
+            string manifestJson = BuildManifestJson(completed, state, error);
+            WriteManifestFile(completed, manifestJson);
+            if (wasCompleting && pipeFailure != null)
+                throw new InvalidOperationException("MP4 finalization failed: " + pipeFailure.Message, pipeFailure);
+        }
+
+        private void ReleaseCaptureResources()
+        {
             try { BackgroundCapture.Detach(this); }
             finally
             {
@@ -112,40 +143,52 @@ namespace ZeroEngine.Capture
                 Application.runInBackground = _previousBackground;
                 _writer.Dispose();
             }
-            bool wasCompleting = state == "completed";
-            Exception pipeFailure = null;
-            if (_pipeWriter != null)
+        }
+
+        private void AbortAndDisposePipeBestEffort()
+        {
+            if (_pipeWriter == null) return;
+            try { _pipeWriter.Abort(); } catch { }
+            try { _pipeWriter.Dispose(); } catch { }
+            _pipeWriter = null;
+        }
+
+        private void FinalizePipe(bool wasCompleting, ref string state, ref string error, out Exception pipeFailure)
+        {
+            pipeFailure = null;
+            if (_pipeWriter == null) return;
+            try
             {
-                try
+                if (wasCompleting)
                 {
-                    if (wasCompleting)
-                        _pipeWriter.Complete();
-                    else
-                        _pipeWriter.Abort();
+                    _pipeWriter.Complete();
+                    Codec = _pipeWriter.Codec;
                 }
-                catch (Exception exception)
+                else
                 {
-                    pipeFailure = exception;
-                    state = "failed";
-                    error = string.IsNullOrEmpty(error) ? exception.Message : error + "; " + exception.Message;
                     _pipeWriter.Abort();
                 }
-                finally
-                {
-                    _pipeWriter.Dispose();
-                    _pipeWriter = null;
-                }
             }
-            State = state;
-            Error = error;
-            bool isMp4 = _options.OutputMode == CaptureOutputMode.Mp4Pipe;
-            bool completed = state == "completed";
-            if (!completed) VideoPath = "";
-            string manifestJson;
-            if (isMp4)
+            catch (Exception exception)
+            {
+                pipeFailure = exception;
+                state = "failed";
+                error = string.IsNullOrEmpty(error) ? exception.Message : error + "; " + exception.Message;
+                try { _pipeWriter.Abort(); } catch { }
+            }
+            finally
+            {
+                try { _pipeWriter.Dispose(); } catch { }
+                _pipeWriter = null;
+            }
+        }
+
+        private string BuildManifestJson(bool completed, string state, string error)
+        {
+            if (_options.OutputMode == CaptureOutputMode.Mp4Pipe)
             {
                 string videoName = completed ? _options.Label + ".mp4" : "";
-                manifestJson = JsonUtility.ToJson(new VideoManifest
+                return JsonUtility.ToJson(new VideoManifest
                 {
                     completed = completed, state = state, error = error,
                     width = _options.Width, height = _options.Height,
@@ -157,31 +200,31 @@ namespace ZeroEngine.Capture
                         : Array.Empty<VideoClip>()
                 }, true);
             }
-            else
+            return JsonUtility.ToJson(new FrameManifest
             {
-                manifestJson = JsonUtility.ToJson(new FrameManifest
-                {
-                    completed = completed, state = state, error = error,
-                    width = _options.Width, height = _options.Height,
-                    simulationFps = _options.SimulationFramesPerSecond,
-                    clips = new[] { new FrameClip { prefix = _options.Label, frames = FrameCount, fps = _options.FramesPerSecond } }
-                }, true);
-            }
+                completed = completed, state = state, error = error,
+                width = _options.Width, height = _options.Height,
+                simulationFps = _options.SimulationFramesPerSecond,
+                clips = new[] { new FrameClip { prefix = _options.Label, frames = FrameCount, fps = _options.FramesPerSecond } }
+            }, true);
+        }
+
+        private void WriteManifestFile(bool completed, string manifestJson)
+        {
+            var name = completed ? "capture.json" : "session.json";
+            var pending = Path.Combine(DirectoryPath, name + ".pending");
             try
             {
-                var name = completed ? "capture.json" : "session.json";
-                var pending = Path.Combine(DirectoryPath, name + ".pending");
                 File.WriteAllText(pending, manifestJson);
                 File.Move(pending, Path.Combine(DirectoryPath, name));
             }
             catch (Exception exception)
             {
+                try { if (File.Exists(pending)) File.Delete(pending); } catch { }
                 State = "failed";
                 Error = "Manifest write failed: " + exception.Message;
                 throw;
             }
-            if (wasCompleting && pipeFailure != null)
-                throw new InvalidOperationException("MP4 finalization failed: " + pipeFailure.Message, pipeFailure);
         }
 
         [Serializable] private sealed class VideoManifest

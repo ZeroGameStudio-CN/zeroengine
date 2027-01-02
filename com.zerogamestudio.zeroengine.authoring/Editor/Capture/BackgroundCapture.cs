@@ -82,7 +82,8 @@ namespace ZeroEngine.Capture
         private static void CancelForReload() => Current?.Cancel("editor-reload-or-quit");
         private static void OnPlayModeChanged(PlayModeStateChange change)
         {
-            if (change == PlayModeStateChange.ExitingPlayMode) Current?.Cancel("playmode-exit");
+            if (change == PlayModeStateChange.ExitingPlayMode || change == PlayModeStateChange.EnteredEditMode)
+                Current?.Cancel("playmode-exit");
         }
 
         internal static void Detach(CaptureSession session)

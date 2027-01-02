@@ -123,12 +123,60 @@ namespace ZeroEngine.Capture.Tests
                 Assert.GreaterOrEqual(capture.FrameCount, 6, capture.Error);
                 capture.Complete();
                 Assert.AreEqual("completed", capture.State, capture.Error);
+                Assert.IsTrue(capture.Codec == "h264_nvenc" || capture.Codec == "libx264", capture.Codec);
                 Assert.IsTrue(File.Exists(capture.VideoPath), capture.VideoPath);
                 Assert.Greater(new FileInfo(capture.VideoPath).Length, 0);
                 Assert.AreEqual(0, Directory.GetFiles(capture.DirectoryPath, "*.png").Length);
                 var manifestText = File.ReadAllText(Path.Combine(capture.DirectoryPath, "capture.json"));
+                StringAssert.Contains("\"version\": 1", manifestText);
+                StringAssert.Contains("\"completed\": true", manifestText);
+                StringAssert.Contains("\"outputMode\": \"mp4_pipe\"", manifestText);
                 StringAssert.Contains("\"video\": \"recording.mp4\"", manifestText);
+                StringAssert.Contains("\"codec\": \"" + capture.Codec + "\"", manifestText);
                 StringAssert.DoesNotContain("\"frames\":", manifestText);
+            }
+            finally
+            {
+                capture?.Dispose();
+                Object.DestroyImmediate(cameraObject);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DirectPipeMp4_CancelAfterFrames_DeletesPartialMp4AndRestoresTiming()
+        {
+            if (!BackgroundCapture.IsMp4PipeAvailable())
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var cameraObject = new GameObject("ZE capture mp4 cancel camera");
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.cullingMask = 0;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.yellow;
+            var previousDelta = Time.captureDeltaTime;
+            var previousBackground = Application.runInBackground;
+            CaptureSession capture = null;
+            try
+            {
+                capture = BackgroundCapture.Start(new CaptureOptions
+                {
+                    OutputRoot = Path.Combine(Path.GetTempPath(), "ZeroEngineCaptureTests"),
+                    Width = 64, Height = 64, MaximumFrames = 60, OutputMode = CaptureOutputMode.Mp4Pipe, Crf = 18
+                }, () => camera);
+                var deadline = Time.realtimeSinceStartup + 15f;
+                while (capture.FrameCount < 3 && capture.IsRecording && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.GreaterOrEqual(capture.FrameCount, 3, capture.Error);
+                capture.Cancel("playmode-cancel-test");
+                Assert.AreEqual("cancelled", capture.State);
+                Assert.AreEqual("", capture.VideoPath);
+                Assert.IsNull(BackgroundCapture.Current);
+                Assert.AreEqual(previousDelta, Time.captureDeltaTime);
+                Assert.AreEqual(previousBackground, Application.runInBackground);
+                Assert.IsFalse(File.Exists(Path.Combine(capture.DirectoryPath, "recording.mp4")));
+                Assert.IsFalse(File.Exists(Path.Combine(capture.DirectoryPath, "capture.json")));
+                Assert.IsTrue(File.Exists(Path.Combine(capture.DirectoryPath, "session.json")));
             }
             finally
             {

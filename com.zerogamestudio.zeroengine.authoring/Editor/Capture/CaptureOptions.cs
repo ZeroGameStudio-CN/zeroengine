@@ -42,6 +42,8 @@ namespace ZeroEngine.Capture
 
         private void ValidateDimensionsAndEncoding(bool forStillImage)
         {
+            if (OutputMode != CaptureOutputMode.Mp4Pipe && OutputMode != CaptureOutputMode.PngSequence)
+                throw new ArgumentOutOfRangeException(nameof(OutputMode), "Unsupported capture output mode.");
             if (Width < 16 || Height < 16 || Width > 3840 || Height > 2160)
                 throw new ArgumentOutOfRangeException(nameof(Width), "Capture size must be between 16x16 and 3840x2160.");
             if (!forStillImage && OutputMode == CaptureOutputMode.Mp4Pipe && (Width % 2 != 0 || Height % 2 != 0))

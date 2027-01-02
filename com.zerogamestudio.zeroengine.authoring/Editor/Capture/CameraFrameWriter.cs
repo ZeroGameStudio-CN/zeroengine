@@ -12,66 +12,101 @@ namespace ZeroEngine.Capture
     {
         private readonly RenderTexture _target;
         private readonly Texture2D _pixels;
+        private readonly int _expectedRgbBytes;
+        private readonly List<CanvasState> _states = new List<CanvasState>();
+        private readonly List<CanvasSortState> _sorting = new List<CanvasSortState>();
+        private readonly HashSet<Canvas> _seen = new HashSet<Canvas>();
+        private readonly Dictionary<GameObject, int> _layers = new Dictionary<GameObject, int>();
+        private readonly List<Graphic> _graphics = new List<Graphic>();
+        private byte[] _rgbBuffer;
+        private bool _disposed;
 
         public CameraFrameWriter(int width, int height)
         {
-            _target = new RenderTexture(width, height, 24)
+            // RenderTextureReadWrite.Default selects sRGB in Linear projects (preventing gamma darkening)
+            // and UNorm in Gamma projects (preventing double-gamma washout), matching PNG and MP4 output.
+            _target = new RenderTexture(width, height, 24, RenderTextureFormat.Default, RenderTextureReadWrite.Default)
             { name = "ZE Capture Target", hideFlags = HideFlags.HideAndDontSave };
-            _pixels = new Texture2D(width, height, TextureFormat.RGB24, false)
+            _pixels = new Texture2D(width, height, TextureFormat.RGB24, false, false)
             { name = "ZE Capture Pixels", hideFlags = HideFlags.HideAndDontSave };
+            _expectedRgbBytes = checked(width * height * 3);
         }
 
         public void Write(Camera camera, Canvas[] overlays, string path)
         {
-            var bytes = RenderToPixels(camera, overlays, encodePng: true);
+            RenderIntoTexture(camera, overlays, applyToGpu: true);
+            var bytes = _pixels.EncodeToPNG();
             using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                 stream.Write(bytes, 0, bytes.Length);
         }
 
+        /// <summary>
+        /// Renders the camera and returns a reusable bottom-up RGB24 buffer overwritten on the next call.
+        /// Uses NativeArray&lt;byte&gt; copy to avoid per-frame multi-megabyte managed allocations.
+        /// </summary>
         public byte[] CaptureRawRgb24(Camera camera, Canvas[] overlays)
         {
-            return RenderToPixels(camera, overlays, encodePng: false);
+            RenderIntoTexture(camera, overlays, applyToGpu: false);
+            var raw = _pixels.GetRawTextureData<byte>();
+            if (raw.Length != _expectedRgbBytes)
+                throw new InvalidOperationException(
+                    $"Unexpected RGB24 texture buffer size: {raw.Length} (expected {_expectedRgbBytes}).");
+            if (_rgbBuffer == null) _rgbBuffer = new byte[_expectedRgbBytes];
+            raw.CopyTo(_rgbBuffer);
+            return _rgbBuffer;
         }
 
-        private byte[] RenderToPixels(Camera camera, Canvas[] overlays, bool encodePng)
+        private void RenderIntoTexture(Camera camera, Canvas[] overlays, bool applyToGpu)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(CameraFrameWriter));
             if (camera == null) throw new InvalidOperationException("The capture camera is unavailable.");
             var previousTarget = camera.targetTexture;
             var previousActive = RenderTexture.active;
             var previousAspect = camera.aspect;
-            var states = new List<CanvasState>();
-            var sorting = new List<CanvasSortState>();
-            var layers = new Dictionary<GameObject, int>();
-            var graphics = new List<Graphic>();
+            ClearScratch();
             try
             {
-                CollectOverlays(camera, overlays, states, sorting, layers, graphics);
+                CollectOverlays(camera, overlays, _states, _sorting, _seen, _layers, _graphics);
                 // Record native Overlay order before converting any root. Camera-space
                 // canvases otherwise compete with world sprites at their original orders.
-                foreach (var state in states) state.BorrowCamera(camera);
-                PromoteOverlaySorting(sorting);
+                foreach (var state in _states) state.BorrowCamera(camera);
+                PromoteOverlaySorting(_sorting);
                 camera.targetTexture = _target;
                 camera.aspect = (float)_target.width / _target.height;
-                InvalidateGraphics(graphics);
+                InvalidateGraphics(_graphics);
                 Canvas.ForceUpdateCanvases();
                 camera.Render();
                 RenderTexture.active = _target;
                 _pixels.ReadPixels(new Rect(0, 0, _target.width, _target.height), 0, 0, false);
-                _pixels.Apply(false, false);
-                return encodePng ? _pixels.EncodeToPNG() : _pixels.GetRawTextureData();
+                if (applyToGpu) _pixels.Apply(false, false);
             }
             finally
             {
-                RestoreState(camera, previousTarget, previousActive, previousAspect, states, sorting, layers, graphics);
+                try
+                {
+                    RestoreState(camera, previousTarget, previousActive, previousAspect, _states, _sorting, _layers, _graphics);
+                }
+                finally
+                {
+                    ClearScratch();
+                }
             }
+        }
+
+        private void ClearScratch()
+        {
+            _states.Clear();
+            _sorting.Clear();
+            _seen.Clear();
+            _layers.Clear();
+            _graphics.Clear();
         }
 
         private static void CollectOverlays(
             Camera camera, Canvas[] overlays, List<CanvasState> states, List<CanvasSortState> sorting,
-            Dictionary<GameObject, int> layers, List<Graphic> graphics)
+            HashSet<Canvas> seen, Dictionary<GameObject, int> layers, List<Graphic> graphics)
         {
             if (overlays == null) return;
-            var seen = new HashSet<Canvas>();
             foreach (var canvas in overlays)
             {
                 if (canvas == null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
@@ -159,6 +194,10 @@ namespace ZeroEngine.Capture
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
+            _rgbBuffer = null;
+            ClearScratch();
             if (_target != null) { _target.Release(); Object.DestroyImmediate(_target); }
             if (_pixels != null) Object.DestroyImmediate(_pixels);
         }

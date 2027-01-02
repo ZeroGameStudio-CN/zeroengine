@@ -136,6 +136,39 @@ namespace ZeroEngine.Capture.Tests
             }
         }
 
+        [Test]
+        public void Screenshot_OddDimensions_SucceedsWithDefaultOptions()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "ze-screenshot-odd-" + Guid.NewGuid().ToString("N"));
+            var cameraObject = new GameObject("Odd screenshot camera");
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.cullingMask = 0;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.magenta;
+            string image = null;
+            try
+            {
+                // Default CaptureOptions has OutputMode = Mp4Pipe, yet Screenshot always writes PNG.
+                image = BackgroundCapture.Screenshot(new CaptureOptions
+                { OutputRoot = root, Width = 63, Height = 65 }, camera);
+                Assert.IsTrue(File.Exists(image));
+                var tex = new Texture2D(2, 2);
+                try
+                {
+                    Assert.IsTrue(tex.LoadImage(File.ReadAllBytes(image)));
+                    Assert.AreEqual(63, tex.width);
+                    Assert.AreEqual(65, tex.height);
+                }
+                finally { Object.DestroyImmediate(tex); }
+            }
+            finally
+            {
+                Object.DestroyImmediate(cameraObject);
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
         [TestCase(0)]
         [TestCase(1 << 10)]
         [TestCase(1 << 31)]
@@ -368,6 +401,81 @@ namespace ZeroEngine.Capture.Tests
             }.ValidatedCopy(forStillImage: true);
             Assert.AreEqual(63, still.Width);
             Assert.AreEqual(65, still.Height);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), OutputMode = (CaptureOutputMode)99
+            }.ValidatedCopy());
+        }
+
+        [Test]
+        public void FrameWriter_CaptureRawRgb24_MatchesPngPixelsAndReusesBuffer()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "ze-capture-rgb-reuse-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var cameraObject = new GameObject("Capture rgb24 contract camera");
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.cullingMask = 0;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.red;
+            var png = Path.Combine(root, "ref.png");
+            try
+            {
+                using (var writer = new CameraFrameWriter(64, 64))
+                {
+                    writer.Write(camera, null, png);
+                    var first = writer.CaptureRawRgb24(camera, null);
+                    Assert.AreEqual(64 * 64 * 3, first.Length);
+                    var pngTex = new Texture2D(2, 2);
+                    try
+                    {
+                        Assert.IsTrue(pngTex.LoadImage(File.ReadAllBytes(png)));
+                        var expected = (Color32)pngTex.GetPixel(32, 32);
+                        int center = (32 * 64 + 32) * 3;
+                        Assert.That(Math.Abs(first[center] - expected.r), Is.LessThanOrEqualTo(2));
+                        Assert.That(Math.Abs(first[center + 1] - expected.g), Is.LessThanOrEqualTo(2));
+                        Assert.That(Math.Abs(first[center + 2] - expected.b), Is.LessThanOrEqualTo(2));
+                    }
+                    finally { Object.DestroyImmediate(pngTex); }
+
+                    camera.backgroundColor = Color.blue;
+                    var second = writer.CaptureRawRgb24(camera, null);
+                    Assert.AreSame(first, second, "Raw RGB24 buffer must be reused across frames to avoid per-frame LOH churn.");
+                    int mid = (32 * 64 + 32) * 3;
+                    Assert.Less(second[mid], 30);
+                    Assert.Greater(second[mid + 2], 200);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(cameraObject);
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
+        public void FfmpegPipeWriter_InvalidOutputPath_RejectsBeforeSpawning()
+        {
+            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath();
+            if (string.IsNullOrEmpty(ffmpeg))
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var root = Path.Combine(Path.GetTempPath(), "ze-mp4-path-guard-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var existing = Path.Combine(root, "existing.mp4");
+            File.WriteAllBytes(existing, new byte[] { 1, 2, 3 });
+            try
+            {
+                Assert.Throws<ArgumentException>(() => new FfmpegMp4PipeWriter(ffmpeg, "   ", 64, 64, 30, 18));
+                Assert.Throws<ArgumentException>(() => new FfmpegMp4PipeWriter(ffmpeg, Path.Combine(root, "bad\"quote.mp4"), 64, 64, 30, 18));
+                Assert.Throws<IOException>(() => new FfmpegMp4PipeWriter(ffmpeg, root, 64, 64, 30, 18));
+                Assert.Throws<DirectoryNotFoundException>(() => new FfmpegMp4PipeWriter(ffmpeg, Path.Combine(root, "missing", "out.mp4"), 64, 64, 30, 18));
+                Assert.Throws<IOException>(() => new FfmpegMp4PipeWriter(ffmpeg, existing, 64, 64, 30, 18));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
         }
 
         [Test]
@@ -379,20 +487,93 @@ namespace ZeroEngine.Capture.Tests
 
             var root = Path.Combine(Path.GetTempPath(), "ze-mp4-pipe-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
-            var mp4 = Path.Combine(root, "direct.mp4");
+            var smallMp4 = Path.Combine(root, "small.mp4");
+            var hdMp4 = Path.Combine(root, "hd.mp4");
             try
             {
-                var frame = new byte[64 * 64 * 3];
-                for (int i = 0; i < frame.Length; i += 3) frame[i] = 220;
-                using (var writer = new FfmpegMp4PipeWriter(ffmpeg, mp4, 64, 64, 30, 18))
+                var smallFrame = new byte[64 * 64 * 3];
+                for (int i = 0; i < smallFrame.Length; i += 3) smallFrame[i] = 220;
+                using (var writer = new FfmpegMp4PipeWriter(ffmpeg, smallMp4, 64, 64, 30, 18))
                 {
-                    for (int f = 0; f < 6; f++) writer.WriteFrame(frame);
+                    for (int f = 0; f < 6; f++) writer.WriteFrame(smallFrame);
+                    writer.Complete();
+                    Assert.AreEqual("libx264", writer.Codec);
+                }
+                Assert.IsTrue(File.Exists(smallMp4));
+                Assert.Greater(new FileInfo(smallMp4).Length, 0);
+
+                var largeFrame = new byte[256 * 256 * 3];
+                for (int i = 0; i < largeFrame.Length; i += 3) largeFrame[i + 1] = 200;
+                using (var writer = new FfmpegMp4PipeWriter(ffmpeg, hdMp4, 256, 256, 30, 18))
+                {
+                    for (int f = 0; f < 6; f++) writer.WriteFrame(largeFrame);
                     writer.Complete();
                     Assert.IsTrue(writer.Codec == "h264_nvenc" || writer.Codec == "libx264", writer.Codec);
                 }
-                Assert.IsTrue(File.Exists(mp4));
-                Assert.Greater(new FileInfo(mp4).Length, 0);
+                Assert.IsTrue(File.Exists(hdMp4));
+                Assert.Greater(new FileInfo(hdMp4).Length, 0);
                 Assert.AreEqual(0, Directory.GetFiles(root, "*.png").Length);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [TestCase(2, 1)]
+        [TestCase(6, 1)]
+        [TestCase(8, 3)]
+        public void FfmpegPipeWriter_NvencStartupFailure_FallsBackToLibx264Cleanly(int frames, int iterations)
+        {
+            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath();
+            if (string.IsNullOrEmpty(ffmpeg))
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var root = Path.Combine(Path.GetTempPath(), "ze-mp4-fallback-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var frame = new byte[256 * 256 * 3];
+                for (int i = 0; i < frame.Length; i += 3) frame[i + 2] = 210;
+                for (int iter = 0; iter < iterations; iter++)
+                {
+                    var mp4 = Path.Combine(root, $"fallback-{frames}-{iter}.mp4");
+                    using (var writer = new FfmpegMp4PipeWriter(ffmpeg, mp4, 256, 256, 30, 18, nvencExtraArgs: new[] { "-gpu", "99" }))
+                    {
+                        for (int f = 0; f < frames; f++) writer.WriteFrame(frame);
+                        writer.Complete();
+                        Assert.AreEqual("libx264", writer.Codec);
+                    }
+                    Assert.IsTrue(File.Exists(mp4));
+                    Assert.Greater(new FileInfo(mp4).Length, 0);
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
+        public void FfmpegPipeWriter_Abort_RemovesPartialOutputAndIsIdempotent()
+        {
+            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath();
+            if (string.IsNullOrEmpty(ffmpeg))
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var root = Path.Combine(Path.GetTempPath(), "ze-mp4-abort-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            var mp4 = Path.Combine(root, "aborted.mp4");
+            try
+            {
+                var frame = new byte[64 * 64 * 3];
+                var writer = new FfmpegMp4PipeWriter(ffmpeg, mp4, 64, 64, 30, 18);
+                writer.WriteFrame(frame);
+                writer.WriteFrame(frame);
+                writer.Abort();
+                writer.Dispose();
+                writer.Dispose();
+                Assert.IsFalse(File.Exists(mp4), "Aborted MP4 pipe must not leave partial MP4 files on disk.");
             }
             finally
             {
