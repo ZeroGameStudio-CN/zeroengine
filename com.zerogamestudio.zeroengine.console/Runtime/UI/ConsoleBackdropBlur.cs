@@ -12,6 +12,7 @@ namespace ZeroEngine.Console.UI
     {
         private const string ShaderResourcePath = "ZeroEngine/ConsoleBackdropBlur";
         private static readonly int BlurOffsetId = Shader.PropertyToID("_BlurOffset");
+        private static readonly int HighlightCapId = Shader.PropertyToID("_HighlightCap");
         private static readonly float[] KawaseOffsets = { 0.85f, 1.75f, 2.85f };
 
         private Material blurMaterial;
@@ -47,6 +48,7 @@ namespace ZeroEngine.Console.UI
                 for (int i = 0; i < KawaseOffsets.Length; i++)
                 {
                     blurMaterial.SetFloat(BlurOffsetId, KawaseOffsets[i]);
+                    blurMaterial.SetFloat(HighlightCapId, i == KawaseOffsets.Length - 1 ? 1f : 0f);
                     Graphics.Blit(src, dst, blurMaterial);
                     var tmp = src; src = dst; dst = tmp;
                 }

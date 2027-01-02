@@ -170,5 +170,108 @@ namespace ZeroEngine.Console.Tests
             Assert.That(registry.Revision, Is.EqualTo(revBefore));
             Assert.That(registry.GetTabs(), Is.Empty);
         }
+
+        [Test]
+        public void SanitizeRichTextTags_StripsUnityMarkup_AndPreservesGenericsAndComparisons()
+        {
+            Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags("<color=#8888FF>[Scene] Loading</color>"),
+                Is.EqualTo("[Scene] Loading"));
+            Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags("<b>Warn</b><br/><size=12>Detail</size>"),
+                Is.EqualTo("Warn Detail"));
+            Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags("echo<int> List<string> List<Color> GetComponent<Material>() Resources.Load<Sprite>() <id>"),
+                Is.EqualTo("echo<int> List<string> List<Color> GetComponent<Material>() Resources.Load<Sprite>() <id>"));
+            Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags("if (x<i && i>0) return;"),
+                Is.EqualTo("if (x<i && i>0) return;"));
+            Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags("plain text"), Is.EqualTo("plain text"));
+        }
+
+        [Test]
+        public void VisualCatalogHelper_ResolvesVerbPrefixedCommands_IntoSemanticChineseDomains()
+        {
+            var commands = new[]
+            {
+                new ConsoleCommand("pob.add.weapon", "pob-add-weapon", "pob", "切换武器"),
+                new ConsoleCommand("pob.add.buff", "pob-add-buff", "pob", "添加 Buff"),
+                new ConsoleCommand("pob.change.room", "pob-change-room", "pob", "切换房间"),
+                new ConsoleCommand("pob.clear.ach", "pob-clear-all-achievements", "pob", "清空成就"),
+                new ConsoleCommand("pob.open.panel", "pob-open-panel", "pob", "打开面板"),
+                new ConsoleCommand("pob.max.talents", "pob-max-all-talents", "pob", "满级天赋")
+            };
+
+            var groups = ConsoleVisualCatalogHelper.FilterAndGroup(commands);
+            var map = groups.ToDictionary(g => g.Key, g => g.DisplayName);
+            Assert.That(map["economy"], Is.EqualTo("道具与经济"));
+            Assert.That(map["battle"], Is.EqualTo("战斗调试"));
+            Assert.That(map["scenario"], Is.EqualTo("场景与路线"));
+            Assert.That(map["platform"], Is.EqualTo("平台与联机"));
+            Assert.That(map["ui"], Is.EqualTo("界面与事件"));
+            Assert.That(map["party"], Is.EqualTo("队伍与角色"));
+            Assert.That(map.ContainsKey("add"), Is.False);
+            Assert.That(map.ContainsKey("change"), Is.False);
+            Assert.That(map.ContainsKey("clear"), Is.False);
+        }
+
+        [Test]
+        public void FormatChipLabel_AndEllipsizeEnd_PreserveDistinguishingTails_AndSurrogatePairs()
+        {
+            var weapons = new[]
+            {
+                "Extraction_Weapon_Primary_Katana",
+                "Extraction_Weapon_Primary_Rifle",
+                "Extraction_Weapon_Primary_Pistol"
+            };
+            int prefix = ConsoleVisualCatalogHelper.ComputeCommonPrefixLength(weapons);
+            Assert.That(prefix, Is.EqualTo("Extraction_Weapon_Primary_".Length));
+
+            var formatted = weapons.Select(w => ConsoleVisualCatalogHelper.FormatChipLabel(w, prefix, 24)).ToArray();
+            Assert.That(formatted.Distinct().Count(), Is.EqualTo(3), "Formatted chips must remain distinct.");
+            Assert.That(formatted[0], Does.EndWith("Katana"));
+            Assert.That(formatted[1], Does.EndWith("Rifle"));
+            Assert.That(formatted[2], Does.EndWith("Pistol"));
+            Assert.That(formatted.All(s => ConsoleVisualCatalogHelper.MeasureDisplayUnits(s) <= 24), Is.True);
+
+            string ellipsized = ConsoleVisualCatalogHelper.EllipsizeEnd("pob-quest-reset-runtime-extra-long", 18);
+            Assert.That(ellipsized, Does.EndWith("…"));
+            Assert.That(ConsoleVisualCatalogHelper.MeasureDisplayUnits(ellipsized), Is.LessThanOrEqualTo(18));
+
+            string emoji = ConsoleVisualCatalogHelper.EllipsizeEnd("😀🔥🚀测试命令", 6);
+            Assert.That(emoji, Does.EndWith("…"));
+            Assert.That(char.IsHighSurrogate(emoji[emoji.Length - 2]), Is.False, "Must never split UTF-16 surrogate pairs.");
+
+            Assert.That(ConsoleVisualCatalogHelper.FormatChipLabel(null, 8, 12), Is.EqualTo(string.Empty));
+            Assert.That(ConsoleVisualCatalogHelper.FormatChipLabel(string.Empty, 8, 12), Is.EqualTo(string.Empty));
+            foreach (int tiny in new[] { 2, 4, 5 })
+            {
+                string tinyChip = ConsoleVisualCatalogHelper.FormatChipLabel("PrefixLong_SuperLongTail", 11, tiny);
+                Assert.That(ConsoleVisualCatalogHelper.MeasureDisplayUnits(tinyChip), Is.LessThanOrEqualTo(tiny),
+                    $"FormatChipLabel must respect tiny maxUnits={tiny}");
+            }
+        }
+
+        [Test]
+        public void HighlightMatchRichText_AndCompactSignature_CoverPrefixAcronymSubsequenceAndReadOnly()
+        {
+            Assert.That(ConsoleVisualCatalogHelper.HighlightMatchRichText("pob-stat-forge", "pob-st", "#80A8FF"),
+                Is.EqualTo("<color=#80A8FF><b>pob-st</b></color>at-forge"));
+            Assert.That(ConsoleVisualCatalogHelper.HighlightMatchRichText("pob-add-weapon", "paw", "#80A8FF"),
+                Is.EqualTo("<color=#80A8FF><b>p</b></color>ob-<color=#80A8FF><b>a</b></color>dd-<color=#80A8FF><b>w</b></color>eapon"));
+            Assert.That(ConsoleVisualCatalogHelper.HighlightMatchRichText("pob-add-stat", "pob-st", "#80A8FF"),
+                Is.EqualTo("<color=#80A8FF><b>pob-</b></color>add-<color=#80A8FF><b>st</b></color>at"));
+            Assert.That(ConsoleVisualCatalogHelper.HighlightMatchRichText("无敌测试命令", "无敌", "#80A8FF"),
+                Is.EqualTo("<color=#80A8FF><b>无敌</b></color>测试命令"));
+            Assert.That(ConsoleVisualCatalogHelper.HighlightMatchRichText("echo<int>", "echo", "#80A8FF"),
+                Is.EqualTo("<color=#80A8FF><b>echo</b></color>‹int›"));
+
+            var readOnlyCmd = ConsoleCommand.Create("ze.snap", "ze-snapshot", "ze", "Snapshot", ConsoleCommandEffect.ReadOnly);
+            Assert.That(ConsoleVisualCatalogHelper.FormatCompactSignature(readOnlyCmd), Is.EqualTo("只读"));
+
+            var paramCmd = new ConsoleCommand("pob.ach", "pob-unlock-achievement", "pob", "Unlock",
+                new[]
+                {
+                    new ConsoleParameter("id", typeof(string)),
+                    new ConsoleParameter("force", typeof(bool), optional: true, defaultValue: false)
+                });
+            Assert.That(ConsoleVisualCatalogHelper.FormatCompactSignature(paramCmd), Is.EqualTo("<id> [force]"));
+        }
     }
 }

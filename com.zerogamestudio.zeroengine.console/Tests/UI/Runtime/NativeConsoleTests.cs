@@ -193,7 +193,7 @@ namespace ZeroEngine.Console.UI.Tests
                 while (!choice && Time.realtimeSinceStartupAsDouble < deadline)
                 {
                     choice = view.GetComponentsInChildren<UnityEngine.UI.Button>().FirstOrDefault(button => button.name == "Completion" &&
-                        button.GetComponentInChildren<UnityEngine.UI.Text>().text == "true");
+                        ConsoleVisualCatalogHelper.SanitizeRichTextTags(button.GetComponentInChildren<UnityEngine.UI.Text>().text) == "true");
                     yield return null;
                 }
                 Assert.That(choice, Is.Not.Null);

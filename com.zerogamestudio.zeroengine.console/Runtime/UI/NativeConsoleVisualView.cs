@@ -41,11 +41,13 @@ namespace ZeroEngine.Console.UI
         private ScrollRect quickTabScroll, quickBodyScroll, commandGroupScroll, commandListScroll, commandDetailScroll;
         private ConsoleSurface visualStatusDot;
         private Text visualStatusCommandLabel, visualStatusResultLabel, commandMatchCountLabel;
+        private ConsoleActionHint visualStatusCommandHint, visualStatusResultHint;
         private ConsoleInputField commandSearchInput;
         private Button commandSearchClearButton;
         private string selectedQuickTabId = string.Empty, commandSearchQuery = string.Empty, selectedCommandGroupKey = string.Empty, selectedCommandId = string.Empty;
         private long renderedQuickRevision = -1, renderedCatalogRevision = -1;
         private bool quickWideCards = true, commandsShowGroups = true;
+        private float currentCommandListWidth = 236f, renderedCommandListWidth = -1f;
         private int visualFormGeneration;
         private CancellationTokenSource visualCompletionCts;
         private readonly List<PendingParameterCompletion> pendingParamCompletions = new List<PendingParameterCompletion>();
@@ -159,7 +161,8 @@ namespace ZeroEngine.Console.UI
             commandsPanelRoot = commandGroupColumn = commandGroupDivider = commandGroupListContent = commandListColumn = commandListDivider = commandListContent = commandDetailColumn = commandDetailContent = null;
             quickTabScroll = quickBodyScroll = commandGroupScroll = commandListScroll = commandDetailScroll = null;
             visualStatusDot = null; visualStatusCommandLabel = visualStatusResultLabel = commandMatchCountLabel = null;
-            commandSearchInput = null; commandSearchClearButton = null; renderedQuickRevision = renderedCatalogRevision = -1;
+            visualStatusCommandHint = visualStatusResultHint = null;
+            commandSearchInput = null; commandSearchClearButton = null; renderedQuickRevision = renderedCatalogRevision = -1; renderedCommandListWidth = -1f;
         }
 
         private void EnsureVisualStatusBar()
@@ -172,27 +175,46 @@ namespace ZeroEngine.Console.UI
 
             var dotRect = Rect("AccentBar", visualStatusBar); Stretch(dotRect, new Vector2(0, .5f), new Vector2(0, .5f), new Vector2(16, -3), new Vector2(22, 3));
             visualStatusDot = Surface(dotRect, AccentColor, 3); visualStatusDot.raycastTarget = false;
-            visualStatusCommandLabel = AddChrome(visualStatusBar, "LastCommand", "就绪", 11, TextColor, Vector2.zero, new Vector2(.28f, 1), new Vector2(30, 8), new Vector2(-8, -8));
+            visualStatusCommandLabel = AddChrome(visualStatusBar, "LastCommand", "就绪", 11, TextColor, Vector2.zero, new Vector2(.28f, 1), new Vector2(30, 6), new Vector2(-6, -6));
             visualStatusCommandLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
-            visualStatusResultLabel = AddChrome(visualStatusBar, "LastResult", "操作同步写入终端会话", 11, MutedColor, new Vector2(.28f, 0), Vector2.one, new Vector2(8, 8), new Vector2(-126, -8));
+            visualStatusCommandLabel.gameObject.AddComponent<RectMask2D>();
+            visualStatusCommandLabel.raycastTarget = true;
+            visualStatusCommandHint = Hint(visualStatusCommandLabel.gameObject, "就绪");
+            visualStatusResultLabel = AddChrome(visualStatusBar, "LastResult", string.Empty, 11, MutedColor, new Vector2(.28f, 0), Vector2.one, new Vector2(8, 8), new Vector2(-78, -8));
+            visualStatusResultLabel.raycastTarget = true;
+            visualStatusResultHint = Hint(visualStatusResultLabel.gameObject, string.Empty);
 
-            var copyBtn = MakeFlatTextButton(visualStatusBar, "CopyLastCmd", "复制", SecondaryTextColor, 11, () =>
-            {
-                if (string.IsNullOrEmpty(lastExecutedCommandLine)) { ShowToast("尚未执行命令"); return; }
-                CopyText(lastExecutedCommandLine); ShowToast("已复制命令行");
-            });
-            Stretch((RectTransform)copyBtn.transform, new Vector2(1, .5f), new Vector2(1, .5f), new Vector2(-118, -12), new Vector2(-68, 12));
-            var logBtn = MakeFlatTextButton(visualStatusBar, "OpenLogs", "日志", AccentColor, 11, () => SetViewMode(ConsoleViewMode.Terminal));
-            Stretch((RectTransform)logBtn.transform, new Vector2(1, .5f), new Vector2(1, .5f), new Vector2(-62, -12), new Vector2(-14, 12));
+            MakeGhostIconButton(visualStatusBar, "CopyLastCmd", ConsoleGlyph.Copy, "复制最近执行的命令行",
+                new Vector2(1, .5f), new Vector2(-68, -13), new Vector2(-42, 13), () =>
+                {
+                    if (string.IsNullOrEmpty(lastExecutedCommandLine)) { ShowToast("尚未执行命令"); return; }
+                    CopyText(lastExecutedCommandLine); ShowToast("已复制命令行");
+                });
+            MakeGhostIconButton(visualStatusBar, "OpenLogs", ConsoleGlyph.Terminal, "切换到终端查看完整日志",
+                new Vector2(1, .5f), new Vector2(-38, -13), new Vector2(-12, 13), () => SetViewMode(ConsoleViewMode.Terminal));
             RefreshVisualStatusBar();
         }
 
         private void RefreshVisualStatusBar()
         {
             if (!visualStatusBar || !visualStatusCommandLabel || !visualStatusResultLabel) return;
-            if (!hasLastExecution) { visualStatusDot.color = AccentColor; visualStatusCommandLabel.text = "就绪"; visualStatusResultLabel.text = "可视操作与终端共享会话"; visualStatusResultLabel.color = MutedColor; return; }
-            visualStatusCommandLabel.text = "> " + lastExecutedCommandLine;
-            visualStatusResultLabel.text = string.IsNullOrEmpty(lastExecutedSummary) ? "已完成" : lastExecutedSummary.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (!hasLastExecution)
+            {
+                visualStatusDot.color = AccentColor;
+                visualStatusCommandLabel.text = "就绪";
+                visualStatusResultLabel.text = string.Empty;
+                visualStatusResultLabel.color = MutedColor;
+                if (visualStatusCommandHint) visualStatusCommandHint.Message = "就绪 · 操作同步写入终端会话";
+                if (visualStatusResultHint) visualStatusResultHint.Message = string.Empty;
+                return;
+            }
+            string fullCmd = "> " + lastExecutedCommandLine;
+            string fullRes = string.IsNullOrEmpty(lastExecutedSummary) ? "已完成" : lastExecutedSummary.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            float cmdMaxPx = Mathf.Max(90f, (panel ? panel.sizeDelta.x : preferredSize.x) * 0.28f - 40f);
+            visualStatusCommandLabel.text = ConsoleVisualCatalogHelper.EllipsizeEnd(fullCmd, Mathf.Max(12, Mathf.FloorToInt(cmdMaxPx / 6.2f)));
+            visualStatusResultLabel.text = fullRes;
+            if (visualStatusCommandHint) visualStatusCommandHint.Message = fullCmd;
+            if (visualStatusResultHint) visualStatusResultHint.Message = fullRes;
             var a = lastExecutedStatus == ConsoleResultStatus.Succeeded ? ConsoleQuickItemAccent.Success
                 : (lastExecutedStatus == ConsoleResultStatus.Started || lastExecutedStatus == ConsoleResultStatus.Unconfirmed) ? ConsoleQuickItemAccent.Warning : ConsoleQuickItemAccent.Danger;
             visualStatusDot.color = SemanticColor(a, true); visualStatusResultLabel.color = SemanticColor(a, false);
@@ -223,13 +245,15 @@ namespace ZeroEngine.Console.UI
             Stretch(commandsPanelRoot, Vector2.zero, Vector2.one, new Vector2(1, bottom), new Vector2(-1, -44f));
             bool showGroups = pw >= 700f, changed = showGroups != commandsShowGroups;
             commandsShowGroups = showGroups;
-            float groupW = showGroups ? 128f : 0f, listLeft = showGroups ? groupW + 1f : 0f, listW = Mathf.Clamp((pw - listLeft - 24f) * 0.30f, 184f, 232f);
+            float groupW = showGroups ? 128f : 0f, listLeft = showGroups ? groupW + 1f : 0f, listW = Mathf.Clamp((pw - listLeft - 24f) * 0.32f, 200f, 256f);
+            bool listWChanged = renderedCommandListWidth >= 0f && Mathf.Abs(listW - renderedCommandListWidth) >= 12f;
+            currentCommandListWidth = listW;
             if (commandGroupColumn) { commandGroupColumn.gameObject.SetActive(showGroups); if (showGroups) Stretch(commandGroupColumn, Vector2.zero, new Vector2(0, 1), Vector2.zero, new Vector2(groupW, -43)); }
             if (commandGroupDivider) { commandGroupDivider.gameObject.SetActive(showGroups); if (showGroups) Stretch(commandGroupDivider, Vector2.zero, new Vector2(0, 1), new Vector2(groupW, 0), new Vector2(groupW + 1f, -43)); }
             if (commandListColumn) Stretch(commandListColumn, Vector2.zero, new Vector2(0, 1), new Vector2(listLeft, 0), new Vector2(listLeft + listW, -43));
             if (commandListDivider) Stretch(commandListDivider, Vector2.zero, new Vector2(0, 1), new Vector2(listLeft + listW, 0), new Vector2(listLeft + listW + 1f, -43));
             if (commandDetailColumn) Stretch(commandDetailColumn, Vector2.zero, Vector2.one, new Vector2(listLeft + listW + 1f, 0), new Vector2(0, -43));
-            if (changed && viewMode == ConsoleViewMode.Commands && commandsPanelRoot.gameObject.activeSelf) RebuildCommandsCatalog();
+            if ((changed || listWChanged) && viewMode == ConsoleViewMode.Commands && commandsPanelRoot.gameObject.activeSelf) RebuildCommandsCatalog(resetScroll: changed);
         }
 
         // ───────────────────────────── Quick Panel ─────────────────────────────
@@ -242,13 +266,13 @@ namespace ZeroEngine.Console.UI
             var sb = quickSidebarRoot.gameObject.AddComponent<Image>(); sb.color = SidebarTintColor; sb.raycastTarget = false;
             quickSidebarDivider = AddVerticalHairline(quickPanelRoot, "SidebarDivider", 148f, 0f);
             quickTabScroll = MakeScroll(quickSidebarRoot, "TabScroll", new Vector2(8, 38), new Vector2(-6, -12), 3f, 0, 0, out quickTabListContent);
-            var refreshBtn = MakeFlatTextButton(quickSidebarRoot, "QuickRefresh", "刷新状态", MutedColor, 11, () =>
+            var refreshBtn = MakeFlatIconTextButton(quickSidebarRoot, "QuickRefresh", ConsoleGlyph.Refresh, "刷新", MutedColor, 11, () =>
             {
                 if (quickDynamicSections.Count > 0) RefreshActiveQuickTabDynamicItems(); else RebuildQuickPanel();
                 ShowToast("已刷新状态");
             });
             Stretch((RectTransform)refreshBtn.transform, Vector2.zero, new Vector2(1, 0), new Vector2(10, 8), new Vector2(-10, 32));
-            Hint(refreshBtn.gameObject, "刷新当前场景、锚点与动态状态");
+            Hint(refreshBtn.gameObject, "刷新当前实时状态与动态项");
             quickBodyRoot = Rect("QuickBody", quickPanelRoot); Stretch(quickBodyRoot, Vector2.zero, Vector2.one, new Vector2(149, 0), Vector2.zero);
             quickBodyScroll = MakeScroll(quickBodyRoot, "BodyScroll", Vector2.zero, Vector2.zero, 18f, 24, 18, out quickBodyContent);
         }
@@ -481,6 +505,7 @@ namespace ZeroEngine.Console.UI
         {
             if (!commandsPanelRoot || !host || host.Session == null) return;
             renderedCatalogRevision = host.Registry.Revision;
+            renderedCommandListWidth = currentCommandListWidth;
             if (commandSearchClearButton) commandSearchClearButton.interactable = !string.IsNullOrEmpty(commandSearchQuery);
 
             var groups = ConsoleVisualCatalogHelper.FilterAndGroup(host.Session.GetCommands(host.CreateCaller()), commandSearchQuery);
@@ -516,9 +541,19 @@ namespace ZeroEngine.Console.UI
         {
             bool active = string.Equals(selectedCommandId, cmd.Id, StringComparison.Ordinal); string id = cmd.Id;
             var row = MakeNavRow(commandListContent, "CmdRow_" + id, active, 38f, () => { if (selectedCommandId != id) { ClearActionHint(); selectedCommandId = id; RebuildCommandsCatalog(false); } }, hasTick: true);
-            AddChrome(row, "Name", cmd.Name, 12, active ? Color.white : TextColor, new Vector2(0, .48f), Vector2.one, new Vector2(10, 1), new Vector2(-38, -3), bold: active);
-            AddChrome(row, "Args", cmd.Parameters.Count == 0 ? "" : cmd.Parameters.Count + "参", 10, active ? AccentColor : MutedColor, new Vector2(1, .48f), Vector2.one, new Vector2(-36, 1), new Vector2(-8, -3), TextAnchor.MiddleRight);
-            AddChrome(row, "Desc", string.IsNullOrWhiteSpace(cmd.Description) ? cmd.Signature : cmd.Description, 10, active ? SecondaryTextColor : MutedColor, Vector2.zero, new Vector2(1, .48f), new Vector2(10, 3), new Vector2(-8, 0));
+            bool hasParams = cmd.Parameters.Count > 0;
+            float nameAvailPx = Mathf.Max(110f, currentCommandListWidth - (hasParams ? 58f : 26f));
+            int nameMaxUnits = Mathf.Max(12, Mathf.FloorToInt(nameAvailPx / (12f * 0.58f)));
+            string shownName = ConsoleVisualCatalogHelper.EllipsizeEnd(cmd.Name, nameMaxUnits);
+            string rawDesc = string.IsNullOrWhiteSpace(cmd.Description) ? cmd.Signature : cmd.Description;
+            float descAvailPx = Mathf.Max(130f, currentCommandListWidth - 26f);
+            int descMaxUnits = Mathf.Max(16, Mathf.FloorToInt(descAvailPx / (10f * 0.58f)));
+            string shownDesc = ConsoleVisualCatalogHelper.EllipsizeEnd(rawDesc, descMaxUnits);
+            AddChrome(row, "Name", shownName, 12, active ? Color.white : TextColor, new Vector2(0, .48f), Vector2.one, new Vector2(10, 1), new Vector2(hasParams ? -38 : -8, -3), bold: active);
+            AddChrome(row, "Args", hasParams ? cmd.Parameters.Count + "参" : "", 10, active ? AccentColor : MutedColor, new Vector2(1, .48f), Vector2.one, new Vector2(-36, 1), new Vector2(-8, -3), TextAnchor.MiddleRight);
+            AddChrome(row, "Desc", shownDesc, 10, active ? SecondaryTextColor : MutedColor, Vector2.zero, new Vector2(1, .48f), new Vector2(10, 3), new Vector2(-8, 0));
+            if (shownName != cmd.Name || shownDesc != rawDesc)
+                Hint(row.gameObject, cmd.Name + (string.IsNullOrWhiteSpace(rawDesc) ? string.Empty : " · " + rawDesc));
         }
 
         private void RebuildSelectedCommandDetail(ConsoleCommand cmd)
@@ -585,16 +620,23 @@ namespace ZeroEngine.Console.UI
             };
             form.RefreshPreview();
 
-            var footer = MakeHRow(parent, "FormActions", 28f, 8f);
+            var footer = MakeHRow(parent, "FormActions", 28f, 6f);
             Action<Action<string>> runIfValid = fn => { if (ConsoleVisualCatalogHelper.TryBuildCommandLine(cmd, ReadFormValues(form), out string line, out string err)) fn(line); else ShowToast(err); };
-            SetLayout(MakeVisualButton(footer, "ExecuteForm", submitLabel, SelectedColor, Color.white, 12, () => runIfValid(l => _ = TryInteractiveSubmit(l, false))), w: 92f);
-            if (showPinButton) SetLayout(MakeVisualButton(footer, "PinForm", "★ 收藏", SurfaceColor, SecondaryTextColor, 11, () => runIfValid(l => TogglePinCommand(l))), w: 66f);
-            SetLayout(MakeVisualButton(footer, "ToTerminal", "填到终端", SurfaceColor, SecondaryTextColor, 11, () =>
+            var execBtn = MakeVisualButton(footer, "ExecuteForm", submitLabel, SelectedColor, Color.white, 12, () => runIfValid(l => _ = TryInteractiveSubmit(l, false)));
+            SetLayout(execBtn, w: 88f);
+            Hint(execBtn.gameObject, "执行当前配置命令");
+            if (showPinButton)
+            {
+                var pinBtn = MakeVisualIconButton(footer, "PinForm", ConsoleGlyph.Pin, SurfaceColor, SecondaryTextColor, "收藏此命令到终端快捷栏", () => runIfValid(l => TogglePinCommand(l)));
+                SetLayout(pinBtn, w: 28f);
+            }
+            var toTermBtn = MakeVisualIconButton(footer, "ToTerminal", ConsoleGlyph.Terminal, SurfaceColor, SecondaryTextColor, "填入终端命令行继续编辑", () =>
             {
                 string line = ConsoleVisualCatalogHelper.TryBuildCommandLine(cmd, ReadFormValues(form), out string b, out _) ? b : cmd.Name;
                 SetViewMode(ConsoleViewMode.Terminal);
                 if (input) { input.text = line; input.caretPosition = observedCaret = line.Length; input.Select(); input.ActivateInputField(); }
-            }), w: 74f);
+            });
+            SetLayout(toTermBtn, w: 28f);
             SetLayout(Rect("Spacer", footer), flexW: 1f);
         }
 
@@ -710,22 +752,57 @@ namespace ZeroEngine.Console.UI
 
             int total = matched.Count, cap = field.Expanded ? 24 : 3;
             if (matched.Count > cap) matched.RemoveRange(cap, matched.Count - cap);
-            int chipCount = matched.Count + (!field.Expanded && total > matched.Count ? 1 : 0);
+            bool hasMore = !field.Expanded && total > matched.Count;
+            int chipCount = matched.Count + (hasMore ? 1 : 0);
             field.CandidateContainer.gameObject.SetActive(true);
-            float maxW = ResolveCandidateRowWidth(field.CandidateContainer); string cur = (field.ReadValue() ?? string.Empty).Trim();
+            float maxW = ResolveCandidateRowWidth(field.CandidateContainer);
+            float moreW = hasMore ? Mathf.Clamp(EstimateTextPixels("+" + (total - matched.Count), 10) + 16f, 40f, 56f) : 0f;
+            string[] chipLabels = ResolveCandidateChipLabels(matched, maxW, moreW, hasMore, out float maxChipPx);
+            string cur = (field.ReadValue() ?? string.Empty).Trim();
             BuildChipFlow(field.CandidateContainer, "CandRow", chipCount, maxW, 21f, 5f,
-                i => i < matched.Count ? Mathf.Clamp(EstimateTextPixels(FormatChipText(matched[i]), 10) + 18f, 46f, Mathf.Min(185f, maxW)) : Mathf.Clamp(EstimateTextPixels("+" + (total - matched.Count), 10) + 18f, 42f, 68f),
+                i => i < matched.Count ? Mathf.Clamp(EstimateTextPixels(chipLabels[i], 10) + 18f, 46f, maxChipPx) : moreW,
                 (row, i, w) =>
                 {
-                    if (i == matched.Count) { SetLayout(MakeVisualButton(row, "Cand_More", "+" + (total - matched.Count), FlatFormBgColor, MutedColor, 10, () => { field.Expanded = true; RenderParameterCandidateChips(field); }), w: w, h: 21f); return; }
+                    if (i == matched.Count)
+                    {
+                        var moreBtn = MakeVisualButton(row, "Cand_More", "+" + (total - matched.Count), FlatFormBgColor, MutedColor, 10, () => { field.Expanded = true; RenderParameterCandidateChips(field); });
+                        SetLayout(moreBtn, w: w, h: 21f);
+                        Hint(moreBtn.gameObject, "展开其余 " + (total - matched.Count) + " 个候选");
+                        return;
+                    }
                     var item = matched[i]; string val = item.Value; bool sel = string.Equals(cur, val, StringComparison.OrdinalIgnoreCase);
-                    var chip = MakeVisualButton(row, "Cand_" + i, FormatChipText(item), sel ? ChipActiveBgColor : SurfaceColor, sel ? AccentColor : SecondaryTextColor, 10, () => { field.WriteValue(val); field.CurrentFilter = string.Empty; RenderParameterCandidateChips(field); });
-                    SetLayout(chip, w: w, h: 21f); if (!string.IsNullOrEmpty(item.Description)) Hint(chip.gameObject, val + " · " + item.Description);
+                    var chip = MakeVisualButton(row, "Cand_" + i, chipLabels[i], sel ? ChipActiveBgColor : SurfaceColor, sel ? AccentColor : SecondaryTextColor, 10, () => { field.WriteValue(val); field.CurrentFilter = string.Empty; RenderParameterCandidateChips(field); });
+                    SetLayout(chip, w: w, h: 21f);
+                    if (!string.IsNullOrEmpty(item.Description)) Hint(chip.gameObject, val + " · " + item.Description);
+                    else if (!string.Equals(chipLabels[i], val, StringComparison.Ordinal)) Hint(chip.gameObject, val);
                 });
             RebuildLayoutBottomUp(field.CandidateContainer);
         }
 
-        private static string FormatChipText(ConsoleCompletionItem item) { string s = string.IsNullOrEmpty(item.Label) ? item.Value : item.Label; return s.Length > 24 ? s.Substring(0, 23) + "…" : s; }
+        private static string[] ResolveCandidateChipLabels(List<ConsoleCompletionItem> matched, float maxW, float moreW, bool hasMore, out float maxChipPx)
+        {
+            var rawLabels = new string[matched.Count];
+            for (int i = 0; i < matched.Count; i++) rawLabels[i] = string.IsNullOrEmpty(matched[i].Label) ? matched[i].Value : matched[i].Label;
+            int commonPrefix = ConsoleVisualCatalogHelper.ComputeCommonPrefixLength(rawLabels);
+            int maxChipUnits = hasMore ? 22 : 26;
+            var chipLabels = FormatChipLabels(rawLabels, commonPrefix, maxChipUnits);
+            maxChipPx = Mathf.Min(210f, maxW);
+            if (!hasMore) return chipLabels;
+            float naturalSum = 0f;
+            for (int i = 0; i < matched.Count; i++) naturalSum += Mathf.Clamp(EstimateTextPixels(chipLabels[i], 10) + 18f, 46f, maxChipPx);
+            float avail = maxW - moreW - matched.Count * 5f;
+            if (naturalSum <= avail) return chipLabels;
+            maxChipPx = Mathf.Clamp(avail / Mathf.Max(1, matched.Count), 78f, 176f);
+            int fittedUnits = Mathf.Max(8, Mathf.FloorToInt((maxChipPx - 16f) / 6.0f));
+            return fittedUnits < maxChipUnits ? FormatChipLabels(rawLabels, commonPrefix, fittedUnits) : chipLabels;
+        }
+
+        private static string[] FormatChipLabels(string[] rawLabels, int commonPrefix, int maxUnits)
+        {
+            var result = new string[rawLabels.Length];
+            for (int i = 0; i < rawLabels.Length; i++) result[i] = ConsoleVisualCatalogHelper.FormatChipLabel(rawLabels[i], commonPrefix, maxUnits);
+            return result;
+        }
 
         private float ResolveCandidateRowWidth(RectTransform c)
         {
@@ -824,18 +901,42 @@ namespace ZeroEngine.Console.UI
             return sr;
         }
 
-        private Button MakeFlatTextButton(Transform parent, string name, string label, Color textColor, int size, Action action)
+        private Button CreateVisualButtonBase(Transform parent, string name, Color bgColor, Color hoverColor, Action action, out RectTransform rect)
         {
-            var btn = MakeVisualButton(parent, name, label, GhostButtonColor, textColor, size, action);
-            ApplyFlatButtonTint(btn, GhostButtonColor, new Color(.22f, .24f, .32f, .46f), PressTintColor);
+            rect = Rect(name, parent);
+            var btn = rect.gameObject.AddComponent<Button>();
+            btn.targetGraphic = Surface(rect, Color.white, 5);
+            btn.navigation = new Navigation { mode = Navigation.Mode.None };
+            ApplyFlatButtonTint(btn, bgColor, hoverColor, PressTintColor);
+            btn.onClick.AddListener(() => action());
+            return btn;
+        }
+
+        private Button MakeFlatIconTextButton(Transform parent, string name, ConsoleGlyph glyph, string label, Color textColor, int size, Action action)
+        {
+            var btn = CreateVisualButtonBase(parent, name, GhostButtonColor, new Color(.22f, .24f, .32f, .46f), action, out var rect);
+            float labelW = Mathf.Max(28f, EstimateTextPixels(label, size) + 4f);
+            float halfW = (14f + 5f + labelW) * 0.5f;
+            var icon = Icon("Icon", rect, glyph); icon.color = textColor;
+            Stretch(icon.rectTransform, new Vector2(.5f, .5f), new Vector2(.5f, .5f), new Vector2(-halfW, -7), new Vector2(-halfW + 14f, 7));
+            AddChrome(rect, "Label", label, size, textColor, new Vector2(.5f, 0), new Vector2(.5f, 1), new Vector2(-halfW + 19f, 0), new Vector2(halfW, 0), TextAnchor.MiddleLeft);
+            return btn;
+        }
+
+        private Button MakeVisualIconButton(Transform parent, string name, ConsoleGlyph glyph, Color bgColor, Color iconColor, string hint, Action action)
+        {
+            Color hover = bgColor.a < .05f ? new Color(.20f, .22f, .29f, .44f) : new Color(Mathf.Min(1f, bgColor.r + .09f), Mathf.Min(1f, bgColor.g + .10f), Mathf.Min(1f, bgColor.b + .12f), Mathf.Min(1f, bgColor.a + .18f));
+            var btn = CreateVisualButtonBase(parent, name, bgColor, hover, action, out var rect);
+            var icon = Icon("Icon", rect, glyph); icon.color = iconColor;
+            Stretch(icon.rectTransform, new Vector2(.5f, .5f), new Vector2(.5f, .5f), new Vector2(-7, -7), new Vector2(7, 7));
+            if (!string.IsNullOrEmpty(hint)) Hint(rect.gameObject, hint);
             return btn;
         }
 
         private Button MakeVisualButton(Transform parent, string name, string label, Color bgColor, Color textColor, int size, Action action)
         {
-            var rect = Rect(name, parent); var btn = rect.gameObject.AddComponent<Button>(); btn.targetGraphic = Surface(rect, Color.white, 5); btn.navigation = new Navigation { mode = Navigation.Mode.None };
             Color hover = bgColor.a < .05f ? new Color(.20f, .22f, .29f, .44f) : new Color(Mathf.Min(1f, bgColor.r + .09f), Mathf.Min(1f, bgColor.g + .10f), Mathf.Min(1f, bgColor.b + .12f), Mathf.Min(1f, bgColor.a + .18f));
-            ApplyFlatButtonTint(btn, bgColor, hover, PressTintColor); btn.onClick.AddListener(() => action());
+            var btn = CreateVisualButtonBase(parent, name, bgColor, hover, action, out var rect);
             AddChrome(rect, "Label", label, size, textColor, Vector2.zero, Vector2.one, new Vector2(6, 0), new Vector2(-6, 0), TextAnchor.MiddleCenter);
             return btn;
         }
