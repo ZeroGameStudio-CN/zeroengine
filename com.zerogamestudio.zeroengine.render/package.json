@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.render",
-  "version": "1.5.4",
+  "version": "2.0.0",
   "displayName": "ZeroEngine Render",
   "description": "Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.",
   "unity": "6000.6",

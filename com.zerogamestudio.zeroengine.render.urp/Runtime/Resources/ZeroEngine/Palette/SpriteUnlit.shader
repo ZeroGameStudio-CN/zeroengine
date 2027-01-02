@@ -26,7 +26,6 @@ Shader "Hidden/ZeroEngine/Palette/SpriteUnlit"
         Pass
         {
             HLSLPROGRAM
-            #include "Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/VisualPaletteMaterial.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/Core2D.hlsl"
 
             #pragma vertex UnlitVertex
@@ -54,7 +53,11 @@ Shader "Hidden/ZeroEngine/Palette/SpriteUnlit"
             // NOTE: Do not ifdef the properties here as SRP batcher can not handle different layouts.
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
+                half _VisualPaletteMode;
+                half4 _VisualPaletteInk;
             CBUFFER_END
+            #define ZEROENGINE_VISUAL_PALETTE_IN_CBUFFER
+            #include "Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/VisualPaletteMaterial.hlsl"
 
             Varyings UnlitVertex(Attributes input)
             {

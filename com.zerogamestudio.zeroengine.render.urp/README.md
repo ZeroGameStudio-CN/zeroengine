@@ -2,6 +2,12 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 2.0.0 · Pure-GPU Entry shader slimming & full SRP-Batcher URP Palette shaders (Unity 6000.7 / URP 17.7)
+
+- Requires `com.zerogamestudio.zeroengine.render` `2.0.0`, Unity `6000.7`, and URP `17.7.0`.
+- Upgrades all 6 packaged `Hidden/ZeroEngine/Palette/{Sprite,SpriteLit,SpriteUnlit,ParticlesUnlit,ParticlesLit,Lit}` shaders (with pinned URP 17.7 `Palette*Input.hlsl` CBUFFER includes) to full SRP Batcher compatibility across all passes and adds `hasSpritePerDraw` non-SpriteRenderer fallback on `Palette/Sprite` while preserving implicit `SRPDefaultUnlit` compatibility for URP 2D/Forward/Deferred renderers.
+- Slims `Hidden/ZeroEngine/SpriteEntryGather` (`ZeroEngineSpriteEntryGather.shader`) to pure-GPU procedural 232-quad shards with zero texture fetches and all 18 properties in `UnityPerMaterial`.
+
 ## 1.5.4 · Align cohort pin with ZeroEngine Render 1.5.4
 
 - Requires `com.zerogamestudio.zeroengine.render` `1.5.4` (`BloodFormation` LRU mesh cache, merged drop rendering, fast `ContactField`/`GetNearestLookup`, analytical velocities, and 2-pass `BodyVisualSampler`).
@@ -56,7 +62,7 @@ Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World
 
 # ZeroEngine Render URP
 
-Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
+Pixel-art rim lighting for Unity 6.7 (URP 17.7).
 Version 0.13.3 requires `com.zerogamestudio.zeroengine.render` 0.16.1 and `com.unity.modules.animation` 1.0.0,
 and adds `SurfaceInfluenceMap` (2D XZ contact-AO / coverage removal-addition / HDR bounce-light
 baker supporting both room anchors and dynamic placed decoration emitters) and
@@ -99,7 +105,7 @@ Zero-C#-per-room URP presentation pipeline under `ZeroEngine.Render.Urp`:
 - `ZeroEngine/VFX/CrossCoreFlare2D` (`LoadCrossCoreFlare`) — collapsing lock-on charge ring (`_ChargeMode=1`) and compact active origin star glint (`_ChargeMode=0`).
 - `ZeroEngine/VFX/PixelSpark2D` (`LoadPixelSpark`) — crisp premultiplied pixel-art square ember and stretched streak particle shader.
 - `ZeroEngine/VFX/SpriteAfterimage2D` (`LoadSpriteAfterimage`) — silhouette-tinted sprite afterimage shader.
-- `ZeroEngine/VFX/SpriteEntryGather` (`LoadSpriteEntryGather`, named pass `ENTRYGATHER`) — 100% material-property-driven sprite/mesh entry gather shader supporting `0=Legacy`, `1=OverlaySlashRift` (reveals the entity's real lit/fogged body directly behind the convergence impact flash at `_BodyRevealAt` with zero lighting/fog color shift, overlaying only flash/glitch-slash/X-slash/deterministic scan-cut accents), and `2=OpaqueShellSlashRift`, with optional `VisualPalette.hlsl` remapping and `Interleaved`/`CenterOutward`/`BottomToTop` deterministic finisher patterns.
+- `ZeroEngine/VFX/SpriteEntryGather` (`LoadSpriteEntryGather`, named pass `ENTRYGATHER`) — procedural zero-texture-sample URP 2D blood-condensation shader paired with `EntryGridBodyDriver` and `EntryGridShardView` (`_GridCondense` tiers `0=Off`, `1=Balanced`, `2=BloodSurge`; `_GridBoss`; `_EntryGridTiming`; per-camera screen-space neighbor clamping; optional `VisualPalette.hlsl` remapping with exact `3/256` linear blue-channel cap).
 
 Focused verification: `ZeroEngine.Render.Tests.SpriteEntryGatherShaderTests`.
 
@@ -113,10 +119,7 @@ for choosing another style, room reuse and disposal.
 
 ## Sprite palette compatibility
 
-Use the URP version supplied with the Editor. In URP 17.7, the lit, normals
-and unlit vertex paths initialize the instance ID before skinning so each
-sprite uses its own flip and tint. URP 17.6 keeps its original per-sprite
-setup. Existing materials keep their shader names, properties and GUIDs.
+Requires Unity 6000.7 / URP 17.7.0 (`PaletteLitInput.hlsl`, `PaletteParticlesLitInput.hlsl`, and `PaletteParticlesUnlitInput.hlsl` pin URP 17.7 `UnityPerMaterial` CBUFFER layouts for full SRP Batcher compatibility). In URP 17.7, the sprite, lit, normals, and unlit vertex paths initialize the instance ID before skinning so each sprite uses its own flip and tint, and `Palette/Sprite` guards non-SpriteRenderer draws via `hasSpritePerDraw`. Existing materials keep their shader names, properties, and GUIDs.
 
 ## Status lens
 

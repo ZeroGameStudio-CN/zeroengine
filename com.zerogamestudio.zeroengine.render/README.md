@@ -2,6 +2,12 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 2.0.0 · Pure-GPU single-generation entry & SRP-Batcher VisualPalette header guard
+
+- **Breaking (`ZeroEngine.Render.Entry`)**: Retires legacy CPU entry reconstruction (`SpriteEntryFragments`, `MeshEntryReconstruction`, `MeshPoseProjection`) and unused shader IDs (`MainTex`, `Fade`) in favor of pure-GPU `EntryGridBodyDriver` + shared 232-quad `EntryGridShardView` + `EntryGridReconstruction.hlsl`.
+- `EntryGridBodyDriver` deduplicates overlapping drivers on the same renderer with LIFO `MaterialPropertyBlock` restoration (`beginContextRendering -> endContextRendering`) and isolates PlayMode host lifetime (`DontSaveInBuild`).
+- `VisualPaletteMaterial.hlsl` adds a backwards-compatible `#ifndef ZEROENGINE_VISUAL_PALETTE_IN_CBUFFER` guard so URP palette shaders can declare `_VisualPaletteMode`/`_VisualPaletteInk` inside `CBUFFER_START(UnityPerMaterial)` for full SRP Batcher compatibility.
+
 ## 1.5.4 · BloodFormation LRU mesh cache, merged drop rendering, fast contact field & zero-List sampling
 
 - `BloodFormation.SurfaceCache` / `FormationSurface` replace full-clear eviction (`>8` meshes / `>=24` templates) with bounded LRU retention (48 meshes / 64 templates), precompute per-cell surface shading/seam terms, cache renderer/material state via `Shader.PropertyToID`, and upload via `Mesh.SetColors`.
@@ -338,17 +344,17 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
 
 Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTests`, `ZeroEngine.Render.Tests.Editor.BodyVisualSilhouetteCacheTests`, `ZeroEngine.Render.Tests.Runtime.SharedParticleBurstPoolPlayModeTests`.
 
-## Portable Sprite & Mesh Entry Presentation in 0.15.0
+## Pure-GPU Entry Grid Presentation
 
-`ZeroEngine.Render.Entry` provides pipeline-agnostic, zero-gameplay-dependency entry presentation primitives for sprites, Spine meshes, and skinned meshes:
+`ZeroEngine.Render.Entry` provides pipeline-agnostic, zero-gameplay-dependency pure-GPU entry presentation primitives for sprites, Spine meshes, and skinned meshes:
 
-- `EntryPresentationShaderIds`: canonical shader property IDs and material-driven contract readers (`ReadEntryMode`, `UsesFastBodyReveal`, `ReadBodyRevealAt`, `ReadSettleAt`, `ReadDuration`). No hardcoded reveal timings or project palette names.
-- `SpriteEntryFragments`: builds and caches clipped sprite fragment meshes for `Simple` `SpriteRenderer`s with optional pooled retention via `ISpriteEntryFragmentHost` and `VisualPalette` property-block binding. In fast-reveal mode (`_EntryMode > 0`), skips per-frame CPU `OverrideGeometry` uploads and native sprite cloning, revealing the authored lit/fogged sprite directly at `_BodyRevealAt` with foreground sorting (`sortingOrder + 1`) and `SetDepthOffset(float)`.
-- `MeshPoseProjection`: captures `MeshRenderer`/`SkinnedMeshRenderer` poses onto an orthographic `SpriteRenderer` projection with optional GPU `CopyTexture` fast path, isolated `_ProjectionParams`/`unity_OrthoParams` and global `FOG_LINEAR`/`FOG_EXP`/`FOG_EXP2` state restoration, `WorldBounds`, and `ComputeForegroundDepthOffset`.
-- `MeshEntryReconstruction`: reveals live mesh/skinned-mesh bodies using their original materials. Fast-reveal mode (`prepareCellCut: false`) skips triangle cell-cutting and per-frame CPU vertex uploads completely, revealing the authored mesh directly at `revealAt` while keeping lazy cell-cut fallback for legacy scan or front-driven animations (`ApplyCellFront`, `ApplyCoverage`).
+- `EntryPresentationShaderIds`: canonical shader property IDs and material-driven contract readers (`SupportsGpuEntryStyle`, `SupportsGpuEntryGrid`, `UsesGpuEntryGrid`, `ReadGridCondenseTier`, `UsesGridCondense`, `ReadGpuGridTiming`, `ReadGpuGridColors`, `ApplyPaletteWithBlueCap`, `ReadDuration`) with linear blue-channel capping (`EntryBlueCap = 0.01171875`).
+- `EntryGridBodyDriver`: locks 48-PPU art-pixel cell geometry against live renderer bounds and applies `_EntryGrid*` uniforms non-destructively inside a single URP render window (`beginContextRendering -> endContextRendering`) so Outline, HitFlash, and Spine per-submesh `MaterialPropertyBlock` state and SRP Batcher compatibility are restored immediately.
+- `EntryGridShardView`: shares one static 232-quad (`200` Beat-1 blood droplets + `32` Beat-2 arterial band droplets) GPU mesh per actor (1 draw call, zero CPU cutting, zero texture reads), disables rendering after `ShardCutoff` while remaining a screen-space neighbor occluder through `SettleAt`, and performs camera-isolated pairwise horizontal clamping.
+- `Runtime/Shaders/EntryGridReconstruction.hlsl`: portable 8-band entry grid alpha/color HLSL contract consumed by custom URP ShaderGraph character shaders.
 - `VisualPalette.Apply(MaterialPropertyBlock)`: binds `_VisualPaletteMode` and `_VisualPaletteInk` directly onto renderer property blocks without mutating shared materials.
 
-Focused verification: `ZeroEngine.Render.Tests.Editor.EntryPresentationTests`.
+Focused verification: `ZeroEngine.Render.Tests.Editor.EntryPresentationTests` and `ZeroEngine.Render.Tests.SpriteEntryGatherShaderTests`.
 
 
 

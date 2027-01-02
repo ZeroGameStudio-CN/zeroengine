@@ -13,17 +13,14 @@ namespace ZeroEngine.Render.Entry
     /// </summary>
     public sealed class EntryGridBodyDriver : IDisposable
     {
-        private const float ReferencePixelsPerUnit = 72f;
         private const float ArtPixelsPerUnit = 48f;
 
         private static readonly List<EntryGridBodyDriver> activeDrivers = new(16);
+        private static readonly HashSet<Renderer> appliedRenderersThisPass = new();
         private static bool hooksRegistered;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStaticState()
-        {
-            CleanupAllHooks();
-        }
+        private static void ResetStaticState() => CleanupAllHooks();
 
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
@@ -47,6 +44,7 @@ namespace ZeroEngine.Render.Entry
             for (int i = activeDrivers.Count - 1; i >= 0; i--)
                 activeDrivers[i]?.RestoreFromRenderWindow();
             activeDrivers.Clear();
+            appliedRenderersThisPass.Clear();
             UnregisterRenderHooks();
         }
 
@@ -68,23 +66,35 @@ namespace ZeroEngine.Render.Entry
 
         private static void HandleBeginContextRendering(ScriptableRenderContext context, List<Camera> cameras)
         {
-            for (int i = activeDrivers.Count - 1; i >= 0; i--)
+            appliedRenderersThisPass.Clear();
+            try
             {
-                var driver = activeDrivers[i];
-                if (driver == null || driver.disposed || !driver.renderer)
+                for (int i = activeDrivers.Count - 1; i >= 0; i--)
                 {
-                    if (driver != null) driver.RestoreFromRenderWindow();
-                    activeDrivers.RemoveAt(i);
-                    continue;
+                    var driver = activeDrivers[i];
+                    if (driver == null || driver.disposed || !driver.renderer)
+                    {
+                        if (driver != null) driver.RestoreFromRenderWindow();
+                        activeDrivers.RemoveAt(i);
+                        continue;
+                    }
+                    if (appliedRenderersThisPass.Contains(driver.renderer))
+                        continue;
+                    driver.ApplyToRenderWindow();
+                    if (driver.windowApplied)
+                        appliedRenderersThisPass.Add(driver.renderer);
                 }
-                driver.ApplyToRenderWindow();
+            }
+            finally
+            {
+                appliedRenderersThisPass.Clear();
             }
             if (activeDrivers.Count == 0) UnregisterRenderHooks();
         }
 
         private static void HandleEndContextRendering(ScriptableRenderContext context, List<Camera> cameras)
         {
-            for (int i = activeDrivers.Count - 1; i >= 0; i--)
+            for (int i = 0; i < activeDrivers.Count; i++)
                 activeDrivers[i]?.RestoreFromRenderWindow();
         }
 
@@ -108,7 +118,6 @@ namespace ZeroEngine.Render.Entry
         private float bottomOffsetFromRootY;
         private float centerOffsetFromRootZ;
         private float frozenExtentsZ;
-        private float screenPixelsPerUnit = ReferencePixelsPerUnit;
 
         private Vector4 currentState;
         private Vector4 currentBounds;
@@ -172,13 +181,9 @@ namespace ZeroEngine.Render.Entry
             if (disposed || !renderer) return false;
             Bounds bounds;
             if (overrideWorldBounds.HasValue)
-            {
                 bounds = overrideWorldBounds.Value;
-            }
             else if (!TryReadTightWorldBounds(renderer, out bounds))
-            {
                 return false;
-            }
 
             if (bounds.size.x < 0.0001f || bounds.size.y < 0.0001f)
                 return false;
@@ -198,7 +203,6 @@ namespace ZeroEngine.Render.Entry
             offsetFromRootX = (bounds.center.x - rootPos.x) * sigma;
             bottomOffsetFromRootY = bounds.min.y - rootPos.y;
             centerOffsetFromRootZ = bounds.center.z - rootPos.z;
-            screenPixelsPerUnit = ResolveScreenPixelsPerUnit(bounds.center);
             geometryLocked = true;
             RecomputeFrameVectors(currentProgress, default);
             return true;
@@ -228,8 +232,7 @@ namespace ZeroEngine.Render.Entry
                 new Vector3(frozenWidth, frozenHeight, frozenExtentsZ * 2f));
 
             float invCell = 1f / Mathf.Max(0.0001f, cellWorldSize);
-            int settleFlashMode = EntryPresentationShaderIds.ReadGridSettleFlash(styleMaterial);
-            currentState = new Vector4(1f, progress, sigma * invCell, settleFlashMode);
+            currentState = new Vector4(1f, progress, sigma * invCell, 0f);
             currentBounds = new Vector4(currentOriginWorld.x, currentOriginWorld.y, gridCols, gridRows);
             EntryPresentationShaderIds.ReadGpuGridColors(styleMaterial, palette, out currentPrimaryColor, out currentHotColor);
         }
@@ -338,9 +341,6 @@ namespace ZeroEngine.Render.Entry
             }
         }
 
-        /// <summary>
-        /// Checks whether the renderer currently carries finite, non-degenerate geometry suitable for pure-GPU locking.
-        /// </summary>
         public static bool HasValidCurrentGeometry(Renderer target) =>
             TryReadTightWorldBounds(target, out var bounds) && IsFinitePositiveBounds(bounds);
 
@@ -414,26 +414,6 @@ namespace ZeroEngine.Render.Entry
                 Mathf.Abs(x.y) + Mathf.Abs(y.y) + Mathf.Abs(z.y),
                 Mathf.Abs(x.z) + Mathf.Abs(y.z) + Mathf.Abs(z.z)) * 2f;
             return new Bounds(model.MultiplyPoint3x4(local.center), size);
-        }
-
-        private static float ResolveScreenPixelsPerUnit(Vector3 worldCenter)
-        {
-            Camera cam = Camera.main;
-            if (!cam || !cam.isActiveAndEnabled || cam.pixelHeight <= 0)
-                return ReferencePixelsPerUnit;
-
-            float rho;
-            if (cam.orthographic)
-            {
-                rho = cam.pixelHeight / Mathf.Max(0.01f, cam.orthographicSize * 2f);
-            }
-            else
-            {
-                float dist = Mathf.Max(0.1f, Mathf.Abs(Vector3.Dot(worldCenter - cam.transform.position, cam.transform.forward)));
-                float frustumHeight = 2f * dist * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
-                rho = cam.pixelHeight / Mathf.Max(0.01f, frustumHeight);
-            }
-            return float.IsFinite(rho) ? Mathf.Clamp(rho, 24f, 240f) : ReferencePixelsPerUnit;
         }
 
         public void Dispose()

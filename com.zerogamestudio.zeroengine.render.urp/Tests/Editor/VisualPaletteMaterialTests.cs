@@ -21,6 +21,33 @@ namespace ZeroEngine.Render.Tests
             var shader = Shader.Find(name);
             Assert.That(shader && shader.isSupported, Is.True, name);
             Assert.That(ShaderUtil.ShaderHasError(shader), Is.False, name);
+
+            var mat = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                int passCount = Mathf.Max(1, mat.passCount);
+                for (int pass = 0; pass < passCount; pass++)
+                    ShaderUtil.CompilePass(mat, pass, true);
+                Assert.That(ShaderUtil.ShaderHasError(shader), Is.False, $"{name} compiled with shader errors.");
+
+                if (GraphicsSettings.currentRenderPipeline != null && GraphicsSettings.useScriptableRenderPipelineBatching)
+                {
+                    var compat = typeof(ShaderUtil).GetMethod(
+                        "GetSRPBatcherCompatibilityCode", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    var reason = typeof(ShaderUtil).GetMethod(
+                        "GetSRPBatcherCompatibilityIssueReason", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    Assert.That(compat, Is.Not.Null, "ShaderUtil.GetSRPBatcherCompatibilityCode must exist.");
+                    var shaderData = ShaderUtil.GetShaderData(shader);
+                    int subshaderIndex = shaderData != null && shaderData.ActiveSubshaderIndex >= 0 ? shaderData.ActiveSubshaderIndex : 0;
+                    int code = (int)compat.Invoke(null, new object[] { shader, subshaderIndex });
+                    string issue = code == 0 ? "compatible" : reason?.Invoke(null, new object[] { shader, subshaderIndex, code }) as string;
+                    Assert.That(code, Is.Zero, $"{name} (subshader {subshaderIndex}) must be SRP Batcher compatible (code={code}): {issue}");
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(mat);
+            }
         }
 
         [Test]
@@ -68,6 +95,31 @@ namespace ZeroEngine.Render.Tests
                 cache.Clear();
                 Object.DestroyImmediate(root);
                 Object.DestroyImmediate(original);
+                Object.DestroyImmediate(texture);
+            }
+        }
+
+        [Test]
+        public void SpriteAdapter_RendersVisibleInkWithoutSpritePerDrawAndPreservesTransparentHoles()
+        {
+            var shader = Shader.Find("Hidden/ZeroEngine/Palette/Sprite");
+            Assert.That(shader && shader.isSupported, Is.True);
+            var texture = new Texture2D(2, 1, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            texture.SetPixels(new[] { Color.clear, Color.red });
+            texture.Apply();
+            var material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            material.SetTexture("_MainTex", texture);
+            material.SetColor("_Color", Color.white);
+            material.SetFloat("_VisualPaletteMode", 1f);
+            material.SetVector("_VisualPaletteInk", new Vector4(.20f, .22f, .25f, 1f));
+            try
+            {
+                // GL.QUADS draws without SpriteRenderer per-draw properties, exercising the hasSpritePerDraw fallback.
+                AssertInkPixels(material);
+            }
+            finally
+            {
+                Object.DestroyImmediate(material);
                 Object.DestroyImmediate(texture);
             }
         }
