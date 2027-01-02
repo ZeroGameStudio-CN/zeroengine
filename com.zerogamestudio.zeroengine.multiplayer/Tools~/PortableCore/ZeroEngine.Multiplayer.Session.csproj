@@ -8,9 +8,13 @@
   <ItemGroup>
     <Compile Include="../../Runtime/Session/AuthenticatedSeatRegistry.cs" />
     <Compile Include="../../Runtime/Session/CompositeRemoteConnectionAuthorizer.cs" />
+    <Compile Include="../../Runtime/Session/EncounterAuthorityController.cs" />
     <Compile Include="../../Runtime/Session/HostKickedPeerGuard.cs" />
+    <Compile Include="../../Runtime/Session/PartyPresenceGate.cs" />
     <Compile Include="../../Runtime/Session/RoomModerationAuthority.cs" />
     <Compile Include="../../Runtime/Session/RoomTransitionSessionController.cs" />
+    <Compile Include="../../Runtime/Session/SessionAuthorityScope.cs" />
+    <Compile Include="../../Runtime/Session/SynchronizedEncounterTimer.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />

@@ -83,6 +83,106 @@ namespace ZeroEngine.Multiplayer.Tests.FishNet
             Assert.That(binder.TryAcceptClientState(stale), Is.False);
             Assert.That(rejected, Is.EqualTo(ZeroEngine.Multiplayer.Replication.EpochMirrorRejection.StaleEvent));
         }
+
+        [Test]
+        public void RoomChannelWireBounds_RoundTripsAndRejectsOversizedOrInvalidPayloads()
+        {
+            var encounter = new EncounterStateSnapshot(
+                new EncounterIdentity(4u, "shop-hidden-boss", EncounterScopeKind.NestedSubEncounter),
+                EncounterPhase.Active,
+                EncounterSettlementOutcome.None,
+                eventId: 7ul,
+                subPhase: 2,
+                opensRoomExits: false,
+                grantsClearRewards: false,
+                reasonCode: "phase_two");
+            EncounterStateWireBroadcast encWire = RoomChannelWireBounds.EncodeEncounter(encounter);
+            Assert.That(RoomChannelWireBounds.TryDecodeEncounter(in encWire, out EncounterStateSnapshot decodedEnc), Is.True);
+            Assert.That(decodedEnc.Identity.EncounterId, Is.EqualTo("shop-hidden-boss"));
+            Assert.That(decodedEnc.SubPhase, Is.EqualTo(2));
+
+            encWire.Phase = 99;
+            Assert.That(RoomChannelWireBounds.TryDecodeEncounter(in encWire, out _), Is.False);
+
+            var timer = new SynchronizedTimerSnapshot(4u, "survive", EncounterTimerMode.Countdown, EncounterTimerState.Running, 3ul, 60.0, 12.5, 100.0, 5f);
+            EncounterTimerWireBroadcast timerWire = RoomChannelWireBounds.EncodeTimer(in timer);
+            Assert.That(RoomChannelWireBounds.TryDecodeTimer(in timerWire, out SynchronizedTimerSnapshot decodedTimer), Is.True);
+            Assert.That(decodedTimer.TimeScale, Is.EqualTo(5f));
+
+            timerWire.TimeScale = 0f;
+            Assert.That(RoomChannelWireBounds.TryDecodeTimer(in timerWire, out _), Is.False);
+
+            var prop = new ZeroEngine.Multiplayer.Replication.RoomPropState(
+                "Boss/BgSpine",
+                4u,
+                ZeroEngine.Multiplayer.Replication.RoomPropRole.AnimatedScenery,
+                revision: 2u,
+                phase: 1,
+                scalarA: 3.5f);
+            RoomPropStateWireBroadcast propWire = RoomChannelWireBounds.EncodeRoomProp(prop);
+            Assert.That(RoomChannelWireBounds.TryDecodeRoomProp(in propWire, out ZeroEngine.Multiplayer.Replication.RoomPropState decodedProp), Is.True);
+            Assert.That(decodedProp.PropId, Is.EqualTo("Boss/BgSpine"));
+
+            propWire.CustomPayload = new byte[RoomChannelWireBounds.MaxPropPayloadBytes + 1];
+            Assert.That(RoomChannelWireBounds.TryDecodeRoomProp(in propWire, out _), Is.False);
+
+            var cue = new ZeroEngine.Multiplayer.Replication.RoomCueEvent(4u, 9ul, "Boss/BgSpine", 1, "slash_cue", paramInt: 3);
+            RoomCueWireBroadcast cueWire = RoomChannelWireBounds.EncodeRoomCue(cue);
+            Assert.That(RoomChannelWireBounds.TryDecodeRoomCue(in cueWire, out ZeroEngine.Multiplayer.Replication.RoomCueEvent decodedCue), Is.True);
+            Assert.That(decodedCue.Channel, Is.EqualTo(1));
+            Assert.That(decodedCue.CueKey, Is.EqualTo("slash_cue"));
+
+            // Reject NaN/Infinity floats, Revision==0 timer, and malformed interactive/facility wire structs.
+            timerWire = RoomChannelWireBounds.EncodeTimer(in timer);
+            timerWire.Revision = 0ul;
+            Assert.That(RoomChannelWireBounds.TryDecodeTimer(in timerWire, out _), Is.False);
+            timerWire.Revision = 3ul;
+            timerWire.AuthoritativeClockSeconds = double.NaN;
+            Assert.That(RoomChannelWireBounds.TryDecodeTimer(in timerWire, out _), Is.False);
+
+            propWire = RoomChannelWireBounds.EncodeRoomProp(prop);
+            propWire.ScalarA = float.NaN;
+            Assert.That(RoomChannelWireBounds.TryDecodeRoomProp(in propWire, out _), Is.False);
+
+            cueWire.ParamFloat = float.PositiveInfinity;
+            Assert.That(RoomChannelWireBounds.TryDecodeRoomCue(in cueWire, out _), Is.False);
+
+            var validDelta = new InteractiveObjectDeltaWireBroadcast
+            {
+                RoomEpoch = 1u,
+                ObjectId = "Gift/Item0",
+                KindId = "gift",
+                Revision = 2u,
+                Origin = 1,
+                OwnershipPolicy = 1,
+                RemainingStock = -1,
+                PerSeatCap = 1,
+                CooldownSeconds = 0d,
+                Price = 0,
+                SeatClaimSeats = new[] { 0, 1 },
+                SeatClaimCounts = new[] { 1, 1 },
+                UnanimousReadySeats = new[] { 0 }
+            };
+            Assert.That(RoomChannelWireBounds.IsValidInteractiveDelta(in validDelta), Is.True);
+
+            var badDelta = validDelta;
+            badDelta.Price = -5;
+            Assert.That(RoomChannelWireBounds.IsValidInteractiveDelta(in badDelta), Is.False);
+
+            badDelta = validDelta;
+            badDelta.SeatClaimCounts = new[] { 1 }; // length mismatch
+            Assert.That(RoomChannelWireBounds.IsValidInteractiveDelta(in badDelta), Is.False);
+
+            var badReceipt = new FacilityTransactionReceiptWireBroadcast
+            {
+                RoomEpoch = 1u,
+                FacilityId = "Forge/Main",
+                SeatIndex = -1,
+                RequestSeq = 1ul,
+                Status = 0
+            };
+            Assert.That(RoomChannelWireBounds.IsValidTransactionReceipt(in badReceipt), Is.False);
+        }
     }
 }
 #endif

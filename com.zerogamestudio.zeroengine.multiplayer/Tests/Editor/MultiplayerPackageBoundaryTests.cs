@@ -196,6 +196,10 @@ namespace ZeroEngine.Multiplayer.Tests
                 Path.Combine("Runtime", "Achievement", "ZeroEngine.Multiplayer.Achievement.asmdef"),
                 "com.zerogamestudio.zeroengine.progression",
                 "ZE_MULTIPLAYER_HAS_ACHIEVEMENT");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Narrative", "ZeroEngine.Multiplayer.Narrative.asmdef"),
+                "com.zerogamestudio.zeroengine.narrative",
+                "ZE_MULTIPLAYER_HAS_NARRATIVE");
         }
 
         [Test]

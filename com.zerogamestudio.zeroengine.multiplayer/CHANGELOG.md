@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.20.0] - 2027-01-01
+### Added
+- **ZeroEngine.Multiplayer.Protocol** (engine-free):
+  - `DeterministicRngStream`, `DeterministicSeedScope`, and `DeterministicRngState` (SHA-256 + PCG32 order-independent sub-stream derivation by `(SessionSeed, RoomEpoch, Domain, LocalKey)` with weighted picks, shuffles, and state snapshot/restore).
+- **ZeroEngine.Multiplayer.Replication** (engine-free):
+  - `ReplicatedRoomPropRegistry`, `RoomPropState`, `RoomPropRole`, and `RoomCueEvent` (lightweight room-scoped prop/ally/destructible/scenery/timeline state and monotonic cue replication with late-join baselines and terminal immutability).
+- **ZeroEngine.Multiplayer.Session** (engine-free):
+  - `EncounterAuthorityController` (`RoomPrimary` and `NestedSubEncounter` lifecycle `Idle -> Gated -> Active -> Settled[Cleared | FailedTimeout | FailedObjective | Aborted | Skipped]`, sub-phase replication, and exit/reward settlement flags).
+  - `SynchronizedEncounterTimer` (session-pause-aware authoritative countdown/stopwatch integrated with `CoopSessionPauseController`, party-wide synced `TimeScale`, and bounded client extrapolation).
+  - `PartyPresenceGate` (`AllActiveSeats`, `Quorum`, `AnySeatWithCountdown` region readiness gate with automatic disconnect/dormant/downed re-evaluation).
+  - `SessionAuthorityScope` and `MultiplayerSideEffectGuard` (generalized fail-closed `LocalOwned / HostAuthoritative / GuestPending / GuestReadOnly` session authority lock).
+- **ZeroEngine.Multiplayer.Recovery** (engine-free):
+  - `OrderedRecoveryPipeline`, `RecoveryPipelineStage` (`SessionMetaAndRoute -> RoomCommit -> RoomStateBaseline -> PlayerState -> PostRestoreCatchup`), `IRecoverySnapshotParticipant`, `IRoomStateSnapshotParticipant`, and `RecoverySectionEnvelopeCodec` (SHA-256 verified multi-section recovery bundles enforcing strict stage barriers).
+- **ZeroEngine.Multiplayer.Persistence** (engine-free, `ZE_MULTIPLAYER_HAS_PERSISTENCE`):
+  - `MultiplayerSaveSlotIsolationGate` (session-scoped solo save slot write/delete isolation orthogonal to corruption locks).
+- **ZeroEngine.Multiplayer.Narrative** (new optional engine-free assembly gated by `ZE_MULTIPLAYER_HAS_NARRATIVE`):
+  - `NarrativeSessionPolicyGate` (`AllowedLocal / HostAuthoritativeOnly / PerSeatReadOnly / BlockedInMultiplayer` policy evaluation isolating solo narrative saves and remote conversation boundaries).
+- **ZeroEngine.Multiplayer.FishNet** (`ZEROENGINE_MULTIPLAYER_FISHNET`):
+  - `FishNetFacilityTransactionChannel` and `RoomChannelWireBounds` (session-level `IBroadcast` channels for modal facility transactions, interactive object claims/deltas, encounters, timers, room props, and room cues).
+
 ## [0.19.0] - 2026-12-31
 ### Added
 - **ZeroEngine.Multiplayer.Core** (engine-free):
