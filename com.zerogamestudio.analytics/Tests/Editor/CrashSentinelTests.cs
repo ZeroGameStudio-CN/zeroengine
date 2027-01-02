@@ -1158,6 +1158,72 @@ namespace ZGS.Analytics.Tests.Editor
             File.WriteAllBytes(path, ms.ToArray());
         }
 
+        [Test]
+        public void MobileBackgroundPause_DoesNotEmitFalseUncleanExit_WhileForegroundCrashAndResumeStillHarvest()
+        {
+            string diagRoot = Path.Combine(tempDir, "diag-mobile-bg");
+            DateTime t1 = new DateTime(2025, 6, 2, 10, 0, 0, DateTimeKind.Utc);
+            long t1Ms = new DateTimeOffset(t1).ToUnixTimeMilliseconds();
+
+            // 1) Session pauses to mobile background and is then killed by OS/swipe-away (no clean shutdown).
+            CrashSentinel.ProcessStartup(
+                diagRoot, null, t1, new CrashSentinelContext("Game", "gameplay"),
+                "session-mobile-bg-1", DefaultBuild(), (3101, 0L), ExitedProbe, out _);
+            string bgSentinelPath = Path.Combine(diagRoot, "sentinels", "session-session-mobile-bg-1.v1.json");
+            Assert.That(File.Exists(bgSentinelPath), Is.True);
+
+            // Desktop pause must NOT mark backgrounded.
+            CrashSentinel.HandleApplicationPause(true, isMobilePlatform: false, nowUtcMsOverride: t1Ms + 1000);
+            StringAssert.Contains("\"isBackgrounded\":false", File.ReadAllText(bgSentinelPath));
+
+            // Mobile pause marks isBackgrounded=true on disk.
+            CrashSentinel.HandleApplicationPause(true, isMobilePlatform: true, nowUtcMsOverride: t1Ms + 2000);
+            StringAssert.Contains("\"isBackgrounded\":true", File.ReadAllText(bgSentinelPath));
+
+            // Next launch harvests and deletes the backgrounded sentinel without emitting a false crash.
+            bool emittedAfterBg = CrashSentinel.ProcessStartup(
+                diagRoot, null, t1.AddMinutes(2), new CrashSentinelContext("Start", "startup"),
+                "session-mobile-bg-2", DefaultBuild(), (3102, 0L), ExitedProbe, out _);
+            Assert.That(emittedAfterBg, Is.False);
+            Assert.That(capture.Events, Is.Empty);
+            Assert.That(File.Exists(bgSentinelPath), Is.False);
+
+            // 2) Session pauses to mobile background, then resumes to foreground, then crashes in foreground.
+            CrashSentinel.HandleApplicationPause(true, isMobilePlatform: true, nowUtcMsOverride: t1Ms + 130_000);
+            CrashSentinel.HandleApplicationPause(false, isMobilePlatform: true, nowUtcMsOverride: t1Ms + 140_000);
+            string resumedPath = Path.Combine(diagRoot, "sentinels", "session-session-mobile-bg-2.v1.json");
+            StringAssert.Contains("\"isBackgrounded\":false", File.ReadAllText(resumedPath));
+
+            bool emittedAfterForegroundCrash = CrashSentinel.ProcessStartup(
+                diagRoot, null, t1.AddMinutes(5), new CrashSentinelContext("Start", "startup"),
+                "session-mobile-bg-3", DefaultBuild(), (3103, 0L), ExitedProbe, out _);
+            Assert.That(emittedAfterForegroundCrash, Is.True);
+            Assert.That(capture.Events, Has.Count.EqualTo(1));
+            Assert.That(capture.Events[0].Name, Is.EqualTo("crash"));
+            Assert.That(capture.Events[0].Data["crash_kind"], Is.EqualTo("unclean_exit"));
+            Assert.That(capture.Events[0].Data["previous_session_id"], Is.EqualTo("session-mobile-bg-2"));
+        }
+
+        [Test]
+        public void ClassifyIosSingleProcessLiveness_TreatsPriorSessionsAsConfirmedExitedAndCurrentStartIdentityAsLive()
+        {
+            Assert.That(
+                CrashSentinel.ClassifyIosSingleProcessLiveness(previousPid: 4001, previousStartFileTimeUtc: 0L, currentPid: 4002, currentStartFileTimeUtc: 0L),
+                Is.EqualTo(CrashSentinelProcessLiveness.ConfirmedExited));
+            Assert.That(
+                CrashSentinel.ClassifyIosSingleProcessLiveness(previousPid: 4002, previousStartFileTimeUtc: 0L, currentPid: 4002, currentStartFileTimeUtc: 0L),
+                Is.EqualTo(CrashSentinelProcessLiveness.ConfirmedExited));
+            Assert.That(
+                CrashSentinel.ClassifyIosSingleProcessLiveness(previousPid: 0, previousStartFileTimeUtc: 0L, currentPid: 4002, currentStartFileTimeUtc: 0L),
+                Is.EqualTo(CrashSentinelProcessLiveness.ConfirmedExited));
+            Assert.That(
+                CrashSentinel.ClassifyIosSingleProcessLiveness(previousPid: 4002, previousStartFileTimeUtc: 100L, currentPid: 4002, currentStartFileTimeUtc: 200L),
+                Is.EqualTo(CrashSentinelProcessLiveness.ConfirmedExited));
+            Assert.That(
+                CrashSentinel.ClassifyIosSingleProcessLiveness(previousPid: 4002, previousStartFileTimeUtc: 200L, currentPid: 4002, currentStartFileTimeUtc: 200L),
+                Is.EqualTo(CrashSentinelProcessLiveness.Live));
+        }
+
         private sealed class PhaseInspectingContributor : IFeedbackPackageContributor
         {
             private readonly Action onCollect;

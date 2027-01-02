@@ -222,6 +222,8 @@ namespace ZGS.Analytics
             AnalyticsConfig.Secret = null;
             AnalyticsConfig.UploadSecret = null;
             AnalyticsConfig.CanaryUploadSecret = null;
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = AnalyticsConfig.DefaultCellularBackgroundUploadMaxBytes;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
             TrafficClassRegistry.Clear();
             ExceptionPolicyStore.Reset();
         }

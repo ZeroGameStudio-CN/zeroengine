@@ -97,6 +97,10 @@ namespace ZGS.Analytics.Tests.Editor
             PlayerPrefs.Save();
             SetStaticField("_queueKeyOverride", null);
 
+            FeedbackUploadQueue.SetNetworkReachabilityProviderForTests(null);
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = AnalyticsConfig.DefaultCellularBackgroundUploadMaxBytes;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
+
             AnalyticsConfig.ServerUrl = _previousServerUrl;
             AnalyticsConfig.Secret = _previousSecret;
             AnalyticsConfig.UploadSecret = _previousUploadSecret;
@@ -902,6 +906,199 @@ namespace ZGS.Analytics.Tests.Editor
         {
             using (var hash = SHA256.Create())
                 return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+        }
+
+        [Test]
+        public void BackgroundProcessing_DefersLargeArchiveOnCellularAfterColdStart_AndResumesOnWifiOrExplicitRetry()
+        {
+            string largeZip = Path.Combine(_root, "large-capture.zip");
+            File.WriteAllBytes(largeZip, new byte[2048]);
+            string smallZip = Path.Combine(_root, "small-log.zip");
+            File.WriteAllBytes(smallZip, new byte[256]);
+
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = 1024L;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
+            var currentReachability = NetworkReachability.ReachableViaCarrierDataNetwork;
+            FeedbackUploadQueue.SetNetworkReachabilityProviderForTests(() => currentReachability);
+
+            const string largeSubId = "aaaa1111bbbb2222cccc3333dddd4444";
+            const string smallSubId = "eeee5555ffff6666aaaa7777bbbb8888";
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(largeSubId, largeZip, "POB_v1", "Tester"));
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(smallSubId, smallZip, "POB_v1", "Tester"));
+
+            // Simulate cold start (reloading persisted queue clears the in-session immediate-attempt flag).
+            SetStaticField("_pendingUploads", null);
+            var uploadedIds = new List<string>();
+            SetStaticField(
+                "_tryUploadOverride",
+                (Func<FeedbackUploadQueue.PendingUpload, Action<bool>, IEnumerator>)((pending, cb) =>
+                {
+                    uploadedIds.Add(pending.submissionId);
+                    return CompleteUpload(cb, true);
+                }));
+
+            var processInternal = typeof(FeedbackUploadQueue).GetMethod(
+                "ProcessPendingUploadsInternal",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(processInternal);
+
+            // Background pass on cellular: uploads small ZIP, defers large ZIP without burning retryCount.
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            CollectionAssert.AreEqual(new[] { smallSubId }, uploadedIds);
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+
+            var pendingList = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            Assert.AreEqual(0, pendingList[0].retryCount, "Cellular deferral must not burn retryCount.");
+
+            // Switching to Wi-Fi allows background pass to upload the deferred large archive.
+            currentReachability = NetworkReachability.ReachableViaLocalAreaNetwork;
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            CollectionAssert.AreEqual(new[] { smallSubId, largeSubId }, uploadedIds);
+            Assert.AreEqual(0, FeedbackUploadQueue.PendingCount);
+        }
+
+        [Test]
+        public void CellularPolicy_AllowsExplicitUserFirstAttemptAndRetry_ThenDefersSilentRetryOnFailure()
+        {
+            string largeZip = Path.Combine(_root, "explicit-large.zip");
+            File.WriteAllBytes(largeZip, new byte[2048]);
+
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = 1024L;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
+            FeedbackUploadQueue.SetNetworkReachabilityProviderForTests(() => NetworkReachability.ReachableViaCarrierDataNetwork);
+
+            const string subId = "11112222333344445555666677778888";
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subId, largeZip, "POB_v1", "Tester"));
+
+            int attempts = 0;
+            bool shouldSucceed = false;
+            SetStaticField(
+                "_tryUploadOverride",
+                (Func<FeedbackUploadQueue.PendingUpload, Action<bool>, IEnumerator>)((_, cb) =>
+                {
+                    attempts++;
+                    return CompleteUpload(cb, shouldSucceed);
+                }));
+
+            var processInternal = typeof(FeedbackUploadQueue).GetMethod(
+                "ProcessPendingUploadsInternal",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(processInternal);
+
+            // First user-initiated attempt runs immediately even on cellular.
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            Assert.AreEqual(1, attempts);
+
+            // Subsequent silent background retry is deferred on cellular.
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            Assert.AreEqual(1, attempts);
+
+            // Explicit user RetrySubmission re-enables one cellular attempt and succeeds.
+            shouldSucceed = true;
+            Assert.IsTrue(FeedbackUploadQueue.RetrySubmission(subId));
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            Assert.AreEqual(2, attempts);
+            Assert.AreEqual(0, FeedbackUploadQueue.PendingCount);
+        }
+
+        [Test]
+        public void BackgroundProcessLoop_CellularToWifiFlipDuringScheduleCheck_DoesNotExitPrematurelyAndUploads()
+        {
+            string largeZip = Path.Combine(_root, "flip-large.zip");
+            File.WriteAllBytes(largeZip, new byte[2048]);
+
+            AnalyticsConfig.ServerUrl = "https://example.invalid";
+            AnalyticsConfig.UploadSecret = "synthetic-upload-secret";
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = 1024L;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
+
+            const string subId = "99998888777766665555444433332222";
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subId, largeZip, "POB_v1", "Tester"));
+            SetStaticField("_pendingUploads", null);
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount, "Reloading persisted queue clears in-session immediate-attempt flag.");
+
+            // Simulate cellular on first schedule check, then Wi-Fi on subsequent checks.
+            int reachCalls = 0;
+            FeedbackUploadQueue.SetNetworkReachabilityProviderForTests(() =>
+                ++reachCalls == 1
+                    ? NetworkReachability.ReachableViaCarrierDataNetwork
+                    : NetworkReachability.ReachableViaLocalAreaNetwork);
+
+            // Step actual BackgroundProcessLoop: first check sees cellular -> yields wait slice (does NOT yield break),
+            // then queue mutation / Wi-Fi flip lets the same loop immediately upload the deferred item.
+            int uploaded = 0;
+            SetStaticField(
+                "_tryUploadOverride",
+                (Func<FeedbackUploadQueue.PendingUpload, Action<bool>, IEnumerator>)((_, cb) =>
+                {
+                    uploaded++;
+                    return CompleteUpload(cb, true);
+                }));
+
+            var loopMethod = typeof(FeedbackUploadQueue).GetMethod("BackgroundProcessLoop", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(loopMethod);
+            var loop = (IEnumerator)loopMethod.Invoke(null, null);
+
+            // Frame 0: initial yield return null.
+            Assert.IsTrue(loop.MoveNext());
+            // Step 1: sees cellular on first atomic EvaluateBackgroundSchedule -> enters WaitForRetryOrQueueMutation (yields nested WaitForSecondsRealtime).
+            Assert.IsTrue(loop.MoveNext(), "BackgroundProcessLoop must wait for cellular recheck instead of exiting.");
+            Assert.AreEqual(0, uploaded);
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+
+            // Simulate wakeup (queue mutation bumps version) while network is now Wi-Fi -> loop uploads and finishes cleanly.
+            int version = (int)GetStaticField("_queueMutationVersion");
+            SetStaticField("_queueMutationVersion", version + 1);
+            int guard = 0;
+            while (loop.MoveNext() && guard++ < 64)
+            {
+                if (loop.Current is IEnumerator nested)
+                    Exhaust(nested);
+            }
+
+            Assert.AreEqual(1, uploaded, "Loop must resume and upload once Wi-Fi becomes available.");
+            Assert.AreEqual(0, FeedbackUploadQueue.PendingCount);
+        }
+
+        [Test]
+        public void UploadWithRetry_FailureFallbackToQueue_DefersSubsequentCellularBackgroundAttempt()
+        {
+            string largeZip = Path.Combine(_root, "legacy-retry-large.zip");
+            File.WriteAllBytes(largeZip, new byte[2048]);
+
+            AnalyticsConfig.CellularBackgroundUploadMaxBytes = 1024L;
+            AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular = false;
+            FeedbackUploadQueue.SetNetworkReachabilityProviderForTests(() => NetworkReachability.ReachableViaCarrierDataNetwork);
+
+            int attempts = 0;
+            SetStaticField(
+                "_tryUploadDetailedOverride",
+                (Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>)((_, cb) =>
+                {
+                    attempts++;
+                    cb(new FeedbackUploadAttempt(false, FeedbackFailureCodes.Connection, reason: "net_err", retryableOverride: true));
+                    return EmptyCoroutine();
+                }));
+
+            // Force immediate loop through UploadWithRetry by using a failing detailed override; skip real WaitForSecondsRealtime delays
+            // by verifying TryEnqueueCore(allowCellularImmediateAttempt: false) + PersistFailedAttempt clears the immediate flag.
+            var enqueueCore = typeof(FeedbackUploadQueue).GetMethod("TryEnqueueCore", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(enqueueCore);
+            bool queued = (bool)enqueueCore.Invoke(null, new object[] { string.Empty, "idem-1", largeZip, "POB_v1", "Tester", false });
+            Assert.IsTrue(queued);
+
+            var pendingList = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            Assert.AreEqual(1, pendingList.Count);
+            Assert.IsFalse(pendingList[0].allowCellularImmediateAttempt);
+
+            var processInternal = typeof(FeedbackUploadQueue).GetMethod("ProcessPendingUploadsInternal", BindingFlags.NonPublic | BindingFlags.Static);
+            Exhaust((IEnumerator)processInternal.Invoke(null, new object[] { true }));
+            Assert.AreEqual(0, attempts, "Fallback-queued large archive must defer on cellular instead of triggering an extra immediate attempt.");
+        }
+
+        private static IEnumerator EmptyCoroutine()
+        {
+            yield break;
         }
 
         private static void ResetHooksAndSubscribers()

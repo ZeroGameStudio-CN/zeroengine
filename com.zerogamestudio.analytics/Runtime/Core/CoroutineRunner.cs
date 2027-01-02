@@ -75,8 +75,13 @@ namespace ZGS.Analytics
 
         private void OnApplicationPause(bool paused)
         {
-            if (!paused || AnalyticsBootstrap.IsAutomationIsolated)
+            if (AnalyticsBootstrap.IsAutomationIsolated)
                 return;
+
+            SessionManager.Instance.HandleApplicationPause(paused, Application.isMobilePlatform, flushProvider: false);
+            if (!paused)
+                return;
+
             // Bounded total persistence wait (<= 250ms) so mobile/console suspend never freezes main thread.
             AnalyticsService.FlushPersistence(PauseFlushPersistenceBudgetMs);
             AnalyticsService.Flush();

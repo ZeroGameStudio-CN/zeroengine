@@ -498,14 +498,13 @@ namespace ZGS.Analytics
                     if (_pendingUploads.Count == 0)
                         yield break;
 
-                    if (!HasEligiblePendingUploads())
+                    if (!EvaluateBackgroundSchedule(out float waitDelay))
                     {
-                        float blockedDelay = GetNextBlockedDelaySeconds();
-                        if (blockedDelay < 0f)
+                        if (waitDelay < 0f)
                             yield break;
 
                         int observedMutationVersion = _queueMutationVersion;
-                        yield return WaitForRetryOrQueueMutation(blockedDelay, observedMutationVersion);
+                        yield return WaitForRetryOrQueueMutation(waitDelay, observedMutationVersion);
                         continue;
                     }
 
@@ -519,14 +518,13 @@ namespace ZGS.Analytics
                     if (_pendingUploads.Count == 0)
                         yield break;
 
-                    if (!HasEligiblePendingUploads())
+                    if (!EvaluateBackgroundSchedule(out float postWaitDelay))
                     {
-                        float blockedDelay = GetNextBlockedDelaySeconds();
-                        if (blockedDelay < 0f)
+                        if (postWaitDelay < 0f)
                             yield break;
 
                         int observedMutationVersion = _queueMutationVersion;
-                        yield return WaitForRetryOrQueueMutation(blockedDelay, observedMutationVersion);
+                        yield return WaitForRetryOrQueueMutation(postWaitDelay, observedMutationVersion);
                         continue;
                     }
 
@@ -568,19 +566,114 @@ namespace ZGS.Analytics
             }
         }
 
-        private static bool HasEligiblePendingUploads()
+        private static NetworkReachability GetCurrentReachability()
         {
+            return _networkReachabilityProvider != null
+                ? _networkReachabilityProvider()
+                : Application.internetReachability;
+        }
+
+        private static bool IsEligibleForQueuePass(PendingUpload item, long now, bool respectBlockedUntil)
+        {
+            return !respectBlockedUntil || (IsEligibleForAttempt(item, now) && !ShouldDeferForCellular(item, isBackgroundPass: true, GetCurrentReachability()));
+        }
+
+        private static long PrepareAttemptStart(PendingUpload pending)
+        {
+            long preAttemptUpdatedAt = pending.updatedAt;
+            pending.allowCellularImmediateAttempt = false;
+            SetDeliveryState(pending, FeedbackDeliveryState.Uploading);
+            return preAttemptUpdatedAt;
+        }
+
+        /// <summary>
+        /// Evaluates background upload eligibility and next wait delay in a single atomic pass
+        /// using one captured clock timestamp and one captured NetworkReachability snapshot,
+        /// preventing cellular-to-Wi-Fi or cooldown-expiry races from permanently exiting the loop.
+        /// </summary>
+        internal static bool EvaluateBackgroundSchedule(out float waitDelaySeconds)
+        {
+            waitDelaySeconds = -1f;
             if (_pendingUploads == null || _pendingUploads.Count == 0)
                 return false;
 
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            NetworkReachability reachability = GetCurrentReachability();
+            long soonestBlocked = long.MaxValue;
+            bool hasCellularDeferred = false;
+
             foreach (PendingUpload item in _pendingUploads)
             {
-                if (IsEligibleForAttempt(item, now))
-                    return true;
+                if (item == null ||
+                    item.deliveryState == FeedbackDeliveryState.Failed ||
+                    item.deliveryState == FeedbackDeliveryState.Stopped)
+                {
+                    continue;
+                }
+
+                if (item.blocked && item.blockedUntil > now)
+                {
+                    soonestBlocked = Math.Min(soonestBlocked, item.blockedUntil);
+                    continue;
+                }
+
+                if (ShouldDeferForCellular(item, isBackgroundPass: true, reachability))
+                {
+                    hasCellularDeferred = true;
+                    continue;
+                }
+
+                waitDelaySeconds = 0f;
+                return true;
             }
 
+            float blockedDelay = soonestBlocked == long.MaxValue ? -1f : Math.Max(0f, soonestBlocked - now);
+            float cellularDelay = hasCellularDeferred ? CellularRecheckDelaySeconds : -1f;
+            if (blockedDelay < 0f)
+                waitDelaySeconds = cellularDelay;
+            else if (cellularDelay < 0f)
+                waitDelaySeconds = blockedDelay;
+            else
+                waitDelaySeconds = Math.Min(blockedDelay, cellularDelay);
+
             return false;
+        }
+
+        internal static bool ShouldDeferForCellular(PendingUpload item, bool isBackgroundPass)
+        {
+            return ShouldDeferForCellular(item, isBackgroundPass, GetCurrentReachability());
+        }
+
+        internal static bool ShouldDeferForCellular(PendingUpload item, bool isBackgroundPass, NetworkReachability reachability)
+        {
+            if (!isBackgroundPass || item == null || item.hasServerReceipt || item.allowCellularImmediateAttempt)
+                return false;
+            if (AnalyticsConfig.AllowLargeBackgroundUploadsOnCellular)
+                return false;
+
+            long maxBytes = AnalyticsConfig.CellularBackgroundUploadMaxBytes;
+            if (maxBytes <= 0L)
+                return false;
+
+            long fileSize = item.fileSize;
+            if (fileSize <= 0L && !string.IsNullOrEmpty(item.zipPath))
+            {
+                try
+                {
+                    var info = new FileInfo(item.zipPath);
+                    if (info.Exists)
+                        fileSize = info.Length;
+                }
+                catch
+                {
+                    fileSize = 0L;
+                }
+            }
+
+            if (fileSize <= maxBytes)
+                return false;
+
+            return reachability == NetworkReachability.ReachableViaCarrierDataNetwork;
         }
 
         private static bool IsEligibleForAttempt(PendingUpload item, long now)
@@ -692,6 +785,7 @@ namespace ZGS.Analytics
                 return item.retryCount;
 
             candidateItem.retryCount = (int)Math.Min(int.MaxValue, (long)candidateItem.retryCount + attempts);
+            candidateItem.allowCellularImmediateAttempt = false;
             candidateItem.lastFailureCode = FeedbackFailureCodes.Normalize(attempt.FailureCode);
             candidateItem.lastFailureReason = FeedbackFailureCodes.SafeDiagnosticId(attempt.Reason);
             candidateItem.lastAttemptAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

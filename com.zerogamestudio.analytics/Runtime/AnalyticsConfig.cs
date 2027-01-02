@@ -9,6 +9,15 @@ namespace ZGS.Analytics
     {
         private static PlayerRouteSelector _routeSelectorOverride;
 
+        /// <summary>默认蜂窝网络下静默后台补传的单文件体积上限（5 MiB；超限将推迟至 Wi-Fi 或用户手动重试）。</summary>
+        public const long DefaultCellularBackgroundUploadMaxBytes = 5L * 1024L * 1024L;
+
+        /// <summary>蜂窝网络下静默后台补传允许的最大单文件字节数（&lt;= 0 表示不限制）。</summary>
+        public static long CellularBackgroundUploadMaxBytes { get; set; } = DefaultCellularBackgroundUploadMaxBytes;
+
+        /// <summary>是否允许在蜂窝网络下静默后台补传超过阈值的大附件（默认 false）。</summary>
+        public static bool AllowLargeBackgroundUploadsOnCellular { get; set; }
+
         /// <summary>是否启用 Debug 日志</summary>
         public static bool DebugMode { get; set; } = true;
 

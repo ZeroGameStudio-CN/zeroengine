@@ -105,6 +105,9 @@ Windows 的 `os_version` 是系统 API 报告的数字版本，可能受兼容�
    - `ZGS Upload Secret` - 独立反馈上传凭据。升级前为使用反馈的项目单独配置，留空将禁用附件上传。
    - `Debug Mode` - 编辑器日志开关
 
+运行期静态策略（通过 `AnalyticsConfig` 代码配置，非资产字段）：
+- `AnalyticsConfig.CellularBackgroundUploadMaxBytes` / `AllowLargeBackgroundUploadsOnCellular` - 蜂窝网络下静默后台大附件补传上限（默认 `5 MiB`，仅推迟后台补传；显式提交与手动 `RetrySubmission` 立即尝试一次，切回 Wi-Fi 后自动续传）。
+
 ### 事件启动与队列隔离
 
 普通编辑器默认只允许本地调试。玩家包继续使用项目提供的 v2 事件凭据。需要在编辑器联调、给非开发构建指定测试分区或由构建系统提供凭据时，可在 `BeforeSplashScreen` 调用一次 `AnalyticsBootstrap.ConfigureEventDelivery(credential, development: true)`。传入空值即关闭远端事件。不要在源码中存储凭据。原有自动化隔离和全局关闭优先。
@@ -322,6 +325,11 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v4.3.1 (unreleased)
+- [CrashSentinel] 新增 `CrashSentinel.HandleApplicationPause(bool)` 并由 `CrashSentinelRunner.OnApplicationPause` 自动驱动：移动端切后台时原子落盘 `isBackgrounded=true`（回前台复位），冷启动收割跳过后台划卡/系统 LMK 终止的误报 `unclean_exit`（保留真实前台崩溃与原生崩溃归因）；iOS 端新增单进程沙盒存活判定 `ClassifyIosSingleProcessLiveness` 与 `__Internal` `getpid`，零 `System.Diagnostics.Process` 调用即可正确收割真实 iOS 前台崩溃。
+- [SessionManager/CoroutineRunner] `CoroutineRunner.OnApplicationPause` 联动 `SessionManager`，移动端切后台原子落盘待补发 `pending-session-end.v1.json`（回前台或正常退出时清除防重复），若在后台被系统回收则于下次冷启动 `ZGSServerProvider.Initialize` 幂等补发带 `ended_in_background=true` 与原始暂停时间戳的持久 `session_end` 事件。
+- [FeedbackUploadQueue] 新增 `AnalyticsConfig.CellularBackgroundUploadMaxBytes`（默认 5 MiB）与 `AllowLargeBackgroundUploadsOnCellular`（默认 `false`）：蜂窝网络（4G/5G）下静默后台补传超限大附件时自动推迟至 Wi-Fi 而不消耗 `retryCount`（小附件、当次显式提交与手动 `RetrySubmission` 立即尝试一次）。
 
 ### v4.3.0
 - [ExceptionReporting] `ExceptionReporter` 默认内置 `TaskScheduler.UnobservedTaskException` 终结器安全有界队列（最大 8 条，可通过 `ExceptionReportingOptions.EnableUnobservedTaskExceptionCapture` 关闭），并在 `CoroutineRunner.Update` 中以单次 `Volatile.Read` 零分配快速路径自动排空至主线程上报；自动过滤纯 `OperationCanceledException` / 全取消 `AggregateException`，保留包裹取消异常的非取消外层异常（如 `IOException`）并对超过 8 层的深嵌套 fail-open。

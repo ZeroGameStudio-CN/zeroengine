@@ -35,7 +35,7 @@ namespace ZGS.Analytics
             SessionEventSequence = sessionEventSequence;
         }
 
-        internal bool TryFreezeEnvelope(out AnalyticsEventOptions frozen)
+        internal bool TryFreezeEnvelope(out AnalyticsEventOptions frozen, long? explicitSequenceOverride = null)
         {
             string eventId = EventId;
             if (!string.IsNullOrEmpty(eventId) && !IsValidEventId(eventId))
@@ -47,9 +47,9 @@ namespace ZGS.Analytics
             long occurredAtUnixMs = OccurredAtUnixMs > 0
                 ? OccurredAtUnixMs
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            long sequence = SessionEventSequence > 0
-                ? SessionEventSequence
-                : SessionInfo.NextEventSequence();
+            long sequence = explicitSequenceOverride.HasValue
+                ? Math.Max(0L, explicitSequenceOverride.Value)
+                : (SessionEventSequence > 0 ? SessionEventSequence : SessionInfo.NextEventSequence());
 
             frozen = new AnalyticsEventOptions(eventId, occurredAtUnixMs, Durable, sequence);
             return true;
@@ -61,7 +61,10 @@ namespace ZGS.Analytics
         /// correlation keys (such as DiagnosticReporter IDs) so retries stay idempotent,
         /// and rejects invalid characters or oversized app IDs.
         /// </summary>
-        internal bool TryFreezeV2Envelope(string canonicalAppId, out AnalyticsEventOptions frozen)
+        internal bool TryFreezeV2Envelope(
+            string canonicalAppId,
+            out AnalyticsEventOptions frozen,
+            long? explicitSequenceOverride = null)
         {
             if (!TryNormalizeCanonicalAppId(canonicalAppId, out string appId))
             {
@@ -69,7 +72,7 @@ namespace ZGS.Analytics
                 return false;
             }
 
-            if (!TryFreezeEnvelope(out AnalyticsEventOptions baseFrozen))
+            if (!TryFreezeEnvelope(out AnalyticsEventOptions baseFrozen, explicitSequenceOverride))
             {
                 frozen = default;
                 return false;

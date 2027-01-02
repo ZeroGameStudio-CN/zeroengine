@@ -69,6 +69,7 @@ namespace ZGS.Analytics
         {
             SubmissionStateChanged = null;
             _recentSubmissions = new List<PendingUpload>();
+            _networkReachabilityProvider = null;
         }
 
         public static IReadOnlyList<FeedbackSubmissionStatus> GetRecentSubmissions()
@@ -97,6 +98,7 @@ namespace ZGS.Analytics
             item.blocked = false;
             item.blockedUntil = 0;
             item.nextAttemptAt = 0;
+            item.allowCellularImmediateAttempt = true;
             SetDeliveryState(item, FeedbackDeliveryState.Retrying);
             TryPersistQueue(_pendingUploads);
             _queueMutationVersion++;

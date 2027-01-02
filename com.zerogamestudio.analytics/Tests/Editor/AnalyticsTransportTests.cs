@@ -294,6 +294,60 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.AreEqual(1, flushProvider.FlushCalls);
         }
 
+        [Test]
+        public void SessionManager_MobilePausePersistsPendingSessionEnd_BackfillsOnceOnNextColdStartAndClearsOnResume()
+        {
+            string stateDir = Path.Combine(_tempDir, "session-state");
+            SessionManager.PendingSessionEndDirectoryOverrideForTests = stateDir;
+            try
+            {
+                var store = CreateStore("mobile-session-end", maxEvents: 10);
+                var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", store, storeChannel: "appstore");
+                SessionManager.Instance.StartSession(provider);
+
+                long pausedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 60_000L;
+                string previousSessionId = SessionInfo.SessionId;
+
+                // Pause on mobile -> writes pending snapshot; resume -> clears it.
+                SessionManager.Instance.HandleApplicationPause(true, isMobilePlatform: true, flushProvider: false, nowUtcMsOverride: pausedAtMs);
+                string pendingFile = Path.Combine(stateDir, "pending-session-end.v1.json");
+                Assert.IsTrue(File.Exists(pendingFile));
+
+                SessionManager.Instance.HandleApplicationPause(false, isMobilePlatform: true, flushProvider: false);
+                Assert.IsFalse(File.Exists(pendingFile));
+
+                // Pause again and simulate OS background kill (no quit callback), then cold start new session.
+                SessionManager.Instance.HandleApplicationPause(true, isMobilePlatform: true, flushProvider: false, nowUtcMsOverride: pausedAtMs);
+                Assert.IsTrue(File.Exists(pendingFile));
+                SessionManager.Instance.StopSession();
+
+                // Reset SessionInfo to simulate a new process/session ID on next launch.
+                typeof(SessionInfo).GetField("_initialized", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)?.SetValue(null, false);
+                typeof(SessionInfo).GetField("_sessionId", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)?.SetValue(null, null);
+
+                provider.Initialize(SessionInfo.UserId);
+                Assert.AreNotEqual(previousSessionId, SessionInfo.SessionId);
+                Assert.IsFalse(File.Exists(pendingFile), "Pending session_end file must be deleted after durable backfill.");
+
+                string[] events = store.GetPendingJsonSnapshot();
+                Assert.That(events, Has.Length.EqualTo(2));
+                StringAssert.Contains("\"event\":\"session_end\"", events[0]);
+                StringAssert.Contains($"\"session_id\":\"{previousSessionId}\"", events[0]);
+                StringAssert.Contains("\"seq\":0", events[0]);
+                StringAssert.Contains("\"ended_in_background\":true", events[0]);
+                StringAssert.Contains($"\"previous_session_id\":\"{previousSessionId}\"", events[0]);
+                StringAssert.Contains($"\"ts\":{pausedAtMs}", events[0]);
+                StringAssert.Contains("\"event\":\"session_start\"", events[1]);
+                StringAssert.Contains($"\"session_id\":\"{SessionInfo.SessionId}\"", events[1]);
+                StringAssert.Contains("\"seq\":1", events[1]);
+            }
+            finally
+            {
+                SessionManager.Instance.StopSession();
+                SessionManager.PendingSessionEndDirectoryOverrideForTests = null;
+            }
+        }
+
         private static long ExtractSequence(string json)
         {
             Match match = Regex.Match(json, "\"seq\":(\\d+)");

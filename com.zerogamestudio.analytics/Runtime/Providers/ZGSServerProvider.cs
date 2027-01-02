@@ -19,6 +19,7 @@ namespace ZGS.Analytics
     {
         private readonly string _canonicalAppId;
         private readonly string _storeChannel;
+        private readonly string _sessionStateDirectory;
         private readonly IAnalyticsEventStore _eventStore;
         private readonly IAnalyticsEventStore _diagnosticStore;
         private readonly BatchEventTransport _eventTransport;
@@ -46,6 +47,7 @@ namespace ZGS.Analytics
                 _eventStore = createdEventStore;
                 _diagnosticStore = createdDiagnosticStore;
                 _ownsStores = true;
+                _sessionStateDirectory = memoryOnly ? null : ResolveDefaultSessionStateDirectory(_canonicalAppId);
                 CreateTransports(
                     serverUrl, secret, _canonicalAppId, _eventStore, _diagnosticStore,
                     httpClient: null, storeChannel: storeChannel,
@@ -81,6 +83,7 @@ namespace ZGS.Analytics
                 _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
                 _diagnosticStore = diagnosticStore ?? eventStore;
                 _ownsStores = ownsStores;
+                _sessionStateDirectory = null;
                 CreateTransports(
                     serverUrl, secret, _canonicalAppId, _eventStore, _diagnosticStore,
                     httpClient: httpClient, storeChannel: storeChannel,
@@ -183,6 +186,7 @@ namespace ZGS.Analytics
         }
 
         internal string CanonicalAppId => _canonicalAppId;
+        internal string SessionStateDirectory => _sessionStateDirectory;
         internal bool HasDurableEventStore => !_disposed && !_eventStore.IsLossyMemoryOnly;
         internal int PendingEventCount => _disposed ? 0 : _eventStore.Count;
         internal int PendingDiagnosticCount => _disposed || ReferenceEquals(_eventStore, _diagnosticStore) ? 0 : _diagnosticStore.Count;
@@ -198,6 +202,7 @@ namespace ZGS.Analytics
                 DeviceInfo.CaptureMainThreadSnapshot();
             }
             SessionInfo.Initialize();
+            SessionManager.Instance.TryBackfillPendingBackgroundSessionEnd(this);
 
             var props = DeviceInfo.ToDictionary();
             foreach (var kv in SessionInfo.ToDictionary())
@@ -224,27 +229,32 @@ namespace ZGS.Analytics
             Dictionary<string, object> parameters,
             AnalyticsEventOptions options)
         {
+            return TryLogEvent(eventName, parameters, options, sessionIdOverride: null, sequenceOverride: null);
+        }
+
+        internal bool TryLogEvent(
+            string eventName,
+            Dictionary<string, object> parameters,
+            AnalyticsEventOptions options,
+            string sessionIdOverride,
+            long? sequenceOverride = null)
+        {
             if (_disposed)
                 return false;
 
             if (!TryNormalizeEventName(eventName, out string normalizedEvent))
                 return false;
 
-            if (!options.TryFreezeV2Envelope(_canonicalAppId, out AnalyticsEventOptions frozen))
+            if (!options.TryFreezeV2Envelope(_canonicalAppId, out AnalyticsEventOptions frozen, sequenceOverride))
             {
                 AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected because event_id or app_id is invalid for v2.");
                 return false;
             }
 
-            if (string.IsNullOrEmpty(SessionInfo.UserId) || string.IsNullOrEmpty(SessionInfo.SessionId))
-            {
-                if (!CoroutineRunner.IsMainThread())
-                {
-                    AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected on background thread before main-thread Initialize().");
-                    return false;
-                }
-                SessionInfo.Initialize();
-            }
+            if (!EnsureSessionInitializedForLog())
+                return false;
+
+            string effectiveSessionId = ResolveEffectiveSessionId(sessionIdOverride);
 
             var props = parameters != null
                 ? new Dictionary<string, object>(parameters)
@@ -443,7 +453,7 @@ namespace ZGS.Analytics
                     appId: _canonicalAppId,
                     eventName: normalizedEvent,
                     userId: SessionInfo.UserId,
-                    sessionId: SessionInfo.SessionId,
+                    sessionId: effectiveSessionId,
                     ts: frozen.OccurredAtUnixMs,
                     seq: frozen.SessionEventSequence,
                     appVersion: appVersion,
@@ -562,6 +572,34 @@ namespace ZGS.Analytics
             _eventStore.Dispose();
             if (!ReferenceEquals(_eventStore, _diagnosticStore))
                 _diagnosticStore.Dispose();
+        }
+
+        private static bool EnsureSessionInitializedForLog()
+        {
+            if (!string.IsNullOrEmpty(SessionInfo.UserId) && !string.IsNullOrEmpty(SessionInfo.SessionId))
+                return true;
+
+            if (!CoroutineRunner.IsMainThread())
+            {
+                AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected on background thread before main-thread Initialize().");
+                return false;
+            }
+
+            SessionInfo.Initialize();
+            return true;
+        }
+
+        private static string ResolveEffectiveSessionId(string sessionIdOverride)
+        {
+            return !string.IsNullOrWhiteSpace(sessionIdOverride)
+                ? sessionIdOverride.Trim()
+                : SessionInfo.SessionId;
+        }
+
+        private static string ResolveDefaultSessionStateDirectory(string canonicalAppId)
+        {
+            string partition = AnalyticsBootstrap.QueuePartition(Application.isEditor, UnityEngine.Debug.isDebugBuild);
+            return Path.Combine(Application.persistentDataPath, "zgs_analytics", partition, "session_state", canonicalAppId);
         }
 
         private static IAnalyticsEventStore CreateDefaultStore(

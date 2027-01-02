@@ -59,6 +59,8 @@ namespace ZGS.Analytics
             public int schema = 1;
             public string sessionId;
             public bool cleanShutdown;
+            public bool isBackgrounded;
+            public long backgroundedAtUtcMs;
             public long startedAtUtcMs;
             public long lastUpdatedUtcMs;
             public string appVersion;
@@ -161,6 +163,7 @@ namespace ZGS.Analytics
             if (HasReparseAncestorForPath(sentinelsDir))
                 return;
 
+            bool nativeCorrelationSupported = !string.IsNullOrWhiteSpace(nativeCrashRoot);
             var exitedCandidates = new List<ExitedSentinelCandidate>();
             bool anyUncertainContender = false;
             int scanned = 0;
@@ -217,7 +220,7 @@ namespace ZGS.Analytics
                         continue;
                     }
 
-                    if (confirmed.cleanShutdown)
+                    if (ShouldRetireSentinelWithoutCrash(confirmed, nativeCorrelationSupported))
                     {
                         TryDeleteFileQuietly(file);
                         continue;
@@ -252,7 +255,6 @@ namespace ZGS.Analytics
                 return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(left.FilePath, right.FilePath);
             });
 
-            bool nativeCorrelationSupported = !string.IsNullOrWhiteSpace(nativeCrashRoot);
             bool currentNativeComplete = false;
             List<DirectoryInfo> currentNativeDirs = nativeCorrelationSupported
                 ? EnumerateCandidateCrashDirectories(nativeCrashRoot, out currentNativeComplete)
@@ -281,41 +283,68 @@ namespace ZGS.Analytics
             {
                 ExitedSentinelCandidate candidate = exitedCandidates[i];
                 nativeByCandidate.TryGetValue(i, out CrashSentinelNativeSummary nativeCrash);
-                PendingCrashRecord crashItem = BuildPendingCrashRecord(candidate.Record, candidate.EventId, nativeCrash, nowUtcMs);
-                string pendingPath = GetPendingCrashPath(pendingDir, crashItem.eventId);
-                if (string.IsNullOrEmpty(pendingPath))
-                    continue;
-
-                bool alreadyPending = File.Exists(pendingPath);
-                if (alreadyPending)
-                {
-                    FileReadStatus existingStatus = TryReadPendingCrash(
-                        pendingPath, nowUtcMs, minValidAgeMs, out PendingCrashRecord existingItem);
-                    if (existingStatus == FileReadStatus.Ok &&
-                        existingItem != null &&
-                        string.Equals(existingItem.eventId, crashItem.eventId, StringComparison.Ordinal))
-                    {
-                        TryDeleteFileQuietly(candidate.FilePath);
-                        harvested++;
-                        continue;
-                    }
-
-                    if (existingStatus == FileReadStatus.IoError)
-                        continue;
-                }
-                else if (pendingCount >= MaxPendingCrashFiles)
-                {
+                if (TryHarvestExitedCandidate(candidate, nativeCrash, pendingDir, nowUtcMs, minValidAgeMs, ref pendingCount, out bool reachedPendingCap))
+                    harvested++;
+                else if (reachedPendingCap)
                     break;
-                }
+            }
+        }
 
-                if (TryWriteJsonAtomically(pendingPath, crashItem))
+        private static bool ShouldRetireSentinelWithoutCrash(SessionSentinelRecord record, bool nativeCorrelationSupported)
+        {
+            return record.cleanShutdown || (record.isBackgrounded && !nativeCorrelationSupported);
+        }
+
+        private static bool TryHarvestExitedCandidate(
+            ExitedSentinelCandidate candidate,
+            CrashSentinelNativeSummary nativeCrash,
+            string pendingDir,
+            long nowUtcMs,
+            long minValidAgeMs,
+            ref int pendingCount,
+            out bool reachedPendingCap)
+        {
+            reachedPendingCap = false;
+            if (candidate.Record.isBackgrounded && !nativeCrash.Found)
+            {
+                TryDeleteFileQuietly(candidate.FilePath);
+                return false;
+            }
+
+            PendingCrashRecord crashItem = BuildPendingCrashRecord(candidate.Record, candidate.EventId, nativeCrash, nowUtcMs);
+            string pendingPath = GetPendingCrashPath(pendingDir, crashItem.eventId);
+            if (string.IsNullOrEmpty(pendingPath))
+                return false;
+
+            bool alreadyPending = File.Exists(pendingPath);
+            if (alreadyPending)
+            {
+                FileReadStatus existingStatus = TryReadPendingCrash(
+                    pendingPath, nowUtcMs, minValidAgeMs, out PendingCrashRecord existingItem);
+                if (existingStatus == FileReadStatus.Ok &&
+                    existingItem != null &&
+                    string.Equals(existingItem.eventId, crashItem.eventId, StringComparison.Ordinal))
                 {
                     TryDeleteFileQuietly(candidate.FilePath);
-                    if (!alreadyPending)
-                        pendingCount++;
-                    harvested++;
+                    return true;
                 }
+
+                if (existingStatus == FileReadStatus.IoError)
+                    return false;
             }
+            else if (pendingCount >= MaxPendingCrashFiles)
+            {
+                reachedPendingCap = true;
+                return false;
+            }
+
+            if (!TryWriteJsonAtomically(pendingPath, crashItem))
+                return false;
+
+            TryDeleteFileQuietly(candidate.FilePath);
+            if (!alreadyPending)
+                pendingCount++;
+            return true;
         }
 
         private static bool DeliverPendingCrashes(string pendingDir, long nowUtcMs)
@@ -867,7 +896,7 @@ namespace ZGS.Analytics
 #if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
                 int pid = posix_getpid();
                 return (pid, ReadDarwinProcessStartTimeUtc(pid));
-#elif ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_LINUX || UNITY_ANDROID)
+#elif ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_LINUX || UNITY_ANDROID || UNITY_IOS)
                 return (posix_getpid(), 0L);
 #else
                 using var current = Process.GetCurrentProcess();
@@ -925,10 +954,40 @@ namespace ZGS.Analytics
             return CrashSentinelProcessLiveness.Unknown;
         }
 
+        internal static CrashSentinelProcessLiveness ClassifyIosSingleProcessLiveness(
+            int previousPid,
+            long previousStartFileTimeUtc,
+            int currentPid,
+            long currentStartFileTimeUtc)
+        {
+            // iOS enforces a strict single-process sandbox per app bundle, and
+            // HarvestPreviousSentinelsToPending already excludes ownSentinelPath.
+            // Any prior sentinel with a distinct PID, distinct start timestamp, or
+            // unavailable start timestamp (possible PID reuse after reboot) belongs
+            // to an exited process rather than a live sibling.
+            if (previousPid > 0 &&
+                previousPid == currentPid &&
+                previousStartFileTimeUtc > 0 &&
+                currentStartFileTimeUtc > 0 &&
+                previousStartFileTimeUtc == currentStartFileTimeUtc)
+            {
+                return CrashSentinelProcessLiveness.Live;
+            }
+
+            return CrashSentinelProcessLiveness.ConfirmedExited;
+        }
+
 #if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
         private const string PosixLibName = "/usr/lib/libSystem.dylib";
+#elif ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_IOS
+        private const string PosixLibName = "__Internal";
 #elif ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_LINUX || UNITY_ANDROID)
         private const string PosixLibName = "libc";
+#endif
+
+#if ENABLE_IL2CPP && !UNITY_EDITOR && (UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_ANDROID || UNITY_IOS)
+        [DllImport(PosixLibName, EntryPoint = "getpid")]
+        private static extern int posix_getpid();
 #endif
 
 #if ENABLE_IL2CPP && !UNITY_EDITOR && UNITY_STANDALONE_OSX
@@ -980,12 +1039,23 @@ namespace ZGS.Analytics
             }
         }
 
-        [DllImport(PosixLibName, EntryPoint = "getpid")]
-        private static extern int posix_getpid();
-
         [DllImport(PosixLibName, EntryPoint = "kill", SetLastError = true)]
         private static extern int posix_kill(int pid, int sig);
 #endif
+
+        private static CrashSentinelProcessLiveness ClassifySamePidLiveness(
+            long previousStartFileTimeUtc,
+            long currentStartFileTimeUtc)
+        {
+            if (previousStartFileTimeUtc > 0 && currentStartFileTimeUtc > 0)
+            {
+                return previousStartFileTimeUtc == currentStartFileTimeUtc
+                    ? CrashSentinelProcessLiveness.Live
+                    : CrashSentinelProcessLiveness.ConfirmedExited;
+            }
+
+            return CrashSentinelProcessLiveness.Live;
+        }
 
         public static CrashSentinelProcessLiveness ProbeProcessLiveness(
             int previousPid,
@@ -993,20 +1063,17 @@ namespace ZGS.Analytics
             int currentPid,
             long currentStartFileTimeUtc)
         {
+#if UNITY_IOS && !UNITY_EDITOR
+            // iOS sandbox forbids probing other processes (never invoke Process.GetProcessById/HasExited)
+            // and guarantees only one instance of this app bundle can run at a time.
+            return ClassifyIosSingleProcessLiveness(
+                previousPid, previousStartFileTimeUtc, currentPid, currentStartFileTimeUtc);
+#else
             if (previousPid <= 0)
                 return CrashSentinelProcessLiveness.Unknown;
 
             if (previousPid == currentPid)
-            {
-                if (previousStartFileTimeUtc > 0 && currentStartFileTimeUtc > 0)
-                {
-                    return previousStartFileTimeUtc == currentStartFileTimeUtc
-                        ? CrashSentinelProcessLiveness.Live
-                        : CrashSentinelProcessLiveness.ConfirmedExited;
-                }
-
-                return CrashSentinelProcessLiveness.Live;
-            }
+                return ClassifySamePidLiveness(previousStartFileTimeUtc, currentStartFileTimeUtc);
 
 #if ENABLE_IL2CPP && !UNITY_EDITOR && !UNITY_STANDALONE_WIN
 #if UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_ANDROID
@@ -1016,12 +1083,9 @@ namespace ZGS.Analytics
             // and Darwin proc_pidinfo start-time identity.
             return ProbePosixProcessLiveness(previousPid, previousStartFileTimeUtc);
 #else
-            // iOS sandbox and other non-Windows IL2CPP targets must never invoke Process.GetProcessById/HasExited.
+            // Other non-Windows IL2CPP targets must never invoke Process.GetProcessById/HasExited.
             return CrashSentinelProcessLiveness.Unknown;
 #endif
-#elif UNITY_IOS && !UNITY_EDITOR
-            // Never probe other processes on iOS regardless of scripting backend.
-            return CrashSentinelProcessLiveness.Unknown;
 #else
             try
             {
@@ -1044,6 +1108,7 @@ namespace ZGS.Analytics
             catch (Win32Exception) { return CrashSentinelProcessLiveness.Unknown; }
             catch (UnauthorizedAccessException) { return CrashSentinelProcessLiveness.Unknown; }
             catch { return CrashSentinelProcessLiveness.Unknown; }
+#endif
 #endif
         }
     }

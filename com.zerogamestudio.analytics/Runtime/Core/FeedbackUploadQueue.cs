@@ -25,6 +25,7 @@ namespace ZGS.Analytics
         private const string SubmissionIdHeaderName = "X-Feedback-Submission-Id";
         private static readonly int[] RetryDelays = { 2, 4, 8 }; // 秒
         private static readonly float[] BackgroundRetryDelays = { 60f, 300f, 900f, 1800f };
+        private const float CellularRecheckDelaySeconds = 30f;
 
         private static List<PendingUpload> _pendingUploads;
         private static bool _queueReadFailed;
@@ -35,8 +36,14 @@ namespace ZGS.Analytics
         private static Action<string> _deleteFileOverride;
         private static Func<PendingUpload, Action<bool>, IEnumerator> _tryUploadOverride;
         private static Func<PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator> _tryUploadDetailedOverride;
+        private static Func<NetworkReachability> _networkReachabilityProvider;
         private static string _queueKeyOverride;
         private static string _feedbackDirectoryOverride;
+
+        internal static void SetNetworkReachabilityProviderForTests(Func<NetworkReachability> provider)
+        {
+            _networkReachabilityProvider = provider;
+        }
 
         private static string QueueStorageKey =>
             string.IsNullOrEmpty(_queueKeyOverride) ? QueueKey : _queueKeyOverride;
@@ -94,6 +101,7 @@ namespace ZGS.Analytics
             public string parentLinkToken;
             public long parentLinkExpiresAtUtc;
             public string serverReceiptId;
+            [NonSerialized] internal bool allowCellularImmediateAttempt;
 
             internal PendingUpload Copy() => (PendingUpload)MemberwiseClone();
         }
@@ -186,7 +194,8 @@ namespace ZGS.Analytics
             string idempotencyKey,
             string zipPath,
             string version,
-            string userName)
+            string userName,
+            bool allowCellularImmediateAttempt = true)
         {
             if (AnalyticsBootstrap.IsAutomationIsolated) return false;
             if (_pendingUploads == null)
@@ -242,7 +251,8 @@ namespace ZGS.Analytics
                 blockedUntil = 0,
                 lastFailureCode = string.Empty,
                 lastFailureReason = string.Empty,
-                lastAttemptAt = 0
+                lastAttemptAt = 0,
+                allowCellularImmediateAttempt = allowCellularImmediateAttempt
             };
             pending.project = ProjectIdentity(pending);
             pending.updatedAt = pending.createdAt;
@@ -299,7 +309,7 @@ namespace ZGS.Analytics
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     PendingUpload pending = _pendingUploads.Find(item =>
                         !processedPaths.Contains(NormalizeQueuePath(item.zipPath)) &&
-                        (!respectBlockedUntil || IsEligibleForAttempt(item, now)));
+                        IsEligibleForQueuePass(item, now, respectBlockedUntil));
                     if (pending == null)
                         break;
 
@@ -396,8 +406,7 @@ namespace ZGS.Analytics
                             "attempt_checkpoint_failed", attempt: pending.retryCount + 1);
                         continue;
                     }
-                    long preAttemptUpdatedAt = pending.updatedAt;
-                    SetDeliveryState(pending, FeedbackDeliveryState.Uploading);
+                    long preAttemptUpdatedAt = PrepareAttemptStart(pending);
                     yield return TryUpload(pending, result => attempt = result, preAttemptUpdatedAt);
 
                     if (attempt.Succeeded)
@@ -463,7 +472,7 @@ namespace ZGS.Analytics
             }
 
             AnalyticsLog.LogWarning($"[FeedbackQueue] 上传尝试 {attemptsMade} 次后失败，加入离线队列");
-            if (TryEnqueueCore(string.Empty, idempotencyKey, zipPath, version, userName))
+            if (TryEnqueueCore(string.Empty, idempotencyKey, zipPath, version, userName, allowCellularImmediateAttempt: false))
             {
                 PendingUpload queued = _pendingUploads?.Find(item =>
                     string.IsNullOrEmpty(item.submissionId) && QueuePathsEqual(item.zipPath, zipPath));

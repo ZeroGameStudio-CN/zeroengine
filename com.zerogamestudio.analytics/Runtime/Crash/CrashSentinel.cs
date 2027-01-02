@@ -520,6 +520,38 @@ namespace ZGS.Analytics
             }
         }
 
+        /// <summary>
+        /// Updates the active crash sentinel when the app transitions to or from mobile background.
+        /// Marking background state prevents normal mobile suspend/swipe-away/LMK termination from
+        /// being misclassified as a foreground crash while preserving native crash attribution.
+        /// </summary>
+        public static void HandleApplicationPause(bool paused)
+        {
+            HandleApplicationPause(paused, Application.isMobilePlatform, nowUtcMsOverride: null);
+        }
+
+        internal static void HandleApplicationPause(
+            bool paused,
+            bool isMobilePlatform,
+            long? nowUtcMsOverride = null)
+        {
+            if (!isMobilePlatform || activeRecord == null || string.IsNullOrEmpty(activeSentinelPath))
+                return;
+
+            try
+            {
+                long nowUtcMs = nowUtcMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                activeRecord.isBackgrounded = paused;
+                activeRecord.backgroundedAtUtcMs = paused ? nowUtcMs : 0L;
+                activeRecord.lastUpdatedUtcMs = nowUtcMs;
+                TryWriteJsonAtomically(activeSentinelPath, activeRecord);
+            }
+            catch
+            {
+                // Pause telemetry updates must never disrupt suspend/resume.
+            }
+        }
+
         private static void HandleApplicationQuitting()
         {
             MarkCleanShutdown();
@@ -684,6 +716,14 @@ namespace ZGS.Analytics
                             nextDeferredAttempt = now + 10;
                     }
                 }
+            }
+
+            private void OnApplicationPause(bool paused)
+            {
+                if (!ReferenceEquals(activeRunner, this))
+                    return;
+
+                CrashSentinel.HandleApplicationPause(paused);
             }
 
             private void OnDestroy()
