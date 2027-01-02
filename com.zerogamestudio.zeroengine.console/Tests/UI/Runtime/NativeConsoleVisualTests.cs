@@ -440,7 +440,7 @@ namespace ZeroEngine.Console.UI.Tests
 
                 // 6) Incremental multi-frame panel resize in Commands mode must accumulate width delta and re-ellipsize long command names.
                 const string longCmdName = "pob-command-smooth-resize-test";
-                var longCmd = ConsoleCommand.Create("p162.longresize", longCmdName, "pob", "Resize check");
+                var longCmd = ConsoleCommand.Create("p162.longresize", longCmdName, "p162.resize", "Resize check");
                 using (host.Registry.Register("p162.resize", new[]
                 {
                     new ConsoleBinding(longCmd, (_, _, _) => Task.FromResult(ConsoleResult.Success("ok")))
