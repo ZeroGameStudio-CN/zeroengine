@@ -4,6 +4,7 @@ Shader "Hidden/ZeroEngine/ConsoleBackdropBlur"
     {
         _MainTex ("Texture", 2D) = "white" {}
         _BlurOffset ("Blur Offset", Float) = 1.0
+        _HighlightCap ("Highlight Compression", Float) = 0.0
     }
     SubShader
     {
@@ -18,6 +19,7 @@ Shader "Hidden/ZeroEngine/ConsoleBackdropBlur"
             sampler2D _MainTex;
             float4 _MainTex_TexelSize;
             float _BlurOffset;
+            float _HighlightCap;
 
             struct appdata
             {
@@ -46,7 +48,14 @@ Shader "Hidden/ZeroEngine/ConsoleBackdropBlur"
                 c += tex2D(_MainTex, i.uv + float2(o.x, -o.y));
                 c += tex2D(_MainTex, i.uv + float2(-o.x, o.y));
                 c += tex2D(_MainTex, i.uv + float2(o.x, o.y));
-                return fixed4(c.rgb * 0.25, 1.0);
+                fixed3 col = c.rgb * 0.25;
+                if (_HighlightCap > 0.5)
+                {
+                    float luma = dot(col, float3(0.299, 0.587, 0.114));
+                    float excess = max(0.0, luma - 0.34);
+                    col *= 1.0 / (1.0 + excess * 2.2);
+                }
+                return fixed4(col, 1.0);
             }
             ENDCG
         }

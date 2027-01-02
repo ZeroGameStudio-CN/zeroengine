@@ -27,8 +27,15 @@ namespace ZeroEngine.Console.UI
         private List<UnityEngine.UI.Text> outputRows;
         private List<ConsoleOutputRowInteractable> outputRowInteractables;
         private ConsoleOutput[] visibleOutput = Array.Empty<ConsoleOutput>();
+        private string[] visibleOutputClean = Array.Empty<string>();
+        private int[] visibleOutputRepeatCounts = Array.Empty<int>();
         private int visibleOutputCount;
         private List<UnityEngine.UI.Button> completionRows;
+        private List<UnityEngine.UI.Image> completionTicks;
+        private List<UnityEngine.UI.Text> completionDescriptions;
+        private List<UnityEngine.UI.Text> completionSignatures;
+        private long cachedSignatureRevision = -1;
+        private Dictionary<string, string> cachedCommandSignatures;
         private RectTransform outputContent, completions;
         private CancellationTokenSource completionCancellation;
         private Task<ConsoleCompletions> pendingCompletion;
@@ -38,6 +45,8 @@ namespace ZeroEngine.Console.UI
         private int selectedCompletion, completionOffset, completionCaret;
         private bool completionDirty;
         private int observedCaret = -1;
+        private int observedSelectionAnchor = -1;
+        private int observedSelectionFocus = -1;
         private float completionAt;
         private long renderedRevision = -1;
         private long completionRevision = -1;
@@ -50,6 +59,7 @@ namespace ZeroEngine.Console.UI
         private int retainedCaret = -1;
         private int restoreCaret = -1;
         private int reopenCaret = -1;
+        private bool clearSelectionOnFocus;
         private Vector2 retainedOutputPosition;
         private IDisposable inputLease;
         private ConsoleEventSystemLease eventSystemLease;
@@ -71,8 +81,10 @@ namespace ZeroEngine.Console.UI
         private readonly List<string> pinnedCommandsView = new List<string>();
         private ConsoleOutputLevelFilter outputLevelFilter = ConsoleOutputLevelFilter.All;
         private bool hasCustomPosition;
+        private Vector2 defaultPosition = new Vector2(16f, 16f);
         private Vector2 customPosition = new Vector2(16f, 16f);
         private bool isMaximized;
+        private string activeGhostCompletion = string.Empty;
         private bool completionCycled;
         private bool applyingCompletionCycle;
         private string completionCycleOriginText = string.Empty;
@@ -112,7 +124,22 @@ namespace ZeroEngine.Console.UI
             get => preferredSize;
             set => preferredSize = ClampPreferredSize(value);
         }
-        public Vector2 PanelPosition => panel ? panel.anchoredPosition : (hasCustomPosition ? customPosition : new Vector2(16f, 16f));
+        public Vector2 DefaultPosition
+        {
+            get => defaultPosition;
+            set
+            {
+                if (float.IsNaN(value.x) || float.IsInfinity(value.x) ||
+                    float.IsNaN(value.y) || float.IsInfinity(value.y))
+                    return;
+                defaultPosition = new Vector2(Mathf.Max(16f, value.x), Mathf.Max(16f, value.y));
+                if (view && !hasCustomPosition) UpdateViewLayout(true);
+            }
+        }
+        public Vector2 PanelPosition => panel ? panel.anchoredPosition : (hasCustomPosition ? customPosition : defaultPosition);
+        internal string ActiveGhostTextForTests => ghostText && ghostText.gameObject.activeSelf ? ghostText.text : string.Empty;
+        internal bool AcceptGhostCompletionForTests() => TryAcceptGhostCompletion();
+        internal UnityEngine.UI.InputField RowSelectInputForTests => rowSelectOverlay && rowSelectOverlay.gameObject.activeSelf ? rowSelectInput : null;
         public bool IsMaximized => isMaximized;
         public ConsoleOutputLevelFilter OutputLevelFilter
         {
@@ -152,6 +179,8 @@ namespace ZeroEngine.Console.UI
             }
             viewMode = mode;
             ClearActionHint();
+            DismissRowTextSelection();
+            clearSelectionOnFocus = false;
             if (viewMode != ConsoleViewMode.Terminal)
             {
                 CancelCompletion(clearHint: true);
@@ -249,7 +278,7 @@ namespace ZeroEngine.Console.UI
             fontSize = 16;
             preferredSize = new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight);
             hasCustomPosition = false;
-            customPosition = new Vector2(16f, 16f);
+            customPosition = defaultPosition;
             isMaximized = false;
             outputLevelFilter = ConsoleOutputLevelFilter.All;
             viewMode = ConsoleViewMode.Terminal;
@@ -377,6 +406,7 @@ namespace ZeroEngine.Console.UI
         {
             if (outputLevelFilter == filter) return;
             outputLevelFilter = filter;
+            DismissRowTextSelection();
             SavePreferences();
             if (view)
             {
@@ -433,7 +463,7 @@ namespace ZeroEngine.Console.UI
         {
             isMaximized = false;
             hasCustomPosition = false;
-            customPosition = new Vector2(16f, 16f);
+            customPosition = defaultPosition;
             preferredSize = new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight);
             if (view)
             {
@@ -447,6 +477,17 @@ namespace ZeroEngine.Console.UI
         public bool DismissOrClose()
         {
             if (!IsOpen) return false;
+            if (rowSelectOverlay && rowSelectOverlay.gameObject.activeSelf)
+            {
+                DismissRowTextSelection();
+                if (input && viewMode == ConsoleViewMode.Terminal)
+                {
+                    clearSelectionOnFocus = true;
+                    input.ActivateInputField();
+                    input.Select();
+                }
+                return false;
+            }
             if (viewMode == ConsoleViewMode.Terminal && searchVisible && searchRow && searchRow.gameObject.activeSelf)
             {
                 ToggleLogSearch();
@@ -472,62 +513,80 @@ namespace ZeroEngine.Console.UI
             if (doubleClick && expectedSequence > 0L && entry.Sequence != expectedSequence)
                 return false;
             if (entry.IsCommandEcho)
-            {
-                string commandLine = entry.ReplayCommand;
-                bool blocked = IsComposing || shownPrompt != null || interaction?.PendingPrompt != null ||
-                    (host && host.Session != null && host.Session.IsRunning);
-                if (blocked)
-                {
-                    ShowToast("请先完成当前输入/确认或等待命令执行完毕");
-                    return false;
-                }
-                if (doubleClick)
-                {
-                    bool hasValidPriorClick = preClickSequence == entry.Sequence && Time.unscaledTime - preClickTime <= 0.45f;
-                    if (requirePriorClick && !hasValidPriorClick)
-                    {
-                        doubleClick = false;
-                    }
-                    else
-                    {
-                        if (input && hasValidPriorClick)
-                        {
-                            input.SetTextWithoutNotify(preClickDraft ?? string.Empty);
-                            int restoredCaret = Mathf.Clamp(preClickCaret, 0, input.text.Length);
-                            input.caretPosition = restoredCaret;
-                            observedCaret = restoredCaret;
-                            CancelCompletion(clearHint: true);
-                            RefreshPinButton();
-                        }
-                        preClickSequence = -1L;
-                        preClickTime = -10f;
-                        _ = TryInteractiveSubmit(commandLine, clearDraft: false);
-                        return true;
-                    }
-                }
-                if (input)
-                {
-                    string savedDraft = input.text ?? string.Empty;
-                    int savedCaret = input.caretPosition;
-                    browsingHistory = false;
-                    historyIndex = -1;
-                    draftInput = string.Empty;
-                    input.text = commandLine;
-                    input.caretPosition = commandLine.Length;
-                    observedCaret = commandLine.Length;
-                    preClickDraft = savedDraft;
-                    preClickCaret = savedCaret;
-                    preClickSequence = entry.Sequence;
-                    preClickTime = Time.unscaledTime;
-                    input.Select();
-                    input.ActivateInputField();
-                }
-                ShowToast("已回填命令 · 双击可直接重跑");
-                return true;
-            }
+                return HandleCommandEchoRowClick(entry, doubleClick, requirePriorClick);
+            return HandleLogRowCopyOrSelect(visibleIndex, entry.Message, doubleClick);
+        }
 
-            CopyText(entry.Message ?? string.Empty);
-            ShowToast("已复制本行日志");
+        private bool HandleCommandEchoRowClick(ConsoleOutput entry, bool doubleClick, bool requirePriorClick)
+        {
+            string commandLine = entry.ReplayCommand;
+            bool blocked = IsComposing || shownPrompt != null || interaction?.PendingPrompt != null ||
+                (host && host.Session != null && host.Session.IsRunning);
+            if (blocked)
+            {
+                ShowToast("请先完成当前输入/确认或等待命令执行完毕");
+                return false;
+            }
+            if (doubleClick && TryRerunCommandEcho(entry, commandLine, requirePriorClick))
+                return true;
+            RefillCommandEchoIntoInput(entry, commandLine);
+            return true;
+        }
+
+        private bool TryRerunCommandEcho(ConsoleOutput entry, string commandLine, bool requirePriorClick)
+        {
+            bool hasValidPriorClick = preClickSequence == entry.Sequence && Time.unscaledTime - preClickTime <= 0.45f;
+            if (requirePriorClick && !hasValidPriorClick) return false;
+            if (input && hasValidPriorClick)
+            {
+                input.SetTextWithoutNotify(preClickDraft ?? string.Empty);
+                int restoredCaret = Mathf.Clamp(preClickCaret, 0, input.text.Length);
+                input.caretPosition = restoredCaret;
+                observedCaret = restoredCaret;
+                CancelCompletion(clearHint: true);
+                RefreshPinButton();
+            }
+            preClickSequence = -1L;
+            preClickTime = -10f;
+            _ = TryInteractiveSubmit(commandLine, clearDraft: false);
+            return true;
+        }
+
+        private void RefillCommandEchoIntoInput(ConsoleOutput entry, string commandLine)
+        {
+            if (input)
+            {
+                string savedDraft = input.text ?? string.Empty;
+                int savedCaret = input.caretPosition;
+                browsingHistory = false;
+                historyIndex = -1;
+                draftInput = string.Empty;
+                input.text = commandLine;
+                input.caretPosition = commandLine.Length;
+                observedCaret = commandLine.Length;
+                preClickDraft = savedDraft;
+                preClickCaret = savedCaret;
+                preClickSequence = entry.Sequence;
+                preClickTime = Time.unscaledTime;
+                input.Select();
+                input.ActivateInputField();
+            }
+            ShowToast("已回填命令 · 双击可直接重跑");
+        }
+
+        private bool HandleLogRowCopyOrSelect(int visibleIndex, string message, bool doubleClick)
+        {
+            CopyText(ConsoleVisualCatalogHelper.SanitizeRichTextTags(message ?? string.Empty));
+            if (doubleClick)
+            {
+                OpenRowTextSelection(visibleIndex);
+                ShowToast("已进入划词选段 · Ctrl+C 复制 / Esc 退出");
+            }
+            else
+            {
+                DismissRowTextSelection();
+                ShowToast("已复制本行 · 双击可划词选段");
+            }
             return true;
         }
 
@@ -756,6 +815,8 @@ namespace ZeroEngine.Console.UI
         {
             if (!IsOpen) return;
             IsOpen = false;
+            DismissRowTextSelection();
+            clearSelectionOnFocus = false;
             reopenCaret = -1;
             completionCycled = false;
             applyingCompletionCycle = false;
@@ -866,10 +927,16 @@ namespace ZeroEngine.Console.UI
             if (!composing && HandleTerminalGlobalHotkeys()) return false;
             if (!composing && input.isFocused) HandleTerminalInputNavigation();
             // Check manual caret moves after Up/Down/Tab/Ctrl+Backspace so Unity InputField's default move never cancels completions first.
-            if (input.isFocused && input.caretPosition != observedCaret)
+            if (input.isFocused && (input.caretPosition != observedCaret ||
+                input.selectionAnchorPosition != observedSelectionAnchor ||
+                input.selectionFocusPosition != observedSelectionFocus))
             {
+                bool caretChanged = input.caretPosition != observedCaret;
                 observedCaret = input.caretPosition;
-                if (!completionDirty) RequestCompletionRefresh(input.text);
+                observedSelectionAnchor = input.selectionAnchorPosition;
+                observedSelectionFocus = input.selectionFocusPosition;
+                UpdateGhostText();
+                if (caretChanged && !completionDirty) RequestCompletionRefresh(input.text);
             }
             PumpTerminalCompletion(composing);
             return true;
@@ -893,6 +960,16 @@ namespace ZeroEngine.Console.UI
                 observedCaret = target;
                 reopenCaret = -1;
             }
+            if (clearSelectionOnFocus && input.isFocused)
+            {
+                int end = input.text != null ? input.text.Length : 0;
+                input.caretPosition = end;
+                input.selectionAnchorPosition = end;
+                input.selectionFocusPosition = end;
+                observedCaret = end;
+                clearSelectionOnFocus = false;
+                UpdateGhostText();
+            }
         }
 
         private bool HandleTerminalGlobalHotkeys()
@@ -915,12 +992,26 @@ namespace ZeroEngine.Console.UI
             }
             bool hasOpenCompletions = completions && completions.gameObject.activeSelf &&
                 currentCompletions != null && currentCompletions.Items.Count > 0;
+            if (ShouldAcceptGhostOnRightArrow() && TryAcceptGhostCompletion())
+                return;
             if (ConsoleKeyboard.Pressed(KeyCode.Tab) && hasOpenCompletions)
                 CycleCompletion(ConsoleKeyboard.ShiftHeld ? -1 : 1);
             else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow))
-                { if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1) CycleCompletion(-1); else NavigateHistory(-1); }
+                HandleVerticalNavigation(-1, hasOpenCompletions);
             else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow))
-                { if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1) CycleCompletion(1); else NavigateHistory(1); }
+                HandleVerticalNavigation(1, hasOpenCompletions);
+        }
+
+        private static bool ShouldAcceptGhostOnRightArrow() =>
+            ConsoleKeyboard.Pressed(KeyCode.RightArrow) && !ConsoleKeyboard.ShiftHeld &&
+            !ConsoleKeyboard.CtrlOrCommandHeld && !ConsoleKeyboard.AltHeld;
+
+        private void HandleVerticalNavigation(int direction, bool hasOpenCompletions)
+        {
+            if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1)
+                CycleCompletion(direction);
+            else
+                NavigateHistory(direction);
         }
 
         private void PumpTerminalCompletion(bool composing)
@@ -978,18 +1069,26 @@ namespace ZeroEngine.Console.UI
         private bool ShouldSwallowCommandInputEvent(Event evt)
         {
             if (evt == null || IsComposing) return false;
-            bool mod = (evt.modifiers & (EventModifiers.Control | EventModifiers.Command)) != 0 || ConsoleKeyboard.CtrlOrCommandHeld;
             KeyCode code = evt.keyCode;
             char ch = evt.character;
-
-            if (code == KeyCode.Tab || ch == '\t') return true;
-            if (code == KeyCode.UpArrow || code == KeyCode.DownArrow) return true;
-            if (code == KeyCode.Escape) return true;
-            if (mod && (code == KeyCode.Backspace || ch == '\b' || ch == '\x7f')) return true;
-            if (mod && (code == KeyCode.F || code == KeyCode.L || ch == 'f' || ch == 'F' || ch == 'l' || ch == 'L' || ch == (char)6 || ch == (char)12)) return true;
-            if (ShouldSwallowToggleEvent(code, ch)) return true;
-            return false;
+            bool noMods = (evt.modifiers & (EventModifiers.Shift | EventModifiers.Control | EventModifiers.Command | EventModifiers.Alt)) == 0 &&
+                !ConsoleKeyboard.ShiftHeld && !ConsoleKeyboard.CtrlOrCommandHeld && !ConsoleKeyboard.AltHeld;
+            if (IsNavOrEscapeKey(code, ch) || (code == KeyCode.RightArrow && noMods && CanAcceptGhostCompletion())) return true;
+            if (IsCtrlOrCmdModifier(evt) && (IsDeleteWordKey(code, ch) || IsSearchOrClearHotkey(code, ch))) return true;
+            return ShouldSwallowToggleEvent(code, ch);
         }
+
+        private static bool IsCtrlOrCmdModifier(Event evt) =>
+            (evt.modifiers & (EventModifiers.Control | EventModifiers.Command)) != 0 || ConsoleKeyboard.CtrlOrCommandHeld;
+
+        private static bool IsNavOrEscapeKey(KeyCode code, char ch) =>
+            code == KeyCode.Tab || ch == '\t' || code == KeyCode.UpArrow || code == KeyCode.DownArrow || code == KeyCode.Escape;
+
+        private static bool IsDeleteWordKey(KeyCode code, char ch) =>
+            code == KeyCode.Backspace || ch == '\b' || ch == '\x7f';
+
+        private static bool IsSearchOrClearHotkey(KeyCode code, char ch) =>
+            code == KeyCode.F || code == KeyCode.L || ch == 'f' || ch == 'F' || ch == 'l' || ch == 'L' || ch == (char)6 || ch == (char)12;
 
         private bool ShouldSwallowSearchInputEvent(Event evt)
         {
@@ -1101,6 +1200,7 @@ namespace ZeroEngine.Console.UI
         {
             if (applyingCompletionCycle)
                 return;
+            DismissRowTextSelection();
             restoreCaret = -1;
             reopenCaret = -1;
             completionCycled = false;
@@ -1334,6 +1434,7 @@ namespace ZeroEngine.Console.UI
             if (choices.Count == 0)
             {
                 completions.gameObject.SetActive(false);
+                ClearGhostText();
                 return;
             }
             int rowHeight = fontSize + 10;
@@ -1345,38 +1446,226 @@ namespace ZeroEngine.Console.UI
             if (maxFitRows <= 0)
             {
                 completions.gameObject.SetActive(false);
+                ClearGhostText();
                 return;
             }
             int capacity = Mathf.Clamp(maxFitRows, 1, MaximumCompletionRows);
             completionOffset = selectedCompletion / capacity * capacity;
             int visibleCount = Mathf.Min(capacity, choices.Count - completionOffset);
             EnsureCompletionRows(visibleCount);
+            string query = choosing ? string.Empty : ExtractCompletionQuery();
+            bool commandToken = !choosing && currentCompletions != null && currentCompletions.Start == 0;
+            if (commandToken) EnsureCommandSignatureCache();
+            float rowWidth = panel ? Mathf.Max(220f, panel.rect.width - 36f) : 860f;
+            ComputeCompletionColumns(choices, completionOffset, visibleCount, choosing, commandToken, rowWidth, out float nameColW, out float sigColW);
             for (int i = 0; i < completionRows.Count; i++)
-            {
-                bool visible = i < visibleCount;
-                completionRows[i].gameObject.SetActive(visible);
-                if (!visible) continue;
-                int index = completionOffset + i;
-                var choice = choices[index];
-                string display = choosing
-                    ? (index + 1) + ". " + EscapeRichText(choice.Label)
-                    : FormatCompletionRowText(choice, panel ? panel.rect.width - 60f : 820f, fontSize);
-                completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true).text = display;
-                ApplyFlatButtonTint(completionRows[i], index == selectedCompletion ? ActivePillColor : GhostButtonColor,
-                    new Color(.17f, .185f, .235f, .95f), new Color(.14f, .15f, .19f, .98f));
-                completionRows[i].GetComponent<UnityEngine.UI.LayoutElement>().preferredHeight = rowHeight;
-            }
+                BindCompletionRow(i, visibleCount, choices, choosing, commandToken, query, rowWidth, nameColW, sigColW, rowHeight);
             if (showNavigation)
             {
                 EnsureCompletionNavigation();
                 completionCaption.text = (selectedCompletion + 1) + " / " + choices.Count +
-                    (choosing ? "   ·   输入编号" : usingTouchLayout ? "" : "   ·   Tab/↑↓ 切并填入 · Enter 执行");
+                    (choosing ? "   ·   输入编号" : usingTouchLayout ? "" : "   ·   Tab/↑↓ 切 · → 采纳 · Enter 执行");
             }
             if (completionCaption && completionCaption.gameObject.activeSelf != showNavigation)
                 completionCaption.gameObject.SetActive(showNavigation);
             completionList.offsetMax = new Vector2(-6, showNavigation ? -32 : -4);
             completions.offsetMax = new Vector2(-12, (showNavigation ? 126 : 98) + HintHeight + visibleCount * rowHeight);
             completions.gameObject.SetActive(visibleCount > 0);
+            UpdateGhostText();
+        }
+
+        private string ExtractCompletionQuery()
+        {
+            if (currentCompletions == null || currentCompletions.Length <= 0) return string.Empty;
+            string origin = !string.IsNullOrEmpty(completionCycleOriginText)
+                ? completionCycleOriginText
+                : (input ? input.text ?? string.Empty : string.Empty);
+            if (currentCompletions.Start < 0 || currentCompletions.Start + currentCompletions.Length > origin.Length)
+                return string.Empty;
+            return origin.Substring(currentCompletions.Start, currentCompletions.Length).Trim();
+        }
+
+        private void EnsureCommandSignatureCache()
+        {
+            if (!host || host.Session == null || host.Registry == null) return;
+            if (cachedCommandSignatures != null && cachedSignatureRevision == host.Registry.Revision) return;
+            cachedSignatureRevision = host.Registry.Revision;
+            cachedCommandSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var commands = host.Session.GetCommands(host.CreateCaller());
+            for (int i = 0; i < commands.Length; i++)
+            {
+                var cmd = commands[i];
+                if (cmd == null) continue;
+                string sig = ConsoleVisualCatalogHelper.FormatCompactSignature(cmd);
+                if (!cachedCommandSignatures.ContainsKey(cmd.Name)) cachedCommandSignatures[cmd.Name] = sig;
+                if (cmd.Aliases == null) continue;
+                for (int a = 0; a < cmd.Aliases.Count; a++)
+                    if (!cachedCommandSignatures.ContainsKey(cmd.Aliases[a])) cachedCommandSignatures[cmd.Aliases[a]] = sig;
+            }
+        }
+
+        private string LookupCommandSignature(ConsoleCompletionItem choice, bool commandToken) =>
+            commandToken && choice != null && cachedCommandSignatures != null &&
+            cachedCommandSignatures.TryGetValue(choice.Value, out string sig) ? sig : string.Empty;
+
+        private void ComputeCompletionColumns(IReadOnlyList<ConsoleCompletionItem> choices, int offset, int visibleCount,
+            bool choosing, bool commandToken, float rowWidth, out float nameColW, out float sigColW)
+        {
+            float maxLabelPx = 0f, maxSigPx = 0f;
+            bool hasDesc = false;
+            int sigSize = Mathf.Max(10, fontSize - 3);
+            for (int i = 0; i < visibleCount; i++)
+            {
+                var c = choices[offset + i];
+                if (c == null) continue;
+                maxLabelPx = Mathf.Max(maxLabelPx, EstimateTextPixels(c.Label ?? string.Empty, fontSize));
+                if (!choosing && !string.IsNullOrWhiteSpace(c.Description)) hasDesc = true;
+                string sig = LookupCommandSignature(c, commandToken);
+                if (!string.IsNullOrEmpty(sig)) maxSigPx = Mathf.Max(maxSigPx, EstimateTextPixels(sig, sigSize));
+            }
+            sigColW = maxSigPx > 0f ? Mathf.Clamp(maxSigPx + 14f, 42f, Mathf.Min(210f, rowWidth * 0.28f)) : 0f;
+            float maxNameW = Mathf.Min(280f, (rowWidth - sigColW) * 0.44f);
+            float minNameW = Mathf.Min(150f, maxNameW);
+            nameColW = hasDesc
+                ? Mathf.Clamp(maxLabelPx + 16f, minNameW, maxNameW)
+                : Mathf.Max(120f, rowWidth - sigColW - 24f);
+        }
+
+        private void BindCompletionRow(int i, int visibleCount, IReadOnlyList<ConsoleCompletionItem> choices,
+            bool choosing, bool commandToken, string query, float rowWidth, float nameColW, float sigColW, int rowHeight)
+        {
+            bool visible = i < visibleCount;
+            completionRows[i].gameObject.SetActive(visible);
+            if (!visible) return;
+            int index = completionOffset + i;
+            var choice = choices[index];
+            bool selected = index == selectedCompletion;
+            if (completionTicks[i]) completionTicks[i].gameObject.SetActive(selected);
+
+            string sig = LookupCommandSignature(choice, commandToken);
+            bool showSig = !choosing && !string.IsNullOrEmpty(sig) && sigColW > 0f;
+            float rightReserve = showSig ? sigColW + 18f : 12f;
+            string rawDesc = choosing || choice == null ? string.Empty : (choice.Description ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+            bool showDesc = rawDesc.Length > 0 && (rowWidth - 14f - nameColW - rightReserve) > 72f;
+
+            BindCompletionLabel(completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true), choice, index, choosing, selected, query, showDesc, rowWidth, nameColW, rightReserve);
+            BindCompletionDescription(completionDescriptions[i], showDesc, rawDesc, selected, query, rowWidth, nameColW, rightReserve);
+            BindCompletionSignature(completionSignatures[i], showSig, sig, selected, sigColW);
+
+            ApplyFlatButtonTint(completionRows[i], selected ? ActivePillColor : GhostButtonColor,
+                new Color(.17f, .185f, .235f, .95f), new Color(.14f, .15f, .19f, .98f));
+            completionRows[i].GetComponent<UnityEngine.UI.LayoutElement>().preferredHeight = rowHeight;
+        }
+
+        private void BindCompletionLabel(UnityEngine.UI.Text label, ConsoleCompletionItem choice, int index,
+            bool choosing, bool selected, string query, bool showDesc, float rowWidth, float nameColW, float rightReserve)
+        {
+            if (choosing)
+            {
+                label.text = (index + 1) + ". " + EscapeRichText(choice.Label);
+                label.color = selected ? Color.white : TextColor;
+                label.rectTransform.offsetMin = new Vector2(12f, 2f);
+                label.rectTransform.offsetMax = new Vector2(-10f, -2f);
+                return;
+            }
+            float labelBudget = showDesc ? Mathf.Max(90f, nameColW - 10f) : Mathf.Max(120f, rowWidth - 14f - rightReserve);
+            int labelUnits = Mathf.Max(10, Mathf.FloorToInt(labelBudget / (fontSize * 0.57f)));
+            string clippedLabel = ConsoleVisualCatalogHelper.EllipsizeEnd(choice?.Label ?? string.Empty, labelUnits);
+            label.text = ConsoleVisualCatalogHelper.HighlightMatchRichText(clippedLabel, query, selected ? "#B0CCFF" : "#80A8FF");
+            label.color = selected ? Color.white : TextColor;
+            label.rectTransform.offsetMin = new Vector2(12f, 2f);
+            label.rectTransform.offsetMax = showDesc
+                ? new Vector2(-(rowWidth - 12f - nameColW + 10f), -2f)
+                : new Vector2(-rightReserve, -2f);
+        }
+
+        private void BindCompletionDescription(UnityEngine.UI.Text descText, bool showDesc, string rawDesc,
+            bool selected, string query, float rowWidth, float nameColW, float rightReserve)
+        {
+            descText.gameObject.SetActive(showDesc);
+            if (!showDesc) return;
+            int descSize = Mathf.Max(11, fontSize - 2);
+            float descAvail = Mathf.Max(60f, rowWidth - 14f - nameColW - rightReserve);
+            int descUnits = Mathf.Max(10, Mathf.FloorToInt(descAvail / (descSize * 0.57f)));
+            string clippedDesc = ConsoleVisualCatalogHelper.EllipsizeEnd(rawDesc, descUnits);
+            descText.text = ConsoleVisualCatalogHelper.HighlightMatchRichText(clippedDesc, query, selected ? "#B0CCFF" : "#80A8FF");
+            descText.color = selected ? new Color(.84f, .88f, .96f) : new Color(.58f, .62f, .71f);
+            descText.rectTransform.offsetMin = new Vector2(12f + nameColW, 2f);
+            descText.rectTransform.offsetMax = new Vector2(-rightReserve, -2f);
+        }
+
+        private static void BindCompletionSignature(UnityEngine.UI.Text sigText, bool showSig, string sig, bool selected, float sigColW)
+        {
+            sigText.gameObject.SetActive(showSig);
+            if (!showSig) return;
+            int sigSize = sigText.fontSize > 0 ? sigText.fontSize : 11;
+            int sigUnits = Mathf.Max(6, Mathf.FloorToInt((sigColW - 4f) / (sigSize * 0.57f)));
+            sigText.text = ConsoleVisualCatalogHelper.EllipsizeEnd(sig, sigUnits);
+            sigText.color = selected ? new Color(.74f, .82f, .98f) : new Color(.48f, .54f, .66f);
+            sigText.rectTransform.offsetMin = new Vector2(-(sigColW + 10f), 2f);
+            sigText.rectTransform.offsetMax = new Vector2(-10f, -2f);
+        }
+
+        private bool CanAcceptGhostCompletion() =>
+            IsOpen && viewMode == ConsoleViewMode.Terminal && shownPrompt == null && !IsComposing &&
+            !string.IsNullOrEmpty(activeGhostCompletion) && input &&
+            currentCompletions != null && currentCompletions.Items.Count > 0 &&
+            input.caretPosition == (input.text?.Length ?? 0) &&
+            input.selectionAnchorPosition == input.selectionFocusPosition;
+
+        private bool TryAcceptGhostCompletion()
+        {
+            if (!CanAcceptGhostCompletion()) return false;
+            int idx = Mathf.Clamp(selectedCompletion, 0, currentCompletions.Items.Count - 1);
+            ApplyCompletion(idx);
+            return true;
+        }
+
+        private void ClearGhostText()
+        {
+            activeGhostCompletion = string.Empty;
+            if (ghostText)
+            {
+                ghostText.text = string.Empty;
+                if (ghostText.gameObject.activeSelf) ghostText.gameObject.SetActive(false);
+            }
+        }
+
+        private void UpdateGhostText()
+        {
+            if (!TryResolveGhostSuggestion(out string typed, out string completed, out string suffix))
+            {
+                ClearGhostText();
+                return;
+            }
+            activeGhostCompletion = completed;
+            ghostText.text = "<color=#00000000>" + typed + "</color>" + EscapeRichText(suffix);
+            if (!ghostText.gameObject.activeSelf) ghostText.gameObject.SetActive(true);
+        }
+
+        private bool TryResolveGhostSuggestion(out string typed, out string completed, out string suffix)
+        {
+            typed = completed = suffix = string.Empty;
+            if (!ghostText || !input || !IsOpen || viewMode != ConsoleViewMode.Terminal ||
+                shownPrompt != null || IsComposing || currentCompletions == null || currentCompletions.Items.Count == 0)
+                return false;
+            typed = input.text ?? string.Empty;
+            if (typed.Length == 0 || input.caretPosition != typed.Length ||
+                input.selectionAnchorPosition != input.selectionFocusPosition ||
+                typed.IndexOf('<') >= 0 || typed.IndexOf('>') >= 0)
+                return false;
+            float inputWidth = input.textComponent ? input.textComponent.rectTransform.rect.width : 0f;
+            if (inputWidth > 1f && EstimateTextPixels(typed, fontSize) >= inputWidth - 28f)
+                return false;
+            int idx = Mathf.Clamp(selectedCompletion, 0, currentCompletions.Items.Count - 1);
+            string origin = !string.IsNullOrEmpty(completionCycleOriginText) ? completionCycleOriginText : typed;
+            try { completed = currentCompletions.Apply(origin, idx, out _); }
+            catch (InvalidOperationException) { return false; }
+            if (string.IsNullOrEmpty(completed) || completed.Length <= typed.Length ||
+                !completed.StartsWith(typed, StringComparison.OrdinalIgnoreCase))
+                return false;
+            suffix = completed.Substring(typed.Length);
+            return true;
         }
 
         private void ApplyCompletion(int index)
@@ -1432,102 +1721,37 @@ namespace ZeroEngine.Console.UI
                 _ = abandoned.ContinueWith(task => { _ = task.Exception; }, CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             currentCompletions = null;
+            ClearGhostText();
             if (completions) completions.gameObject.SetActive(false);
             if (clearHint && commandHint != null) ShowCommandHint(null);
             if (view) UpdatePinnedBarVisibility();
         }
 
-        private static string FormatCompletionRowText(ConsoleCompletionItem item, float availablePixels, int size)
-        {
-            if (item == null) return string.Empty;
-            string safeLabel = EscapeRichText(item.Label);
-            if (string.IsNullOrWhiteSpace(item.Description)) return safeLabel;
-            string desc = item.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            string prefixPlain = (item.Label ?? string.Empty) + "  —  ";
-            float budget = Mathf.Max(140f, availablePixels);
-            float used = EstimateTextPixels(prefixPlain, size);
-            string finalDesc;
-            if (used + EstimateTextPixels(desc, size) <= budget)
-            {
-                finalDesc = desc;
-            }
-            else
-            {
-                float remaining = budget - used - size * 0.9f;
-                if (remaining <= size * 2f) return safeLabel;
-                int fit = 0;
-                float acc = 0f;
-                while (fit < desc.Length)
-                {
-                    int charStep = char.IsHighSurrogate(desc[fit]) && fit + 1 < desc.Length && char.IsLowSurrogate(desc[fit + 1]) ? 2 : 1;
-                    float chWidth = desc[fit] > 0x7F ? size * 1.02f : size * 0.56f;
-                    if (acc + chWidth > remaining) break;
-                    acc += chWidth;
-                    fit += charStep;
-                }
-                if (fit > 0 && char.IsHighSurrogate(desc[fit - 1])) fit--;
-                if (fit <= 0) return safeLabel;
-                finalDesc = desc.Substring(0, fit) + "…";
-            }
-            return safeLabel + "<color=#7B8294>  —  " + EscapeRichText(finalDesc) + "</color>";
-        }
-
         private static string EscapeRichText(string value) =>
-            string.IsNullOrEmpty(value) ? string.Empty : value.Replace('<', '‹').Replace('>', '›');
+            ConsoleVisualCatalogHelper.EscapeRichTextLite(value);
 
-        private static float EstimateTextPixels(string text, int size)
-        {
-            if (string.IsNullOrEmpty(text)) return 0f;
-            float total = 0f;
-            for (int i = 0; i < text.Length; i++)
-            {
-                bool surrogatePair = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
-                total += text[i] > 0x7F ? size * 1.02f : size * 0.56f;
-                if (surrogatePair) i++;
-            }
-            return total;
-        }
+        private static float EstimateTextPixels(string text, int size) =>
+            ConsoleVisualCatalogHelper.MeasureDisplayUnits(text) * size * 0.56f;
 
         private void RenderOutput()
         {
-            if (!ReferenceEquals(lastRenderedSession, host.Session))
-            {
-                lastRenderedSession = host.Session;
-                preClickSequence = -1L;
-                preClickTime = -10f;
-                if (outputRowInteractables != null)
-                    for (int i = 0; i < outputRowInteractables.Count; i++)
-                        outputRowInteractables[i]?.ResetClickState();
-            }
+            DismissRowTextSelection();
+            ResetSessionOutputStateIfSwitched();
             int count = host.Session.CopyOutputTo(ref visibleOutput, out long revision);
-            int warnings = 0;
-            int errors = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (visibleOutput[i].Level == ConsoleOutputLevel.Warning) warnings++;
-                else if (visibleOutput[i].Level == ConsoleOutputLevel.Error) errors++;
-            }
-            if (warnings != totalWarningCount || errors != totalErrorCount)
-            {
-                totalWarningCount = warnings;
-                totalErrorCount = errors;
-                RefreshFilterButton();
-            }
+            RefreshSeverityCounts(count);
             bool hasFilter = !string.IsNullOrEmpty(outputQuery) || outputLevelFilter != ConsoleOutputLevelFilter.All;
-            if (hasFilter)
-            {
-                int matched = 0;
-                for (int i = 0; i < count; i++)
-                    if (MatchesOutput(visibleOutput[i])) visibleOutput[matched++] = visibleOutput[i];
-                count = matched;
-            }
-            if (count > 256)
-            {
-                Array.Copy(visibleOutput, count - 256, visibleOutput, 0, 256);
-                count = 256;
-            }
+            if (visibleOutputClean.Length < visibleOutput.Length)
+                visibleOutputClean = new string[Math.Max(visibleOutput.Length, 16)];
+            for (int i = 0; i < count; i++)
+                visibleOutputClean[i] = ConsoleVisualCatalogHelper.SanitizeRichTextTags(visibleOutput[i].Message ?? string.Empty);
+            if (hasFilter) count = FilterVisibleOutputs(count);
+            count = CollapseAndTrimVisibleOutputs(count);
             visibleOutputCount = count;
-            if (count < visibleOutput.Length) Array.Clear(visibleOutput, count, visibleOutput.Length - count);
+            if (count < visibleOutput.Length)
+            {
+                Array.Clear(visibleOutput, count, visibleOutput.Length - count);
+                Array.Clear(visibleOutputClean, count, visibleOutputClean.Length - count);
+            }
             if (emptyOutput)
             {
                 emptyOutput.text = !hasFilter ? "ze-help" : "没有匹配日志";
@@ -1540,30 +1764,111 @@ namespace ZeroEngine.Console.UI
             }
             while (outputRows.Count < count) AddOutputRow();
             Vector2 readingPosition = outputContent.anchoredPosition;
-            for (int i = 0; i < outputRows.Count; i++)
-            {
-                bool visible = i < count;
-                var text = outputRows[i];
-                if (text.gameObject.activeSelf != visible) text.gameObject.SetActive(visible);
-                if (!visible) { text.text = string.Empty; continue; }
-                string msg = visibleOutput[i].Message ?? string.Empty;
-                text.text = msg;
-                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(.97f, .47f, .47f)
-                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(.98f, .79f, .38f)
-                    : visibleOutput[i].IsCommandEcho ? AccentColor
-                    : TextColor;
-                text.color = rowColor;
-                var interactable = outputRowInteractables[i];
-                interactable.RowIndex = i;
-                interactable.RowSequence = visibleOutput[i].Sequence;
-                interactable.BaseColor = rowColor;
-            }
+            BindOutputRows(count);
             Canvas.ForceUpdateCanvases();
             if (followOutput) scroll.verticalNormalizedPosition = 0;
             else outputContent.anchoredPosition = new Vector2(readingPosition.x,
                 Mathf.Clamp(readingPosition.y, 0, Mathf.Max(0, outputContent.rect.height - scroll.viewport.rect.height)));
             renderedRevision = revision;
         }
+
+        private void ResetSessionOutputStateIfSwitched()
+        {
+            if (ReferenceEquals(lastRenderedSession, host.Session)) return;
+            lastRenderedSession = host.Session;
+            preClickSequence = -1L;
+            preClickTime = -10f;
+            if (outputRowInteractables == null) return;
+            for (int i = 0; i < outputRowInteractables.Count; i++)
+                outputRowInteractables[i]?.ResetClickState();
+        }
+
+        private void RefreshSeverityCounts(int count)
+        {
+            int warnings = 0, errors = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (visibleOutput[i].Level == ConsoleOutputLevel.Warning) warnings++;
+                else if (visibleOutput[i].Level == ConsoleOutputLevel.Error) errors++;
+            }
+            if (warnings == totalWarningCount && errors == totalErrorCount) return;
+            totalWarningCount = warnings;
+            totalErrorCount = errors;
+            RefreshFilterButton();
+        }
+
+        private int FilterVisibleOutputs(int count)
+        {
+            int matched = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (!MatchesOutputWithClean(visibleOutput[i], visibleOutputClean[i])) continue;
+                visibleOutput[matched] = visibleOutput[i];
+                visibleOutputClean[matched] = visibleOutputClean[i];
+                matched++;
+            }
+            return matched;
+        }
+
+        private int CollapseAndTrimVisibleOutputs(int count)
+        {
+            if (visibleOutputRepeatCounts.Length < visibleOutput.Length)
+                visibleOutputRepeatCounts = new int[Math.Max(visibleOutput.Length, 16)];
+            int collapsed = 0;
+            string prevClean = null;
+            for (int i = 0; i < count; i++)
+            {
+                var item = visibleOutput[i];
+                string clean = visibleOutputClean[i];
+                if (collapsed > 0 && CanCollapseOutput(visibleOutput[collapsed - 1], item, prevClean, clean))
+                {
+                    visibleOutput[collapsed - 1] = item;
+                    visibleOutputRepeatCounts[collapsed - 1]++;
+                    continue;
+                }
+                visibleOutput[collapsed] = item;
+                visibleOutputClean[collapsed] = clean;
+                visibleOutputRepeatCounts[collapsed] = 1;
+                prevClean = clean;
+                collapsed++;
+            }
+            if (collapsed <= 256) return collapsed;
+            int shift = collapsed - 256;
+            Array.Copy(visibleOutput, shift, visibleOutput, 0, 256);
+            Array.Copy(visibleOutputClean, shift, visibleOutputClean, 0, 256);
+            Array.Copy(visibleOutputRepeatCounts, shift, visibleOutputRepeatCounts, 0, 256);
+            return 256;
+        }
+
+        private static bool CanCollapseOutput(ConsoleOutput prev, ConsoleOutput cur, string prevClean, string clean) =>
+            !cur.IsCommandEcho && !prev.IsCommandEcho && cur.Level == prev.Level &&
+            !string.IsNullOrEmpty(clean) && string.Equals(clean, prevClean, StringComparison.Ordinal);
+
+        private void BindOutputRows(int count)
+        {
+            for (int i = 0; i < outputRows.Count; i++)
+            {
+                bool visible = i < count;
+                var text = outputRows[i];
+                if (text.gameObject.activeSelf != visible) text.gameObject.SetActive(visible);
+                if (!visible) { text.text = string.Empty; continue; }
+                string msg = visibleOutputClean[i] ?? string.Empty;
+                int repeat = i < visibleOutputRepeatCounts.Length ? visibleOutputRepeatCounts[i] : 1;
+                text.text = repeat > 1 ? msg + "  [×" + repeat + "]" : msg;
+                var rowColor = ResolveOutputRowColor(visibleOutput[i]);
+                text.color = rowColor;
+                var interactable = outputRowInteractables[i];
+                interactable.RowIndex = i;
+                interactable.RowSequence = visibleOutput[i].Sequence;
+                interactable.BaseColor = rowColor;
+            }
+        }
+
+        private static Color ResolveOutputRowColor(ConsoleOutput item) =>
+            item.Level == ConsoleOutputLevel.Error ? new Color(.97f, .47f, .47f)
+            : item.Level == ConsoleOutputLevel.Warning ? new Color(.98f, .79f, .38f)
+            : item.IsCommandEcho ? AccentColor
+            : TextColor;
 
         private void OnApplicationFocus(bool focus) { if (!focus && CloseOnFocusLost && !TouchScreenKeyboard.visible) Close(); }
         private void OnDisable()
