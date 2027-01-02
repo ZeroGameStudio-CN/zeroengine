@@ -258,15 +258,18 @@ namespace ZeroEngine.Console.UI.Tests
                 {
                     suggestion = view.GetComponentsInChildren<UnityEngine.UI.Button>()
                         .FirstOrDefault(b => b.name == "Completion" &&
-                            b.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains("ux-ping"));
+                            ConsoleVisualCatalogHelper.SanitizeRichTextTags(b.GetComponentInChildren<UnityEngine.UI.Text>().text).Contains("ux-ping"));
                     yield return null;
                 }
                 Assert.That(suggestion, Is.Not.Null);
                 Assert.That(suggestion.GetComponent<UnityEngine.UI.RectMask2D>(), Is.Not.Null);
                 var suggestionLabel = suggestion.GetComponentInChildren<UnityEngine.UI.Text>();
+                var suggestionDesc = suggestion.transform.Find("Description")?.GetComponent<UnityEngine.UI.Text>();
                 Assert.That(suggestionLabel.horizontalOverflow, Is.EqualTo(HorizontalWrapMode.Overflow));
                 Assert.That(suggestionLabel.supportRichText, Is.True);
-                Assert.That(suggestionLabel.text, Does.Contain("无敌测试回显命令"));
+                Assert.That(suggestionDesc, Is.Not.Null);
+                Assert.That(ConsoleVisualCatalogHelper.SanitizeRichTextTags(suggestionDesc.text), Does.Contain("无敌测试回显命令"));
+                Assert.That(suggestionDesc.text, Does.Contain("<color="), "Matched Chinese query must highlight in description.");
 
                 // 4b) Esc with log search open closes search bar first; without search open, Esc closes console in 1 hit (QFSW parity).
                 view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志").onClick.Invoke();
@@ -466,7 +469,8 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.CycleCompletionForTests(1), Is.True);
                 Assert.That(view.InputField.text, Is.EqualTo("kbd-alpha"));
                 var gammaRow = view.GetComponentsInChildren<UnityEngine.UI.Button>(false)
-                    .Single(b => b.name == "Completion" && b.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains("kbd-gamma"));
+                    .Single(b => b.name == "Completion" &&
+                        ConsoleVisualCatalogHelper.SanitizeRichTextTags(b.GetComponentInChildren<UnityEngine.UI.Text>().text).Contains("kbd-gamma"));
                 gammaRow.onClick.Invoke();
                 Assert.That(view.InputField.text, Is.EqualTo("kbd-gamma"));
 

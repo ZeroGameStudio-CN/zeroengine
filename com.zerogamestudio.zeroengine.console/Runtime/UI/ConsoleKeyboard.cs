@@ -25,6 +25,7 @@ namespace ZeroEngine.Console.UI
         public static bool Pressed(KeyCode key) => ConsoleInputBackend.Pressed(key);
         public static bool Held(KeyCode key) => ConsoleInputBackend.Held(key);
         public static bool ShiftHeld => Held(KeyCode.LeftShift) || Held(KeyCode.RightShift);
+        public static bool AltHeld => Held(KeyCode.LeftAlt) || Held(KeyCode.RightAlt);
         public static bool CtrlOrCommandHeld => Held(KeyCode.LeftControl) || Held(KeyCode.RightControl) ||
             Held(KeyCode.LeftCommand) || Held(KeyCode.RightCommand);
         public static int ActiveTouchCount => ConsoleInputBackend.ReadActiveTouchCount();

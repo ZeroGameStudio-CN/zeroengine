@@ -309,5 +309,167 @@ namespace ZeroEngine.Console.UI.Tests
                 Object.DestroyImmediate(root);
             }
         }
+
+        [UnityTest]
+        public IEnumerator Polish162_RichTextSanitize_DuplicateCollapse_GhostAccept_DefaultPos_AndDistinctChips()
+        {
+            var root = new GameObject("NativeConsole_Polish162");
+            IDisposable cmdLease = null;
+            string capturedClipboard = null;
+            try
+            {
+                var host = root.AddComponent<ConsoleHost>();
+                host.StartupMode = ConsoleStartupMode.OnDemand;
+                var view = root.AddComponent<NativeConsole>();
+                view.ReleaseViewOnClose = true;
+                view.KeyboardShortcutEnabled = false;
+                view.CopyToClipboard = s => capturedClipboard = s;
+                view.PreferredSize = new Vector2(720f, 410f);
+                view.DefaultPosition = new Vector2(120f, 88f);
+                host.Initialize();
+
+                cmdLease = host.Registry.Register("p162", new[]
+                {
+                    new ConsoleBinding(
+                        new ConsoleCommand("p162.weapon", "pob-add-weapon", "p162", "切换武器",
+                            new[] { new ConsoleParameter("weaponId", typeof(string)) }),
+                        (_, args, _) => Task.FromResult(ConsoleResult.Success("equipped " + args.Get<string>(0))),
+                        (_, _) => Task.FromResult<IReadOnlyList<ConsoleCompletionItem>>(new[]
+                        {
+                            new ConsoleCompletionItem("Extraction_Weapon_Primary_Katana", "Extraction_Weapon_Primary_Katana", "Extraction_Weapon_Primary_Katana"),
+                            new ConsoleCompletionItem("Extraction_Weapon_Primary_Rifle", "Extraction_Weapon_Primary_Rifle", "Extraction_Weapon_Primary_Rifle"),
+                            new ConsoleCompletionItem("Extraction_Weapon_Primary_Pistol", "Extraction_Weapon_Primary_Pistol", "Extraction_Weapon_Primary_Pistol")
+                        }))
+                });
+
+                host.Session.Write(new ConsoleOutput("unity", ConsoleOutputLevel.Info, "<color=#8888FF>Scene Loaded</color>"));
+                host.Session.Write(new ConsoleOutput("unity", ConsoleOutputLevel.Warning, "<color=yellow>Spam Warn</color>"));
+                host.Session.Write(new ConsoleOutput("unity", ConsoleOutputLevel.Warning, "<color=yellow>Spam Warn</color>"));
+                host.Session.Write(new ConsoleOutput("unity", ConsoleOutputLevel.Warning, "<color=yellow>Spam Warn</color>"));
+
+                view.Open(ConsoleViewMode.Terminal);
+                yield return null;
+                yield return null;
+
+                // 1) DefaultPosition & HeaderScrim applied cleanly.
+                Assert.That(view.PanelPosition.x, Is.EqualTo(120f).Within(2f));
+                Assert.That(view.PanelPosition.y, Is.EqualTo(88f).Within(2f));
+                Assert.That(view.transform.Find("ZE Console/Panel/HeaderScrim"), Is.Not.Null);
+
+                // 2) Rich text sanitized and 3 consecutive identical warnings collapsed into 1 row with [×3].
+                var lines = view.transform.Find("ZE Console/Panel/Output/Viewport/Content")
+                    .GetComponentsInChildren<Text>(false)
+                    .Select(t => t.text)
+                    .ToArray();
+                Assert.That(lines.Length, Is.EqualTo(2));
+                Assert.That(lines[0], Is.EqualTo("Scene Loaded"));
+                Assert.That(lines[1], Is.EqualTo("Spam Warn  [×3]"));
+                view.ClickOutputRow(0, doubleClick: false);
+                Assert.That(capturedClipboard, Is.EqualTo("Scene Loaded"));
+                Assert.That(view.RowSelectInputForTests, Is.Null);
+                view.ClickOutputRow(0, doubleClick: true);
+                Assert.That(view.RowSelectInputForTests, Is.Not.Null);
+                Assert.That(view.RowSelectInputForTests.readOnly, Is.True);
+                Assert.That(view.RowSelectInputForTests.text, Is.EqualTo("Scene Loaded"));
+                Assert.That(view.DismissOrClose(), Is.False, "Esc while row selection overlay is open must dismiss selection only.");
+                Assert.That(view.IsOpen, Is.True);
+                Assert.That(view.RowSelectInputForTests, Is.Null);
+
+                // Row selection overlay must also dismiss cleanly on non-drag panel size changes.
+                view.ClickOutputRow(0, doubleClick: true);
+                Assert.That(view.RowSelectInputForTests, Is.Not.Null);
+                view.ResizePanel(new Vector2(640f, 380f));
+                yield return null;
+                Assert.That(view.RowSelectInputForTests, Is.Null, "ResizePanel must dismiss RowSelectOverlay.");
+                view.ClickOutputRow(0, doubleClick: true);
+                Assert.That(view.RowSelectInputForTests, Is.Not.Null);
+                view.SetMaximized(true);
+                yield return null;
+                Assert.That(view.RowSelectInputForTests, Is.Null, "SetMaximized must dismiss RowSelectOverlay.");
+                view.SetMaximized(false);
+                view.ResizePanel(new Vector2(980f, 540f));
+                yield return null;
+
+                // 3) Inline ghost text appears for prefix match and accepts on RightArrow helper.
+                view.InputField.text = "pob-add-w";
+                view.InputField.caretPosition = "pob-add-w".Length;
+                view.InputField.selectionAnchorPosition = "pob-add-w".Length;
+                view.InputField.selectionFocusPosition = "pob-add-w".Length;
+                double deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                while (string.IsNullOrEmpty(view.ActiveGhostTextForTests) && Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+                Assert.That(view.ActiveGhostTextForTests, Does.Contain("eapon"));
+                Assert.That(view.AcceptGhostCompletionForTests(), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("pob-add-weapon"));
+                Assert.That(view.ActiveGhostTextForTests, Is.Empty);
+
+                // 4) Commands mode groups pob-add-weapon under economy and renders distinct tail-preserving chips.
+                view.SetViewMode(ConsoleViewMode.Commands);
+                yield return null;
+                Assert.That(view.GetComponentsInChildren<Button>(false).Any(b => b.name == "CmdGroup_economy"), Is.True);
+                var row = view.GetComponentsInChildren<Button>(false).Single(b => b.name == "CmdRow_p162.weapon");
+                row.onClick.Invoke();
+                yield return null;
+                deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                string[] chipTexts = Array.Empty<string>();
+                while (chipTexts.Length < 3 && Time.realtimeSinceStartupAsDouble < deadline)
+                {
+                    chipTexts = view.GetComponentsInChildren<Button>(false)
+                        .Where(b => b.name.StartsWith("Cand_", StringComparison.Ordinal) && b.name != "Cand_More")
+                        .Select(b => b.GetComponentInChildren<Text>(true).text)
+                        .ToArray();
+                    yield return null;
+                }
+                Assert.That(chipTexts.Length, Is.EqualTo(3));
+                Assert.That(chipTexts.Distinct().Count(), Is.EqualTo(3));
+                Assert.That(chipTexts.Any(t => t.EndsWith("Katana")), Is.True);
+                Assert.That(chipTexts.Any(t => t.EndsWith("Rifle")), Is.True);
+                Assert.That(chipTexts.Any(t => t.EndsWith("Pistol")), Is.True);
+
+                // 5) Icon-first status bar and form footer buttons preserve names and carry hover tooltips.
+                var copyLast = view.transform.Find("ZE Console/Panel/VisualStatusBar/CopyLastCmd");
+                var openLogs = view.transform.Find("ZE Console/Panel/VisualStatusBar/OpenLogs");
+                var pinForm = view.GetComponentsInChildren<Button>(false).Single(b => b.name == "PinForm");
+                var toTerm = view.GetComponentsInChildren<Button>(false).Single(b => b.name == "ToTerminal");
+                Assert.That(copyLast, Is.Not.Null);
+                Assert.That(openLogs, Is.Not.Null);
+                Assert.That(copyLast.GetComponentInChildren<ConsoleIcon>(true), Is.Not.Null);
+                Assert.That(openLogs.GetComponentInChildren<ConsoleIcon>(true), Is.Not.Null);
+                Assert.That(pinForm.GetComponentInChildren<ConsoleIcon>(true), Is.Not.Null);
+                Assert.That(toTerm.GetComponentInChildren<ConsoleIcon>(true), Is.Not.Null);
+
+                // 6) Incremental multi-frame panel resize in Commands mode must accumulate width delta and re-ellipsize long command names.
+                const string longCmdName = "pob-command-smooth-resize-test";
+                var longCmd = ConsoleCommand.Create("p162.longresize", longCmdName, "pob", "Resize check");
+                using (host.Registry.Register("p162.resize", new[]
+                {
+                    new ConsoleBinding(longCmd, (_, _, _) => Task.FromResult(ConsoleResult.Success("ok")))
+                }))
+                {
+                    view.ResizePanel(new Vector2(980f, 540f));
+                    yield return null;
+                    var wideRow = view.GetComponentsInChildren<Button>(false).Single(b => b.name == "CmdRow_p162.longresize");
+                    Assert.That(wideRow.transform.Find("Name")?.GetComponent<Text>()?.text, Is.EqualTo(longCmdName),
+                        "Command name should render un-ellipsized at wide 980px layout before incremental shrink.");
+                    for (float w = 960f; w >= 720f; w -= 20f)
+                    {
+                        view.ResizePanel(new Vector2(w, 540f));
+                        yield return null;
+                    }
+                    var longRow = view.GetComponentsInChildren<Button>(false).Single(b => b.name == "CmdRow_p162.longresize");
+                    var nameLabel = longRow.transform.Find("Name")?.GetComponent<Text>();
+                    var rowHint = longRow.GetComponent<ConsoleActionHint>();
+                    Assert.That(nameLabel, Is.Not.Null);
+                    Assert.That(nameLabel.text, Does.EndWith("…"), "Incremental drag-resize must re-ellipsize command row labels.");
+                    Assert.That(rowHint, Is.Not.Null);
+                    Assert.That(rowHint.Message, Does.Contain(longCmdName));
+                }
+            }
+            finally
+            {
+                cmdLease?.Dispose();
+                Object.DestroyImmediate(root);
+            }
+        }
     }
 }

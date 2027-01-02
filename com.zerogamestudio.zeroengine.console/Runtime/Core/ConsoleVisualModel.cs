@@ -197,18 +197,281 @@ namespace ZeroEngine.Console
     {
         private static readonly (string Key, string Label, int Order, string[] Tokens)[] DomainSpecs =
         {
-            ("scenario", "场景与路线", 10, new[] { "scenario", "hub" }), ("world", "世界与传送", 20, new[] { "world" }),
-            ("nav", "自动寻路", 25, new[] { "nav" }), ("battle", "战斗调试", 30, new[] { "battle", "combat" }),
-            ("party", "队伍与角色", 40, new[] { "party", "char" }), ("economy", "道具与经济", 50, new[] { "inv", "item", "equip", "shop", "craft", "gold" }),
-            ("environment", "环境与时间", 60, new[] { "env", "time", "weather", "quality", "locale" }), ("narrative", "任务与叙事", 70, new[] { "quest", "fact", "narrative" }),
-            ("save", "存档与快照", 80, new[] { "save", "load", "game", "state" }), ("ui", "界面与事件", 90, new[] { "ui", "events" }),
-            ("demo", "演示快捷", 95, new[] { "demo" }), ("system", "控制台系统", 100, new[] { "ze" })
+            ("scenario", "场景与路线", 10, new[] { "scenario", "hub", "room", "endless", "blueprint" }),
+            ("world", "世界与传送", 20, new[] { "world", "entity", "summon", "pickup", "spawn" }),
+            ("nav", "自动寻路", 25, new[] { "nav" }),
+            ("battle", "战斗调试", 30, new[] { "battle", "combat", "ability", "buff", "break", "stat", "stats", "forge" }),
+            ("party", "队伍与角色", 40, new[] { "party", "char", "player", "class", "classes", "yue", "talent", "talents", "drone" }),
+            ("economy", "道具与经济", 50, new[] { "inv", "item", "equip", "shop", "craft", "gold", "resource", "resources", "weapon", "weapons", "card", "cards", "relic", "food", "keepsake", "keepsakes", "collection", "collections", "cg", "cgs", "everything" }),
+            ("environment", "环境与时间", 60, new[] { "env", "time", "weather", "quality", "locale", "fps", "festival" }),
+            ("narrative", "任务与叙事", 70, new[] { "quest", "fact", "narrative", "weekly", "idle", "difficulty", "difficulties" }),
+            ("save", "存档与快照", 80, new[] { "save", "load", "game", "state", "snapshot", "archive", "config" }),
+            ("ui", "界面与事件", 90, new[] { "ui", "events", "panel", "mobile", "preview" }),
+            ("platform", "平台与联机", 92, new[] { "steam", "achievement", "achievements", "leaderboard", "leaderboards", "mp", "multiplayer" }),
+            ("demo", "演示与测试", 95, new[] { "demo", "test", "smoke", "mem", "debug", "console" }),
+            ("system", "控制台系统", 100, new[] { "ze" })
+        };
+
+        private static readonly HashSet<string> GenericVerbTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "add", "remove", "clear", "change", "toggle", "unlock", "enter", "spawn", "open",
+            "set", "get", "reset", "list", "editor", "all", "max", "random"
+        };
+
+        private static readonly HashSet<string> BareRichTextTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "b", "i", "u", "s", "sup", "sub", "nobr", "noparse", "lowercase", "uppercase", "allcaps", "smallcaps"
+        };
+
+        private static readonly HashSet<string> ParamRichTextTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "color", "size", "material", "quad", "mark", "alpha", "cspace", "font", "align",
+            "line-height", "indent", "mspace", "pos", "voffset", "style", "sprite", "link"
         };
 
         private static readonly Dictionary<string, (string Key, string Label, int Order)> TokenToDomain = BuildDomainMap();
 
         internal static string RequireText(string value, string paramName, string label) =>
             string.IsNullOrWhiteSpace(value) ? throw new ArgumentException(label + " is required.", paramName) : value.Trim();
+
+        public static string SanitizeRichTextTags(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('<') < 0) return text ?? string.Empty;
+            StringBuilder sb = null;
+            int lastAppend = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '<' || !TryMatchRichTextTag(text, i, out int close, out bool isBr)) continue;
+                sb ??= new StringBuilder(text.Length);
+                if (i > lastAppend) sb.Append(text, lastAppend, i - lastAppend);
+                if (isBr) sb.Append(' ');
+                lastAppend = close + 1;
+                i = close;
+            }
+            if (sb == null) return text;
+            if (lastAppend < text.Length) sb.Append(text, lastAppend, text.Length - lastAppend);
+            return sb.ToString();
+        }
+
+        private static bool TryMatchRichTextTag(string text, int start, out int close, out bool isBr)
+        {
+            isBr = false;
+            close = text.IndexOf('>', start + 1);
+            if (close < 0 || text.IndexOf('<', start + 1, close - start - 1) >= 0) return false;
+            int nameStart = start + 1;
+            bool isClosing = nameStart < close && text[nameStart] == '/';
+            if (isClosing) nameStart++;
+            int nameEnd = nameStart;
+            while (nameEnd < close && (char.IsLetter(text[nameEnd]) || text[nameEnd] == '-')) nameEnd++;
+            if (nameEnd == nameStart) return false;
+            string tag = text.Substring(nameStart, nameEnd - nameStart);
+            if (!isClosing && tag.Equals("br", StringComparison.OrdinalIgnoreCase))
+            {
+                isBr = nameEnd == close || (nameEnd + 1 == close && text[nameEnd] == '/');
+                return isBr;
+            }
+            if (BareRichTextTags.Contains(tag)) return nameEnd == close;
+            if (!ParamRichTextTags.Contains(tag)) return false;
+            return isClosing ? nameEnd == close : (nameEnd < close && (text[nameEnd] == '=' || text[nameEnd] == ' '));
+        }
+
+        public static int MeasureDisplayUnits(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            int units = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                int step = CharStep(text, i);
+                units += text[i] > 0x7F ? 2 : 1;
+                if (step == 2) i++;
+            }
+            return units;
+        }
+
+        public static string EllipsizeEnd(string text, int maxUnits)
+        {
+            if (string.IsNullOrEmpty(text) || maxUnits <= 0 || MeasureDisplayUnits(text) <= maxUnits)
+                return text ?? string.Empty;
+            if (maxUnits <= 2) return "…";
+            int fit = PrefixLengthByUnits(text, maxUnits - 2);
+            if (fit <= 0) return "…";
+            return text.Substring(0, fit).TrimEnd() + "…";
+        }
+
+        public static int ComputeCommonPrefixLength(IReadOnlyList<string> labels)
+        {
+            if (labels == null || labels.Count < 2) return 0;
+            string first = labels[0];
+            if (string.IsNullOrEmpty(first)) return 0;
+            int common = first.Length;
+            for (int i = 1; i < labels.Count; i++)
+            {
+                string next = labels[i];
+                if (string.IsNullOrEmpty(next)) return 0;
+                int limit = Math.Min(common, next.Length);
+                int match = 0;
+                while (match < limit && char.ToUpperInvariant(first[match]) == char.ToUpperInvariant(next[match])) match++;
+                common = match;
+                if (common < 8) return 0;
+            }
+            if (common < 8) return 0;
+            // Snap back to the nearest delimiter boundary so we never chop the first letter of a distinguishing word.
+            int boundary = -1;
+            for (int i = common - 1; i >= 4; i--)
+            {
+                char c = first[i];
+                if (c == '_' || c == '-' || c == '.' || c == '/' || c == ' ') { boundary = i + 1; break; }
+            }
+            return boundary >= 8 ? boundary : 0;
+        }
+
+        public static string FormatChipLabel(string label, int commonPrefixLen, int maxUnits = 24)
+        {
+            if (string.IsNullOrEmpty(label)) return string.Empty;
+            if (maxUnits <= 0 || MeasureDisplayUnits(label) <= maxUnits) return label;
+            if (maxUnits >= 6 && commonPrefixLen >= 8 && commonPrefixLen < label.Length)
+            {
+                string tail = label.Substring(commonPrefixLen);
+                int tailUnits = MeasureDisplayUnits(tail);
+                if (tailUnits + 2 <= maxUnits)
+                {
+                    int headBudget = maxUnits - tailUnits - 2;
+                    if (headBudget >= 4)
+                    {
+                        int headLen = PrefixLengthByUnits(label, Math.Min(headBudget, commonPrefixLen));
+                        if (headLen > 0)
+                        {
+                            string head = label.Substring(0, headLen).TrimEnd('_', '-', '.', '/', ' ');
+                            if (head.Length >= 2) return head + "…" + tail;
+                        }
+                    }
+                    return "…" + tail;
+                }
+                return "…" + EllipsizeEnd(tail, maxUnits - 2);
+            }
+            return EllipsizeEnd(label, maxUnits);
+        }
+
+        private static int CharStep(string text, int index) =>
+            char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]) ? 2 : 1;
+
+        private static int PrefixLengthByUnits(string text, int maxUnits)
+        {
+            int units = 0, len = 0;
+            while (len < text.Length)
+            {
+                int step = CharStep(text, len);
+                int w = text[len] > 0x7F ? 2 : 1;
+                if (units + w > maxUnits) break;
+                units += w;
+                len += step;
+            }
+            if (len > 0 && char.IsHighSurrogate(text[len - 1])) len--;
+            return len;
+        }
+
+        public static string FormatCompactSignature(ConsoleCommand command)
+        {
+            if (command == null) return string.Empty;
+            if (command.Parameters.Count == 0)
+                return command.IsReadOnly ? "只读" : string.Empty;
+            var sb = new StringBuilder(32);
+            for (int i = 0; i < command.Parameters.Count; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                var p = command.Parameters[i];
+                sb.Append(p.IsOptional ? '[' : '<').Append(p.Name);
+                if (p.IsVariadic) sb.Append("...");
+                sb.Append(p.IsOptional ? ']' : '>');
+            }
+            return EllipsizeEnd(sb.ToString(), 26);
+        }
+
+        public static string HighlightMatchRichText(string text, string query, string highlightHex = "#93B7FF")
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string q = (query ?? string.Empty).Trim();
+            if (q.Length == 0) return EscapeRichTextLite(text);
+            bool[] mask = ComputeMatchMask(text, q);
+            if (mask == null) return EscapeRichTextLite(text);
+            return RenderHighlightedMask(text, mask, string.IsNullOrEmpty(highlightHex) ? "#93B7FF" : highlightHex);
+        }
+
+        private static bool[] ComputeMatchMask(string text, string query)
+        {
+            int idx = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                var mask = new bool[text.Length];
+                for (int i = idx; i < idx + query.Length && i < text.Length; i++) mask[i] = true;
+                return mask;
+            }
+            if (query.Length < 2) return null;
+            return TryMarkAcronym(text, query) ?? TryMarkSubsequence(text, query);
+        }
+
+        private static bool[] TryMarkAcronym(string text, string query)
+        {
+            var mask = new bool[text.Length];
+            int qi = 0;
+            bool prevSep = true;
+            for (int ci = 0; ci < text.Length && qi < query.Length; ci++)
+            {
+                char ch = text[ci];
+                if (IsMatchSeparator(ch))
+                {
+                    if (char.ToLowerInvariant(query[qi]) == ch) { mask[ci] = true; qi++; }
+                    prevSep = true;
+                    continue;
+                }
+                bool boundary = prevSep || (ci > 0 && char.IsUpper(ch) && char.IsLower(text[ci - 1]));
+                prevSep = false;
+                if (boundary && char.ToLowerInvariant(ch) == char.ToLowerInvariant(query[qi]))
+                {
+                    mask[ci] = true;
+                    qi++;
+                }
+            }
+            return qi == query.Length ? mask : null;
+        }
+
+        private static bool[] TryMarkSubsequence(string text, string query)
+        {
+            for (int i = 0; i < query.Length; i++)
+                if (char.IsWhiteSpace(query[i]) || query[i] > 0x7F) return null;
+            var mask = new bool[text.Length];
+            int qi = 0, first = -1, last = -1;
+            for (int ci = 0; ci < text.Length && qi < query.Length; ci++)
+            {
+                if (char.ToLowerInvariant(text[ci]) != char.ToLowerInvariant(query[qi])) continue;
+                if (first < 0) first = ci;
+                last = ci;
+                mask[ci] = true;
+                qi++;
+            }
+            if (qi != query.Length) return null;
+            return (last - first + 1) <= Math.Max(query.Length * 3, query.Length + 6) ? mask : null;
+        }
+
+        private static string RenderHighlightedMask(string text, bool[] mask, string hex)
+        {
+            var sb = new StringBuilder(text.Length + 32);
+            bool open = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (mask[i] && !open) { sb.Append("<color=").Append(hex).Append("><b>"); open = true; }
+                else if (!mask[i] && open) { sb.Append("</b></color>"); open = false; }
+                char c = text[i];
+                sb.Append(c == '<' ? '‹' : c == '>' ? '›' : c);
+            }
+            if (open) sb.Append("</b></color>");
+            return sb.ToString();
+        }
+
+        public static string EscapeRichTextLite(string value) =>
+            string.IsNullOrEmpty(value) ? string.Empty : value.Replace('<', '‹').Replace('>', '›');
+
+        private static bool IsMatchSeparator(char c) => c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == ' ';
 
         private static Dictionary<string, (string, string, int)> BuildDomainMap()
         {
@@ -319,7 +582,17 @@ namespace ZeroEngine.Console
             var parts = name.Trim().Split(new[] { '-', '.', '_' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0) return string.Empty;
             if (parts[0].Equals("ze", StringComparison.OrdinalIgnoreCase)) return "ze";
-            return parts.Length >= 2 && (parts[0].Equals("dev", StringComparison.OrdinalIgnoreCase) || parts[0].Equals("p5", StringComparison.OrdinalIgnoreCase) || parts[0].Equals("pob", StringComparison.OrdinalIgnoreCase)) ? parts[1] : parts[0];
+            int start = parts.Length >= 2 && (parts[0].Equals("dev", StringComparison.OrdinalIgnoreCase)
+                || parts[0].Equals("p5", StringComparison.OrdinalIgnoreCase)
+                || parts[0].Equals("pob", StringComparison.OrdinalIgnoreCase)) ? 1 : 0;
+            string head = parts[start];
+            if (TokenToDomain.ContainsKey(head) && !GenericVerbTokens.Contains(head)) return head;
+            for (int i = start + 1; i < parts.Length; i++)
+            {
+                if (TokenToDomain.ContainsKey(parts[i]) && !GenericVerbTokens.Contains(parts[i]))
+                    return parts[i];
+            }
+            return head;
         }
     }
 }
