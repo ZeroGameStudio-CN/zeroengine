@@ -27,7 +27,7 @@ namespace ZeroEngine.Capture.Tests
                 capture = BackgroundCapture.Start(new CaptureOptions
                 {
                     OutputRoot = Path.Combine(Path.GetTempPath(), "ZeroEngineCaptureTests"),
-                    Width = 64, Height = 64, MaximumFrames = 120
+                    Width = 64, Height = 64, MaximumFrames = 120, OutputMode = CaptureOutputMode.PngSequence
                 }, () => camera);
                 Assert.Throws<InvalidOperationException>(() => BackgroundCapture.Start(
                     new CaptureOptions { OutputRoot = Path.GetTempPath() }, () => camera));
@@ -82,6 +82,46 @@ namespace ZeroEngine.Capture.Tests
                 Assert.IsNull(BackgroundCapture.Current);
             }
             finally { Object.DestroyImmediate(cameraObject); }
+        }
+
+        [UnityTest]
+        public IEnumerator DirectPipeMp4_ProducesValidMp4WithoutPngFrames()
+        {
+            if (!BackgroundCapture.IsMp4PipeAvailable())
+                Assert.Ignore("ffmpeg is unavailable on PATH in this environment.");
+
+            var cameraObject = new GameObject("ZE capture mp4 camera");
+            var camera = cameraObject.AddComponent<Camera>();
+            camera.enabled = false;
+            camera.cullingMask = 0;
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.green;
+            CaptureSession capture = null;
+            try
+            {
+                capture = BackgroundCapture.Start(new CaptureOptions
+                {
+                    OutputRoot = Path.Combine(Path.GetTempPath(), "ZeroEngineCaptureTests"),
+                    Width = 64, Height = 64, MaximumFrames = 60, OutputMode = CaptureOutputMode.Mp4Pipe, Crf = 18
+                }, () => camera);
+                var deadline = Time.realtimeSinceStartup + 15f;
+                while (capture.FrameCount < 6 && capture.IsRecording && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.GreaterOrEqual(capture.FrameCount, 6, capture.Error);
+                capture.Complete();
+                Assert.AreEqual("completed", capture.State, capture.Error);
+                Assert.IsTrue(File.Exists(capture.VideoPath), capture.VideoPath);
+                Assert.Greater(new FileInfo(capture.VideoPath).Length, 0);
+                Assert.AreEqual(0, Directory.GetFiles(capture.DirectoryPath, "*.png").Length);
+                var manifestText = File.ReadAllText(Path.Combine(capture.DirectoryPath, "capture.json"));
+                StringAssert.Contains("\"video\": \"recording.mp4\"", manifestText);
+                StringAssert.DoesNotContain("\"frames\":", manifestText);
+            }
+            finally
+            {
+                capture?.Dispose();
+                Object.DestroyImmediate(cameraObject);
+            }
         }
 
         private static void AssertColor(string path, Color expected)

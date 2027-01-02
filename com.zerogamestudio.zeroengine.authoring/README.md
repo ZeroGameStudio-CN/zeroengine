@@ -626,9 +626,7 @@ using (var capture = BackgroundCapture.Start(
 ```
 
 Call on Unity's main thread. The session samples end-of-PostLateUpdate with
-fixed simulation time (default 60 Hz, recording 30 fps). It does not wait for
-Game-view presentation or change window focus. Unity still requires a functioning
-interactive graphics device; this is not headless capture or performance data.
+fixed simulation time (default 60 Hz, recording 30 fps). By default (`OutputMode = CaptureOutputMode.Mp4Pipe`, `Crf = 18`), raw RGB24 frames stream directly over a windowless `ffmpeg` stdin pipe (`h264_nvenc` with automatic `libx264` fallback) to `{Label}.mp4` with **zero intermediate PNG frames on disk** (emitting a `video_review.py`-compatible `capture.json`). Pass `OutputMode = CaptureOutputMode.PngSequence` only when frame-exact lossless PNGs are explicitly needed. It does not wait for Game-view presentation or change window focus. Unity still requires a functioning interactive graphics device; this is not performance data.
 Project adapters own camera switching, scene/save isolation and gameplay input.
 For a still game/panel image, call `BackgroundCapture.Screenshot(options, camera,
 overlays)`. It uses the same camera path without changing capture timing. This

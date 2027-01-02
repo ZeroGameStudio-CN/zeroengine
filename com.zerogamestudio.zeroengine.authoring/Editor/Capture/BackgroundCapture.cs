@@ -13,6 +13,10 @@ namespace ZeroEngine.Capture
     {
         public static CaptureSession Current { get; private set; }
 
+        /// <summary>Returns true when FFmpeg is available for zero-disk direct MP4 pipe recording.</summary>
+        public static bool IsMp4PipeAvailable(string explicitFfmpegPath = null) =>
+            !string.IsNullOrEmpty(FfmpegMp4PipeWriter.ResolveFfmpegPath(explicitFfmpegPath));
+
         /// <summary>Capture a game camera once, without starting a timed recording or changing time.</summary>
         public static string Screenshot(CaptureOptions options, Camera camera, Canvas[] overlayCanvases = null)
         {

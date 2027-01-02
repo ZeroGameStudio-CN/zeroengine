@@ -10,12 +10,15 @@ namespace ZeroEngine.Capture
         private readonly Func<Camera> _camera;
         private readonly Func<Canvas[]> _overlays;
         private readonly CameraFrameWriter _writer;
+        private FfmpegMp4PipeWriter _pipeWriter;
         private readonly float _previousCaptureDelta;
         private readonly bool _previousBackground;
         private int _lastTick;
         private int _simulationFrames;
 
         public string DirectoryPath { get; }
+        public string VideoPath { get; private set; } = "";
+        public string Codec { get; private set; } = "";
         public int FrameCount { get; private set; }
         public string State { get; private set; } = "recording";
         public string Error { get; private set; } = "";
@@ -50,8 +53,17 @@ namespace ZeroEngine.Capture
                 _lastTick = frame;
                 _simulationFrames++;
                 if (_simulationFrames % (_options.SimulationFramesPerSecond / _options.FramesPerSecond) != 0) return;
-                _writer.Write(_camera(), _overlays?.Invoke(), Path.Combine(DirectoryPath,
-                    _options.Label + "-" + FrameCount.ToString("D4") + ".png"));
+                if (_options.OutputMode == CaptureOutputMode.Mp4Pipe)
+                {
+                    var rawRgb = _writer.CaptureRawRgb24(_camera(), _overlays?.Invoke());
+                    EnsurePipeWriter();
+                    _pipeWriter.WriteFrame(rawRgb);
+                }
+                else
+                {
+                    _writer.Write(_camera(), _overlays?.Invoke(), Path.Combine(DirectoryPath,
+                        _options.Label + "-" + FrameCount.ToString("D4") + ".png"));
+                }
                 FrameCount++;
                 if (FrameCount >= _options.MaximumFrames) Cancel("frame-limit-reached");
             }
@@ -60,6 +72,16 @@ namespace ZeroEngine.Capture
                 Finish("failed", exception.ToString());
                 Debug.LogException(exception);
             }
+        }
+
+        private void EnsurePipeWriter()
+        {
+            if (_pipeWriter != null) return;
+            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath(_options.FfmpegPath);
+            string mp4Path = Path.Combine(DirectoryPath, _options.Label + ".mp4");
+            _pipeWriter = new FfmpegMp4PipeWriter(ffmpeg, mp4Path, _options.Width, _options.Height, _options.FramesPerSecond, _options.Crf);
+            VideoPath = mp4Path;
+            Codec = _pipeWriter.Codec;
         }
 
         /// <summary>Call after the project has verified its scenario, before leaving PlayMode.</summary>
@@ -79,8 +101,6 @@ namespace ZeroEngine.Capture
 
         private void Finish(string state, string error)
         {
-            State = state;
-            Error = error;
             try { BackgroundCapture.Detach(this); }
             finally
             {
@@ -88,18 +108,66 @@ namespace ZeroEngine.Capture
                 Application.runInBackground = _previousBackground;
                 _writer.Dispose();
             }
-            var manifest = new Manifest
+            bool wasCompleting = state == "completed";
+            Exception pipeFailure = null;
+            if (_pipeWriter != null)
             {
-                completed = state == "completed", state = state, error = error,
-                width = _options.Width, height = _options.Height,
-                simulationFps = _options.SimulationFramesPerSecond,
-                clips = new[] { new Clip { prefix = _options.Label, frames = FrameCount, fps = _options.FramesPerSecond } }
-            };
+                try
+                {
+                    if (wasCompleting)
+                        _pipeWriter.Complete();
+                    else
+                        _pipeWriter.Abort();
+                }
+                catch (Exception exception)
+                {
+                    pipeFailure = exception;
+                    state = "failed";
+                    error = string.IsNullOrEmpty(error) ? exception.Message : error + "; " + exception.Message;
+                    _pipeWriter.Abort();
+                }
+                finally
+                {
+                    _pipeWriter.Dispose();
+                    _pipeWriter = null;
+                }
+            }
+            State = state;
+            Error = error;
+            bool isMp4 = _options.OutputMode == CaptureOutputMode.Mp4Pipe;
+            bool completed = state == "completed";
+            if (!completed) VideoPath = "";
+            string manifestJson;
+            if (isMp4)
+            {
+                string videoName = completed ? _options.Label + ".mp4" : "";
+                manifestJson = JsonUtility.ToJson(new VideoManifest
+                {
+                    completed = completed, state = state, error = error,
+                    width = _options.Width, height = _options.Height,
+                    simulationFps = _options.SimulationFramesPerSecond,
+                    frameCount = FrameCount, codec = Codec, crf = _options.Crf,
+                    video = videoName,
+                    clips = completed
+                        ? new[] { new VideoClip { prefix = _options.Label, video = videoName, fps = _options.FramesPerSecond } }
+                        : Array.Empty<VideoClip>()
+                }, true);
+            }
+            else
+            {
+                manifestJson = JsonUtility.ToJson(new FrameManifest
+                {
+                    completed = completed, state = state, error = error,
+                    width = _options.Width, height = _options.Height,
+                    simulationFps = _options.SimulationFramesPerSecond,
+                    clips = new[] { new FrameClip { prefix = _options.Label, frames = FrameCount, fps = _options.FramesPerSecond } }
+                }, true);
+            }
             try
             {
-                var name = manifest.completed ? "capture.json" : "session.json";
+                var name = completed ? "capture.json" : "session.json";
                 var pending = Path.Combine(DirectoryPath, name + ".pending");
-                File.WriteAllText(pending, JsonUtility.ToJson(manifest, true));
+                File.WriteAllText(pending, manifestJson);
                 File.Move(pending, Path.Combine(DirectoryPath, name));
             }
             catch (Exception exception)
@@ -108,9 +176,11 @@ namespace ZeroEngine.Capture
                 Error = "Manifest write failed: " + exception.Message;
                 throw;
             }
+            if (wasCompleting && pipeFailure != null)
+                throw new InvalidOperationException("MP4 finalization failed: " + pipeFailure.Message, pipeFailure);
         }
 
-        [Serializable] private sealed class Manifest
+        [Serializable] private sealed class VideoManifest
         {
             public int version = 1;
             public bool completed;
@@ -119,11 +189,36 @@ namespace ZeroEngine.Capture
             public int width;
             public int height;
             public int simulationFps;
+            public int frameCount;
+            public string outputMode = "mp4_pipe";
+            public string video;
+            public string codec;
+            public int crf;
             public string timing = "fixed-simulation-step-not-performance";
             public bool audio = false;
-            public Clip[] clips;
+            public VideoClip[] clips;
         }
-        [Serializable] private sealed class Clip
+        [Serializable] private sealed class VideoClip
+        {
+            public string prefix;
+            public string video;
+            public int fps;
+        }
+        [Serializable] private sealed class FrameManifest
+        {
+            public int version = 1;
+            public bool completed;
+            public string state;
+            public string error;
+            public int width;
+            public int height;
+            public int simulationFps;
+            public string outputMode = "png_sequence";
+            public string timing = "fixed-simulation-step-not-performance";
+            public bool audio = false;
+            public FrameClip[] clips;
+        }
+        [Serializable] private sealed class FrameClip
         {
             public string prefix;
             public int frames;
