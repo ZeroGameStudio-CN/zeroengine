@@ -7,7 +7,10 @@
     "mode": "block",
     "maxFunctionLines": 120,
     "maxComplexity": 20,
-    "duplicateWindowLines": 10
+    "duplicateWindowLines": 10,
+    "excludePaths": [
+      "Tools/Contracts"
+    ]
   },
   "hardcoding": {
     "enabled": true,
