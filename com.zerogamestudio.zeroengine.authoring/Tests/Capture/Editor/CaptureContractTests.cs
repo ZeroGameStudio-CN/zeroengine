@@ -356,12 +356,18 @@ namespace ZeroEngine.Capture.Tests
             {
                 OutputRoot = Path.GetTempPath(), Crf = 29
             }.ValidatedCopy());
-            // Odd dimensions remain allowed when caller explicitly requests PngSequence.
+            // Odd dimensions remain allowed when caller explicitly requests PngSequence or takes a still Screenshot.
             var png = new CaptureOptions
             {
                 OutputRoot = Path.GetTempPath(), Width = 63, Height = 65, OutputMode = CaptureOutputMode.PngSequence
             }.ValidatedCopy();
             Assert.AreEqual(CaptureOutputMode.PngSequence, png.OutputMode);
+            var still = new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Width = 63, Height = 65
+            }.ValidatedCopy(forStillImage: true);
+            Assert.AreEqual(63, still.Width);
+            Assert.AreEqual(65, still.Height);
         }
 
         [Test]

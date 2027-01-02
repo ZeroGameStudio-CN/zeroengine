@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
-    <BaseIntermediateOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', 'obj'))\</BaseIntermediateOutputPath>
-    <BaseOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', 'bin'))\</BaseOutputPath>
+    <_ZeWorktreeName>$([System.IO.Path]::GetFileName($([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..'))))</_ZeWorktreeName>
+    <BaseIntermediateOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', '$(_ZeWorktreeName)', 'obj'))\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', '$(_ZeWorktreeName)', 'bin'))\</BaseOutputPath>
   </PropertyGroup>
 </Project>

@@ -133,6 +133,28 @@ namespace ZeroEngine.Interaction.Multiplayer.Tests
             InteractiveClaimOutcome crossTarget = registry.TryClaim(1u, 0, a0, "Shop/Door", 11ul, 12.0);
             Assert.That(crossTarget.IsSuccess, Is.False);
             Assert.That(crossTarget.Decision, Is.EqualTo(InteractiveClaimDecision.InvalidRequest));
+
+            // PartyUnanimous: duplicate pending vote preserves Revision; failed/throwing commit never mutates UnanimousReadySeats.
+            var gate = new InteractiveObjectDescriptor("Shop/Gate", "door", InteractiveObjectOrigin.RoomSceneStatic, InteractiveOwnershipPolicy.PartyUnanimous, 1, 1);
+            Assert.That(registry.TryRegister(gate, out _), Is.True);
+            int changeEvents = 0;
+            registry.ObjectChanged += state => { if (state.ObjectId == "Shop/Gate") changeEvents++; };
+            InteractiveClaimOutcome vote0 = registry.TryClaim(1u, 0, a0, "Shop/Gate", 30ul, 20.0, activeEligibleSeatCount: 2);
+            Assert.That(vote0.Decision, Is.EqualTo(InteractiveClaimDecision.PendingUnanimous));
+            uint revAfterVote0 = vote0.ResultRevision;
+            int eventsAfterVote0 = changeEvents;
+            InteractiveClaimOutcome dupVote0 = registry.TryClaim(1u, 0, a0, "Shop/Gate", 31ul, 21.0, activeEligibleSeatCount: 2);
+            Assert.That(dupVote0.Decision, Is.EqualTo(InteractiveClaimDecision.PendingUnanimous));
+            Assert.That(dupVote0.ResultRevision, Is.EqualTo(revAfterVote0));
+            Assert.That(changeEvents, Is.EqualTo(eventsAfterVote0));
+
+            InteractiveClaimOutcome failCommit = registry.TryClaim(
+                1u, 1, a1, "Shop/Gate", 32ul, 22.0, expectedRevision: revAfterVote0, activeEligibleSeatCount: 2,
+                commitBusinessEffect: (_, _) => InteractiveCommitResult.Fail("no_key"));
+            Assert.That(failCommit.Decision, Is.EqualTo(InteractiveClaimDecision.BusinessRejected));
+            Assert.That(registry.TryGetState("Shop/Gate", out InteractiveObjectState afterFail), Is.True);
+            Assert.That(afterFail.UnanimousReadySeats, Is.EqualTo(new[] { 0 }));
+            Assert.That(afterFail.Revision, Is.EqualTo(revAfterVote0));
         }
     }
 }

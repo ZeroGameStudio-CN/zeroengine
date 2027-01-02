@@ -12,6 +12,7 @@ namespace ZeroEngine.Capture
     internal sealed class FfmpegMp4PipeWriter : IDisposable
     {
         private const int MaxStderrChars = 4096;
+        private static readonly object NvencLock = new object();
         private static bool? _nvencSupportedCache;
         private static string _nvencProbedPath;
 
@@ -42,34 +43,47 @@ namespace ZeroEngine.Capture
             // fall back cleanly to libx264 for small synthetic test textures while accelerating real captures.
             bool useNvenc = width >= 256 && height >= 256 && IsNvencSupported(ffmpegPath);
             Codec = useNvenc ? "h264_nvenc" : "libx264";
-            string encoderArgs = useNvenc
-                ? $"-c:v h264_nvenc -preset p4 -cq {crf} -pix_fmt yuv420p"
-                : $"-c:v libx264 -preset veryfast -crf {crf} -threads 4 -pix_fmt yuv420p";
-            string args =
-                $"-y -hide_banner -loglevel warning -f rawvideo -pix_fmt rgb24 -s {width}x{height} -r {fps} -i pipe:0 " +
-                $"-vf vflip {encoderArgs} -movflags +faststart \"{outputMp4Path}\"";
 
             var psi = new ProcessStartInfo
             {
                 FileName = ffmpegPath,
-                Arguments = args,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            string[] baseArgs =
+            {
+                "-y", "-hide_banner", "-loglevel", "warning",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", $"{width}x{height}", "-r", fps.ToString(),
+                "-i", "pipe:0", "-vf", "vflip"
+            };
+            foreach (string arg in baseArgs) psi.ArgumentList.Add(arg);
+            string[] codecArgs = useNvenc
+                ? new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-cq", crf.ToString(), "-pix_fmt", "yuv420p" }
+                : new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", crf.ToString(), "-threads", "4", "-pix_fmt", "yuv420p" };
+            foreach (string arg in codecArgs) psi.ArgumentList.Add(arg);
+            psi.ArgumentList.Add("-movflags");
+            psi.ArgumentList.Add("+faststart");
+            psi.ArgumentList.Add(outputMp4Path);
+
             _process = new Process { StartInfo = psi };
             _process.ErrorDataReceived += (_, e) => AppendStderr(e.Data);
             _process.OutputDataReceived += (_, __) => { };
-            if (!_process.Start())
+            try
             {
-                _process.Dispose();
-                throw new InvalidOperationException("Failed to start ffmpeg encoder process.");
+                if (!_process.Start())
+                    throw new InvalidOperationException("Failed to start ffmpeg encoder process.");
+                _process.BeginErrorReadLine();
+                _process.BeginOutputReadLine();
+                _stdin = _process.StandardInput.BaseStream;
             }
-            _process.BeginErrorReadLine();
-            _process.BeginOutputReadLine();
-            _stdin = _process.StandardInput.BaseStream;
+            catch
+            {
+                try { _process.Dispose(); } catch { }
+                throw;
+            }
         }
 
         public static string ResolveFfmpegPath(string explicitPath = null)
@@ -99,11 +113,15 @@ namespace ZeroEngine.Capture
 
         internal static bool IsNvencSupported(string ffmpegPath)
         {
-            if (_nvencSupportedCache.HasValue &&
-                string.Equals(_nvencProbedPath, ffmpegPath, StringComparison.OrdinalIgnoreCase))
-                return _nvencSupportedCache.Value;
+            lock (NvencLock)
+            {
+                if (_nvencSupportedCache.HasValue &&
+                    string.Equals(_nvencProbedPath, ffmpegPath, StringComparison.OrdinalIgnoreCase))
+                    return _nvencSupportedCache.Value;
+            }
 
             bool ok = false;
+            bool timedOut = false;
             try
             {
                 var psi = new ProcessStartInfo
@@ -127,9 +145,14 @@ namespace ZeroEngine.Capture
                         probe.BeginErrorReadLine();
                         try { probe.StandardInput.Close(); } catch { }
                         if (probe.WaitForExit(5000))
+                        {
                             ok = probe.ExitCode == 0;
+                        }
                         else
-                            try { probe.Kill(); } catch { }
+                        {
+                            timedOut = true;
+                            try { probe.Kill(); probe.WaitForExit(2000); } catch { }
+                        }
                     }
                 }
             }
@@ -137,8 +160,14 @@ namespace ZeroEngine.Capture
             {
                 ok = false;
             }
-            _nvencProbedPath = ffmpegPath;
-            _nvencSupportedCache = ok;
+            if (!timedOut)
+            {
+                lock (NvencLock)
+                {
+                    _nvencProbedPath = ffmpegPath;
+                    _nvencSupportedCache = ok;
+                }
+            }
             return ok;
         }
 
@@ -173,7 +202,7 @@ namespace ZeroEngine.Capture
 
             if (!_process.WaitForExit(timeoutMs))
             {
-                try { _process.Kill(); } catch { }
+                KillAndWait();
                 DeletePartialOutput();
                 throw new InvalidOperationException($"ffmpeg timed out finalizing MP4 after {timeoutMs}ms: {ReadStderr()}");
             }
@@ -185,7 +214,10 @@ namespace ZeroEngine.Capture
             }
             var info = new FileInfo(OutputPath);
             if (!info.Exists || info.Length == 0)
+            {
+                DeletePartialOutput();
                 throw new InvalidOperationException($"ffmpeg produced missing or empty MP4: {ReadStderr()}");
+            }
             _completed = true;
         }
 
@@ -199,11 +231,17 @@ namespace ZeroEngine.Capture
                 if (!_process.HasExited)
                 {
                     if (!_process.WaitForExit(2000))
-                        _process.Kill();
+                        KillAndWait();
                 }
             }
             catch { }
             DeletePartialOutput();
+        }
+
+        private void KillAndWait()
+        {
+            try { _process.Kill(); } catch { }
+            try { _process.WaitForExit(2000); } catch { }
         }
 
         public void Dispose()

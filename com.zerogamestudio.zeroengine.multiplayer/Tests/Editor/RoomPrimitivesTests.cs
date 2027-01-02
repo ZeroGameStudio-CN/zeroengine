@@ -245,6 +245,18 @@ namespace ZeroEngine.Multiplayer.Tests
             Assert.That(encClient.TryApplyRemoteSnapshot(badScope), Is.False);
             var regressPhase = new EncounterStateSnapshot(new EncounterIdentity(1u, "e1", EncounterScopeKind.RoomPrimary), EncounterPhase.Idle, EncounterSettlementOutcome.None, 4ul);
             Assert.That(encClient.TryApplyRemoteSnapshot(regressPhase), Is.False);
+
+            // PublishSyncSnapshot emits monotonic running heartbeat revisions so clients track elapsed > 2s.
+            var hostTimer = new SynchronizedEncounterTimer(1u, "boss-sync", maxClientExtrapolationSeconds: 2.0);
+            var remoteTimer = new SynchronizedEncounterTimer(1u, "boss-sync", maxClientExtrapolationSeconds: 2.0);
+            SynchronizedTimerSnapshot startSnap = hostTimer.StartHost(EncounterTimerMode.Countdown, 60.0, 100.0);
+            Assert.That(remoteTimer.TryApplyRemoteSnapshot(startSnap, 100.0), Is.True);
+            hostTimer.TickHost(10.0, 110.0, out _);
+            Assert.That(hostTimer.PublishSyncSnapshot(110.0, out SynchronizedTimerSnapshot heartbeat), Is.True);
+            Assert.That(heartbeat.Revision, Is.GreaterThan(startSnap.Revision));
+            Assert.That(remoteTimer.TryApplyRemoteSnapshot(heartbeat, 110.0), Is.True);
+            Assert.That(remoteTimer.GetProjectedRemaining(110.0), Is.EqualTo(50.0).Within(0.001));
+            Assert.That(remoteTimer.GetProjectedRemaining(111.5), Is.EqualTo(48.5).Within(0.001));
         }
     }
 }

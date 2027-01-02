@@ -308,6 +308,25 @@ namespace ZeroEngine.Multiplayer.Session
                 TimeScale);
         }
 
+        /// <summary>
+        /// Publishes a monotonic-revision sync heartbeat while the timer is actively running so
+        /// remote clients reset their bounded extrapolation window beyond <c>maxClientExtrapolationSeconds</c>.
+        /// </summary>
+        public bool PublishSyncSnapshot(double clockSeconds, out SynchronizedTimerSnapshot snapshot)
+        {
+            if (State != EncounterTimerState.Running || IsSessionPaused)
+            {
+                snapshot = ExportSnapshot();
+                return false;
+            }
+
+            double safeClock = SanitizeClock(clockSeconds);
+            AuthoritativeClockSeconds = safeClock;
+            _lastSnapshotLocalClock = safeClock;
+            snapshot = BumpAndPublish();
+            return true;
+        }
+
         public bool TryApplyRemoteSnapshot(SynchronizedTimerSnapshot snapshot, double localClockSeconds)
         {
             if (snapshot.RoomEpoch != RoomEpoch)

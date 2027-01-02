@@ -440,11 +440,11 @@ namespace ZeroEngine.Interaction.Multiplayer
             if (!TryValidateSubmission(submission, out IFacilityTransactionHandler handler, out FacilityPreviewOffer activeOffer, out FacilityTransactionReceipt rejection))
                 return rejection;
 
-            FacilityTransactionReceipt receipt = ExecuteWithEscrow(submission, handler, activeOffer, escrow, out bool handlerCommitted);
+            FacilityTransactionReceipt receipt = ExecuteWithEscrow(submission, handler, activeOffer, escrow, out bool handlerCommitted, out bool uncompensatedCommit);
             if (handlerCommitted || receipt.IsSuccess)
                 RemoveActiveOffer((submission.FacilityId, submission.FacilityKind, submission.SeatIndex));
 
-            if (receipt.IsSuccess)
+            if (receipt.IsSuccess || uncompensatedCommit)
                 RecordCommittedReceipt(submission, receipt);
 
             return receipt;
@@ -540,9 +540,11 @@ namespace ZeroEngine.Interaction.Multiplayer
             IFacilityTransactionHandler handler,
             FacilityPreviewOffer activeOffer,
             IFacilityEscrowAdapter escrow,
-            out bool handlerCommitted)
+            out bool handlerCommitted,
+            out bool uncompensatedCommit)
         {
             handlerCommitted = false;
+            uncompensatedCommit = false;
             string reservationId = null;
             if (escrow != null)
             {
@@ -627,6 +629,8 @@ namespace ZeroEngine.Interaction.Multiplayer
                     bool compensated = TryCompensateHandler(handler, submission, activeOffer, receipt);
                     if (compensated)
                         SafeReleaseEscrow(escrow, reservationId);
+                    else
+                        uncompensatedCommit = true;
 
                     string fallbackDiag = compensated
                         ? "escrow_commit_failed_compensated"

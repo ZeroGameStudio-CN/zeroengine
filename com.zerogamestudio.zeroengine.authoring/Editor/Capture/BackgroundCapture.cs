@@ -21,7 +21,7 @@ namespace ZeroEngine.Capture
         public static string Screenshot(CaptureOptions options, Camera camera, Canvas[] overlayCanvases = null)
         {
             if (Current != null) throw new InvalidOperationException("Finish the active recording before taking a separate screenshot.");
-            var validated = (options ?? throw new ArgumentNullException(nameof(options))).ValidatedCopy();
+            var validated = (options ?? throw new ArgumentNullException(nameof(options))).ValidatedCopy(forStillImage: true);
             ValidateOutputRoot(validated.OutputRoot);
             var directory = Path.Combine(validated.OutputRoot, "screenshot-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
@@ -40,7 +40,17 @@ namespace ZeroEngine.Capture
             if (camera == null) throw new ArgumentNullException(nameof(camera));
             var validated = (options ?? throw new ArgumentNullException(nameof(options))).ValidatedCopy();
             ValidateOutputRoot(validated.OutputRoot);
-            var session = new CaptureSession(validated, camera, overlayCanvases);
+            string resolvedFfmpeg = null;
+            if (validated.OutputMode == CaptureOutputMode.Mp4Pipe)
+            {
+                resolvedFfmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath(validated.FfmpegPath);
+                if (string.IsNullOrEmpty(resolvedFfmpeg))
+                    throw new InvalidOperationException(
+                        "ffmpeg is required for Mp4Pipe capture; install ffmpeg on PATH or set CaptureOptions.OutputMode = CaptureOutputMode.PngSequence.");
+                if (validated.Width >= 256 && validated.Height >= 256)
+                    FfmpegMp4PipeWriter.IsNvencSupported(resolvedFfmpeg);
+            }
+            var session = new CaptureSession(validated, camera, overlayCanvases, resolvedFfmpeg);
             try
             {
                 var loop = PlayerLoop.GetCurrentPlayerLoop();

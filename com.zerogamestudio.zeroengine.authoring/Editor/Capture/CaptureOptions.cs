@@ -23,13 +23,13 @@ namespace ZeroEngine.Capture
         public int Crf { get; set; } = 18;
         public string FfmpegPath { get; set; }
 
-        internal CaptureOptions ValidatedCopy()
+        internal CaptureOptions ValidatedCopy(bool forStillImage = false)
         {
             if (string.IsNullOrWhiteSpace(OutputRoot) || !Path.IsPathRooted(OutputRoot))
                 throw new ArgumentException("OutputRoot must be an absolute external directory.");
             if (Label == null || !Regex.IsMatch(Label, "^[a-z0-9][a-z0-9-]{0,47}$"))
                 throw new ArgumentException("Label must be a short lowercase ASCII identifier.");
-            ValidateDimensionsAndEncoding();
+            ValidateDimensionsAndEncoding(forStillImage);
             ValidateCadenceAndLimit();
             return new CaptureOptions
             {
@@ -40,11 +40,11 @@ namespace ZeroEngine.Capture
             };
         }
 
-        private void ValidateDimensionsAndEncoding()
+        private void ValidateDimensionsAndEncoding(bool forStillImage)
         {
             if (Width < 16 || Height < 16 || Width > 3840 || Height > 2160)
                 throw new ArgumentOutOfRangeException(nameof(Width), "Capture size must be between 16x16 and 3840x2160.");
-            if (OutputMode == CaptureOutputMode.Mp4Pipe && (Width % 2 != 0 || Height % 2 != 0))
+            if (!forStillImage && OutputMode == CaptureOutputMode.Mp4Pipe && (Width % 2 != 0 || Height % 2 != 0))
                 throw new ArgumentException("MP4 pipe capture requires even width and height.");
             if (Crf < 12 || Crf > 28)
                 throw new ArgumentOutOfRangeException(nameof(Crf), "Crf must be between 12 and 28.");

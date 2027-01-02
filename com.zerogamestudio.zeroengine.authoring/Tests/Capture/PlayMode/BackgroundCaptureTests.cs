@@ -66,7 +66,10 @@ namespace ZeroEngine.Capture.Tests
             camera.enabled = false;
             camera.cullingMask = 0;
             camera.clearFlags = CameraClearFlags.SolidColor;
-            var options = new CaptureOptions { OutputRoot = Path.GetTempPath(), Width = 32, Height = 32 };
+            var options = new CaptureOptions
+            {
+                OutputRoot = Path.GetTempPath(), Width = 32, Height = 32, OutputMode = CaptureOutputMode.PngSequence
+            };
             try
             {
                 using (var first = BackgroundCapture.Start(options, () => camera))
@@ -80,6 +83,16 @@ namespace ZeroEngine.Capture.Tests
                 using (var second = BackgroundCapture.Start(options, () => camera))
                     second.Cancel();
                 Assert.IsNull(BackgroundCapture.Current);
+
+                float deltaBefore = Time.captureDeltaTime;
+                var badMp4 = new CaptureOptions
+                {
+                    OutputRoot = Path.GetTempPath(), Width = 32, Height = 32,
+                    OutputMode = CaptureOutputMode.Mp4Pipe, FfmpegPath = Path.Combine(Path.GetTempPath(), "missing-ffmpeg-" + Guid.NewGuid().ToString("N"))
+                };
+                Assert.Throws<InvalidOperationException>(() => BackgroundCapture.Start(badMp4, () => camera));
+                Assert.IsNull(BackgroundCapture.Current);
+                Assert.AreEqual(deltaBefore, Time.captureDeltaTime);
             }
             finally { Object.DestroyImmediate(cameraObject); }
         }

@@ -614,12 +614,17 @@ namespace ZeroEngine.Interaction.Multiplayer
         private bool TrySatisfyUnanimous(Entry entry, int seatIndex, int activeEligibleSeatCount)
         {
             int requiredSeats = Math.Max(1, activeEligibleSeatCount);
-            entry.UnanimousReadySeats.Add(seatIndex);
-            if (entry.UnanimousReadySeats.Count >= requiredSeats)
+            bool alreadyReady = entry.UnanimousReadySeats.Contains(seatIndex);
+            int projectedCount = entry.UnanimousReadySeats.Count + (alreadyReady ? 0 : 1);
+            if (projectedCount >= requiredSeats)
                 return true;
 
-            entry.Revision = entry.Revision == uint.MaxValue ? 1u : entry.Revision + 1u;
-            ObjectChanged?.Invoke(entry.ToImmutable(RoomEpoch));
+            if (!alreadyReady)
+            {
+                entry.UnanimousReadySeats.Add(seatIndex);
+                entry.Revision = entry.Revision == uint.MaxValue ? 1u : entry.Revision + 1u;
+                ObjectChanged?.Invoke(entry.ToImmutable(RoomEpoch));
+            }
             return false;
         }
 

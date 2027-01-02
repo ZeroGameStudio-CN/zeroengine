@@ -10,6 +10,7 @@ namespace ZeroEngine.Capture
         private readonly Func<Camera> _camera;
         private readonly Func<Canvas[]> _overlays;
         private readonly CameraFrameWriter _writer;
+        private readonly string _resolvedFfmpegPath;
         private FfmpegMp4PipeWriter _pipeWriter;
         private readonly float _previousCaptureDelta;
         private readonly bool _previousBackground;
@@ -24,11 +25,12 @@ namespace ZeroEngine.Capture
         public string Error { get; private set; } = "";
         public bool IsRecording => State == "recording";
 
-        internal CaptureSession(CaptureOptions options, Func<Camera> camera, Func<Canvas[]> overlays)
+        internal CaptureSession(CaptureOptions options, Func<Camera> camera, Func<Canvas[]> overlays, string resolvedFfmpegPath = null)
         {
             _options = options;
             _camera = camera;
             _overlays = overlays;
+            _resolvedFfmpegPath = resolvedFfmpegPath;
             DirectoryPath = Path.Combine(options.OutputRoot,
                 DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ") + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(DirectoryPath);
@@ -77,7 +79,9 @@ namespace ZeroEngine.Capture
         private void EnsurePipeWriter()
         {
             if (_pipeWriter != null) return;
-            string ffmpeg = FfmpegMp4PipeWriter.ResolveFfmpegPath(_options.FfmpegPath);
+            string ffmpeg = !string.IsNullOrEmpty(_resolvedFfmpegPath)
+                ? _resolvedFfmpegPath
+                : FfmpegMp4PipeWriter.ResolveFfmpegPath(_options.FfmpegPath);
             string mp4Path = Path.Combine(DirectoryPath, _options.Label + ".mp4");
             _pipeWriter = new FfmpegMp4PipeWriter(ffmpeg, mp4Path, _options.Width, _options.Height, _options.FramesPerSecond, _options.Crf);
             VideoPath = mp4Path;

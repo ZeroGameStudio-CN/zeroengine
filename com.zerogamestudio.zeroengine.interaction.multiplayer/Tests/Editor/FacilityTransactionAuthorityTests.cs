@@ -54,9 +54,17 @@ namespace ZeroEngine.Interaction.Multiplayer.Tests
             public bool ShouldFailCommit;
             public bool ShouldThrow;
             public int CommitCalls;
+            private readonly string _kind;
+            private readonly bool _requiresOpenOffer;
 
-            public string FacilityKind => "stat.forge";
-            public bool RequiresOpenOffer => true;
+            public FakeForgeHandler(string kind = "stat.forge", bool requiresOpenOffer = true)
+            {
+                _kind = kind;
+                _requiresOpenOffer = requiresOpenOffer;
+            }
+
+            public string FacilityKind => _kind;
+            public bool RequiresOpenOffer => _requiresOpenOffer;
 
             public FacilityPreviewOffer BuildPreview(FacilityPreviewRequest request, uint nextOfferGeneration)
             {
@@ -320,6 +328,23 @@ namespace ZeroEngine.Interaction.Multiplayer.Tests
             // F1 (oldest live) was evicted; freshly re-opened F0 MUST still commit cleanly!
             Assert.That(churn.HandleSubmitChoice(new FacilityChoiceSubmission(1u, "F0", "cheap.preview", seatIndex: 1, offerGeneration: f0Reopened.OfferGeneration, requestSeq: 102ul, expectedCostDigest: 1ul)).IsSuccess, Is.True);
             Assert.That(churn.ActiveOfferCount, Is.LessThanOrEqualTo(FacilityTransactionAuthority.MaxActiveOffersPerSeat));
+
+            // Uncompensated escrow-commit failure on a RequiresOpenOffer==false handler is recorded so retries never double-execute.
+            var directAuthority = new FacilityTransactionAuthority(initialRoomEpoch: 1u);
+            var directHandler = new FakeForgeHandler(kind: "direct.forge", requiresOpenOffer: false);
+            directAuthority.RegisterHandler(directHandler);
+            var directEscrow = new FakeEscrow { Balance = 300, FailCommit = true };
+            var directSub = new FacilityChoiceSubmission(1u, "Forge/Direct", "direct.forge", seatIndex: 1, offerGeneration: 0u, requestSeq: 7ul);
+            FacilityTransactionReceipt firstTry = directAuthority.HandleSubmitChoice(directSub, directEscrow);
+            FacilityTransactionReceipt secondTry = directAuthority.HandleSubmitChoice(directSub, directEscrow);
+            Assert.That(firstTry.Status, Is.EqualTo(FacilityTransactionStatus.RejectedHandlerFailed));
+            Assert.That(firstTry.Diagnostic, Is.EqualTo("escrow_commit_failed_compensation_required"));
+            Assert.That(secondTry.Status, Is.EqualTo(FacilityTransactionStatus.RejectedHandlerFailed));
+            Assert.That(secondTry.Diagnostic, Is.EqualTo("escrow_commit_failed_compensation_required"));
+            Assert.That(directHandler.CommitCalls, Is.EqualTo(1));
+            Assert.That(directEscrow.ReservedCount, Is.EqualTo(1));
+            Assert.That(directAuthority.TryQueryReceipt(1, 7ul, out FacilityTransactionReceipt queried), Is.True);
+            Assert.That(queried.Diagnostic, Is.EqualTo("escrow_commit_failed_compensation_required"));
         }
     }
 }
