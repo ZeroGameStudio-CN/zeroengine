@@ -1,0 +1,229 @@
+{
+  "schema": "zgs.contracts.analytics_feedback_vectors.v1",
+  "specs": [
+    "specs/analytics/events.v1.schema.json",
+    "specs/feedback/bundle.v1.schema.json"
+  ],
+  "reserved_keys": [
+    "schema_version",
+    "run_id",
+    "run_start_version",
+    "app_version",
+    "event_id",
+    "event_time",
+    "session_id",
+    "user_id",
+    "device_id",
+    "account_id",
+    "session_event_sequence",
+    "is_editor",
+    "is_debug_run",
+    "is_modded",
+    "is_cheat_run",
+    "email",
+    "phone",
+    "token",
+    "password",
+    "ip"
+  ],
+  "pii_forbidden_keys": [
+    "email",
+    "phone",
+    "token",
+    "password",
+    "ip",
+    "secret",
+    "api_key"
+  ],
+  "valid_events": [
+    {
+      "name": "valid_battle_win_envelope",
+      "envelope": {
+        "app_id": "P5_CLIENT",
+        "event": "battle_win",
+        "user_id": "u_anon_001",
+        "session_id": "s_0001",
+        "event_id": "e_0001",
+        "timestamp": 1700000100000,
+        "props": {
+          "session_event_sequence": 2,
+          "is_editor": false,
+          "app_version": "0.9.0",
+          "platform": "Windows",
+          "engine": "godot",
+          "turns": 4,
+          "area_id": "bianjing_bridge"
+        }
+      }
+    }
+  ],
+  "pii_violation_cases": [
+    {
+      "name": "raw_email_in_props",
+      "forbidden_key": "email",
+      "envelope": {
+        "app_id": "P5_CLIENT",
+        "event": "profile_saved",
+        "user_id": "u_anon_001",
+        "session_id": "s_0001",
+        "event_id": "e_bad_email",
+        "timestamp": 1700000101000,
+        "props": {
+          "email": "player@example.invalid"
+        }
+      }
+    },
+    {
+      "name": "raw_phone_in_props",
+      "forbidden_key": "phone",
+      "envelope": {
+        "app_id": "P5_CLIENT",
+        "event": "profile_saved",
+        "user_id": "u_anon_001",
+        "session_id": "s_0001",
+        "event_id": "e_bad_phone",
+        "timestamp": 1700000102000,
+        "props": {
+          "phone": "+1-555-0100"
+        }
+      }
+    },
+    {
+      "name": "unredacted_api_key_in_props",
+      "forbidden_key": "api_key",
+      "envelope": {
+        "app_id": "P5_CLIENT",
+        "event": "debug_probe",
+        "user_id": "u_anon_001",
+        "session_id": "s_0001",
+        "event_id": "e_bad_key",
+        "timestamp": 1700000103000,
+        "props": {
+          "api_key": "raw_secret_leak_value"
+        }
+      }
+    },
+    {
+      "name": "unredacted_auth_token_in_props",
+      "forbidden_key": "auth_token",
+      "envelope": {
+        "app_id": "P5_CLIENT",
+        "event": "debug_probe",
+        "user_id": "u_anon_001",
+        "session_id": "s_0001",
+        "event_id": "e_bad_token",
+        "timestamp": 1700000104000,
+        "props": {
+          "auth_token": "bearer_raw_token"
+        }
+      }
+    }
+  ],
+  "redaction_inputs": {
+    "turns": 3,
+    "api_key": "leak_api_key",
+    "auth_token": "leak_token",
+    "user_password": "leak_password",
+    "upload_secret": "leak_secret"
+  },
+  "valid_feedback_bundles": [
+    {
+      "name": "valid_performance_feedback_bundle",
+      "bundle": {
+        "schema": "zero.feedback.bundle.v1",
+        "ticket_id": "fb_1700000200000_1a2b",
+        "app_id": "P5_CLIENT",
+        "app_version": "0.9.0",
+        "timestamp_ms": 1700000200000,
+        "category": "performance",
+        "description": "Frame hitch when crossing Bianjing canal bridge",
+        "contact": "qa-team@example.invalid",
+        "device": {
+          "os_name": "Windows",
+          "cpu_count": 16,
+          "rendering_method": "forward_plus"
+        },
+        "runtime_context": {
+          "area_id": "bianjing_bridge",
+          "fps": 58.5,
+          "auth_token": "[REDACTED]"
+        },
+        "extra_context": {
+          "quality_preset": "high"
+        },
+        "timeline": [
+          {
+            "event": "session_start",
+            "timestamp": 1700000100000,
+            "area": ""
+          },
+          {
+            "event": "perf_snapshot",
+            "timestamp": 1700000199000,
+            "area": "bianjing_bridge"
+          }
+        ],
+        "has_screenshot": true
+      },
+      "receipt": {
+        "ok": true,
+        "ticket_id": "fb_1700000200000_1a2b",
+        "category": "performance",
+        "delivery_state": "queued",
+        "bundle_dir": "feedback_outbox/fb_1700000200000_1a2b",
+        "report_path": "feedback_outbox/fb_1700000200000_1a2b/report.json",
+        "screenshot_path": "feedback_outbox/fb_1700000200000_1a2b/screenshot.png"
+      }
+    }
+  ],
+  "category_normalization_cases": [
+    { "input": "bug", "expected": "bug" },
+    { "input": "Performance", "expected": "performance" },
+    { "input": " CRASH ", "expected": "crash" },
+    { "input": "suggestion", "expected": "suggestion" },
+    { "input": "other", "expected": "other" },
+    { "input": "unrecognized_category", "expected": "bug" }
+  ],
+  "invalid_feedback_bundles": [
+    {
+      "name": "empty_description",
+      "reason": "Feedback description must be non-empty",
+      "bundle": {
+        "schema": "zero.feedback.bundle.v1",
+        "ticket_id": "fb_empty",
+        "app_id": "P5_CLIENT",
+        "app_version": "0.9.0",
+        "timestamp_ms": 1700000200000,
+        "category": "bug",
+        "description": "",
+        "contact": "",
+        "device": {},
+        "runtime_context": {},
+        "extra_context": {},
+        "timeline": [],
+        "has_screenshot": false
+      }
+    },
+    {
+      "name": "unredacted_secret_in_runtime_context",
+      "reason": "Secret keys inside runtime_context must be [REDACTED]",
+      "bundle": {
+        "schema": "zero.feedback.bundle.v1",
+        "ticket_id": "fb_leak",
+        "app_id": "P5_CLIENT",
+        "app_version": "0.9.0",
+        "timestamp_ms": 1700000200000,
+        "category": "bug",
+        "description": "Contains leaked token",
+        "contact": "",
+        "device": {},
+        "runtime_context": {
+          "session_token": "raw_leaked_token"
+        },
+        "extra_context": {},
+        "timeline": [],
+        "has_screenshot": false
+      }
+    }
+  ]
+}

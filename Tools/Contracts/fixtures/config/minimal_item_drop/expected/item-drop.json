@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "id": "item.coin",
+      "nameKey": "name.item.coin",
+      "weight": 0.1
+    }
+  ],
+  "dropTables": [
+    {
+      "id": "drop.starter",
+      "entries": [
+        {
+          "id": "entry.coin",
+          "order": 0,
+          "itemId": "item.coin",
+          "chance": 1
+        }
+      ]
+    }
+  ]
+}

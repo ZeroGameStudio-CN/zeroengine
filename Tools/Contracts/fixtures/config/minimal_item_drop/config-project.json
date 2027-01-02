@@ -1,0 +1,32 @@
+{
+  "formatVersion": 1,
+  "configSets": [
+    {
+      "configSetId": "sample.item-drop",
+      "authoringSource": "excel",
+      "schema": "item-drop.schema.json",
+      "workbooks": [
+        {
+          "path": "items.xlsx",
+          "tables": [
+            "items"
+          ]
+        },
+        {
+          "path": "drops.xlsx",
+          "tables": [
+            "dropTables"
+          ]
+        }
+      ],
+      "targets": [
+        {
+          "scope": "client",
+          "json": "expected/item-drop.json",
+          "manifest": "expected/item-drop.manifest.json",
+          "sourceMap": "expected/item-drop.sourcemap.json"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,307 @@
+{
+  "schemaVersion": 1,
+  "libraryId": "zgs.contracts.hero_multi_atlas",
+  "sourceGeometryPath": "fixtures/animation/hero_multi_atlas.aseprite.json",
+  "atlas": {
+    "pixelsPerUnit": 64,
+    "canvasWidth": 128,
+    "canvasHeight": 128,
+    "footRow": 16,
+    "columns": 4,
+    "rows": 2,
+    "diffuseAssetPath": "fixtures/animation/hero_main.png",
+    "secondaryMaps": [
+      {
+        "kind": "Normal",
+        "assetPath": "fixtures/animation/hero_main_n.png",
+        "expectedWidth": 512,
+        "expectedHeight": 256
+      },
+      {
+        "kind": "Emission",
+        "assetPath": "fixtures/animation/hero_main_e.png",
+        "expectedWidth": 512,
+        "expectedHeight": 256
+      },
+      {
+        "kind": "Mask",
+        "assetPath": "fixtures/animation/hero_main_m.png",
+        "expectedWidth": 512,
+        "expectedHeight": 256
+      },
+      {
+        "kind": "Palette",
+        "assetPath": "fixtures/animation/hero_palette_lut.png",
+        "expectedWidth": 16,
+        "expectedHeight": 4
+      }
+    ]
+  },
+  "additionalAtlases": [
+    {
+      "pixelsPerUnit": 32.5,
+      "canvasWidth": 128,
+      "canvasHeight": 128,
+      "footRow": 16,
+      "columns": 4,
+      "rows": 1,
+      "diffuseAssetPath": "fixtures/animation/hero_combat.png",
+      "secondaryMaps": [
+        {
+          "kind": "Normal",
+          "assetPath": "fixtures/animation/hero_combat_n.png",
+          "expectedWidth": 512,
+          "expectedHeight": 128
+        }
+      ]
+    }
+  ],
+  "clips": [
+    {
+      "clipId": "idle",
+      "loopMode": "Loop",
+      "directionMode": "Four",
+      "phaseCarry": "CarryNormalizedPhase",
+      "tracks": [
+        {
+          "direction": "South",
+          "frames": [
+            { "frameIndex": 0, "col": 0, "row": 0, "durationMs": 200 },
+            { "frameIndex": 1, "col": 1, "row": 0, "durationMs": 200 }
+          ]
+        },
+        {
+          "direction": "East",
+          "frames": [
+            { "frameIndex": 0, "col": 2, "row": 0, "durationMs": 200 },
+            { "frameIndex": 1, "col": 3, "row": 0, "durationMs": 200 }
+          ]
+        },
+        {
+          "direction": "North",
+          "frames": [
+            { "frameIndex": 0, "col": 0, "row": 1, "durationMs": 200 },
+            { "frameIndex": 1, "col": 1, "row": 1, "durationMs": 200 }
+          ]
+        },
+        {
+          "direction": "West",
+          "mirrorX": true,
+          "frames": [
+            { "frameIndex": 0, "col": 2, "row": 0, "durationMs": 200 },
+            { "frameIndex": 1, "col": 3, "row": 0, "durationMs": 200 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "walk",
+      "loopMode": "Loop",
+      "directionMode": "Four",
+      "metersPerCycle": 2.0,
+      "phaseCarry": "CarryNormalizedPhase",
+      "markers": [
+        { "markerId": "footstep", "timeSeconds": 0.25, "frameIndex": 1, "payload": "stone" }
+      ],
+      "tracks": [
+        {
+          "direction": "South",
+          "frames": [
+            { "frameIndex": 0, "col": 0, "row": 0, "durationMs": 500 },
+            { "frameIndex": 1, "col": 1, "row": 0, "durationMs": 500 }
+          ]
+        },
+        {
+          "direction": "East",
+          "frames": [
+            {
+              "frameIndex": 0,
+              "col": 2,
+              "row": 0,
+              "durationMs": 250,
+              "sockets": [
+                { "socketId": "weapon_hand", "x": 10.0, "y": 5.0, "rotationDeg": 30.0 }
+              ],
+              "boxes": [
+                { "boxId": "body_hurt", "kind": "Hurtbox", "x": 4.0, "y": 0.0, "w": 8.0, "h": 16.0 }
+              ]
+            },
+            { "frameIndex": 1, "col": 3, "row": 0, "durationMs": 250 }
+          ]
+        },
+        {
+          "direction": "North",
+          "frames": [
+            { "frameIndex": 0, "col": 0, "row": 1, "durationMs": 500 },
+            { "frameIndex": 1, "col": 1, "row": 1, "durationMs": 500 }
+          ]
+        },
+        {
+          "direction": "West",
+          "mirrorX": true,
+          "frames": [
+            {
+              "frameIndex": 0,
+              "col": 2,
+              "row": 0,
+              "durationMs": 250,
+              "sockets": [
+                { "socketId": "weapon_hand", "x": 10.0, "y": 5.0, "rotationDeg": 30.0 }
+              ],
+              "boxes": [
+                { "boxId": "body_hurt", "kind": "Hurtbox", "x": 4.0, "y": 0.0, "w": 8.0, "h": 16.0 }
+              ]
+            },
+            { "frameIndex": 1, "col": 3, "row": 0, "durationMs": 250 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "attack.basic",
+      "loopMode": "Once",
+      "directionMode": "Single",
+      "isOffensive": true,
+      "markers": [
+        { "markerId": "juice.squash", "timeSeconds": 0.04, "frameIndex": 0, "payload": "1.2,0.8,0.12" },
+        { "markerId": "contact", "timeSeconds": 0.1, "frameIndex": 1, "payload": "slash" },
+        { "markerId": "sfx.sword_swing", "timeSeconds": 0.08, "frameIndex": 0 }
+      ],
+      "windows": [
+        { "windowId": "window.hitbox", "startSeconds": 0.08, "endSeconds": 0.14 },
+        { "windowId": "window.cancel", "startSeconds": 0.12, "endSeconds": 0.2 }
+      ],
+      "curves": [
+        {
+          "curveId": "lunge_weight",
+          "keys": [
+            { "t": 0.0, "v": 0.0 },
+            { "t": 0.1, "v": 1.0 },
+            { "t": 0.2, "v": 0.0, "stepped": true }
+          ]
+        }
+      ],
+      "tracks": [
+        {
+          "direction": "South",
+          "atlasIndex": 1,
+          "frames": [
+            {
+              "frameIndex": 0,
+              "col": 0,
+              "row": 0,
+              "durationMs": 100,
+              "rootDeltaX": 0.15,
+              "rootDeltaY": 0.0,
+              "sockets": [
+                { "socketId": "slash_vfx", "x": 18.0, "y": 12.0, "rotationDeg": -15.0 }
+              ],
+              "boxes": [
+                { "boxId": "slash_hit", "kind": "Hitbox", "x": 6.0, "y": 4.0, "w": 20.0, "h": 14.0 },
+                { "boxId": "parry_probe", "kind": "Custom", "x": 2.0, "y": 2.0, "w": 10.0, "h": 10.0 }
+              ]
+            },
+            { "frameIndex": 1, "col": 1, "row": 0, "durationMs": 100 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "guard.enter",
+      "loopMode": "Once",
+      "directionMode": "Single",
+      "tracks": [
+        {
+          "direction": "South",
+          "atlasIndex": 1,
+          "frames": [
+            { "frameIndex": 0, "col": 2, "row": 0, "durationMs": 60 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "guard.exit",
+      "loopMode": "Once",
+      "directionMode": "Single",
+      "tracks": [
+        {
+          "direction": "South",
+          "atlasIndex": 1,
+          "frames": [
+            { "frameIndex": 0, "col": 3, "row": 0, "durationMs": 60 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "guard",
+      "loopMode": "HoldLast",
+      "directionMode": "Single",
+      "enterClipId": "guard.enter",
+      "exitClipId": "guard.exit",
+      "tracks": [
+        {
+          "direction": "South",
+          "atlasIndex": 1,
+          "frames": [
+            { "frameIndex": 0, "col": 2, "row": 0, "durationMs": 120 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "cycle60",
+      "loopMode": "Loop",
+      "directionMode": "Single",
+      "markers": [
+        { "markerId": "m0", "timeSeconds": 0.0, "frameIndex": 0 },
+        { "markerId": "mend", "timeSeconds": 0.5, "frameIndex": 0 }
+      ],
+      "tracks": [
+        {
+          "direction": "South",
+          "frames": [
+            { "frameIndex": 0, "col": 0, "row": 0, "durationMs": 500 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "spin_cancel",
+      "loopMode": "Loop",
+      "directionMode": "Single",
+      "markers": [
+        { "markerId": "tail_hit", "timeSeconds": 0.18, "frameIndex": 0 }
+      ],
+      "windows": [
+        { "windowId": "window.cancel", "startSeconds": 0.05, "endSeconds": 0.08 },
+        { "windowId": "window.zero_cancel", "startSeconds": 0.0, "endSeconds": 0.0 }
+      ],
+      "tracks": [
+        {
+          "direction": "South",
+          "frames": [
+            { "frameIndex": 0, "col": 1, "row": 0, "durationMs": 200 }
+          ]
+        }
+      ]
+    },
+    {
+      "clipId": "followup",
+      "loopMode": "Once",
+      "directionMode": "Single",
+      "markers": [
+        { "markerId": "entry_fx", "timeSeconds": 0.0, "frameIndex": 0 }
+      ],
+      "tracks": [
+        {
+          "direction": "South",
+          "frames": [
+            { "frameIndex": 0, "col": 2, "row": 0, "durationMs": 500 }
+          ]
+        }
+      ]
+    }
+  ]
+}

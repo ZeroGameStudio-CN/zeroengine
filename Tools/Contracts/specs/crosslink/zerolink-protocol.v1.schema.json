@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/crosslink/zerolink-protocol.v1.schema.json",
+  "title": "ZeroLink Inter-Game Protocol v1 (v1.1 Additive Extensions)",
+  "description": "Engine-neutral cross-game wire and disk contract shared by Unity ZeroEngine.CrossLink (com.zerogamestudio.zeroengine.game-modes) and Godot addons/zero_crosslink. Preserves 100% compatibility with POB 1.2.0 while reconciling additive optional lifecycle/item taxonomy and grant.issued.",
+  "x-zgs-contract-domain": "crosslink",
+  "x-zgs-contract-version": "1.1.0",
+  "x-zgs-limits": {
+    "root_env_var": "ZERO_LINK_ROOT",
+    "transport_protocol": "ndjson_tcp_v1",
+    "max_id_length": 64,
+    "max_frame_bytes": 65536,
+    "max_snapshot_bytes": 4194304,
+    "max_grant_bytes": 65536,
+    "max_events_per_poll": 128
+  },
+  "x-zgs-event-taxonomy": {
+    "core_standard_events": [
+      "session.started",
+      "session.victory",
+      "session.defeat",
+      "boss.entered",
+      "boss.defeated",
+      "achievement.unlocked",
+      "character.changed",
+      "milestone.reached",
+      "grant.issued"
+    ],
+    "additive_optional_events": [
+      "game.launched",
+      "game.closing",
+      "item.acquired"
+    ],
+    "custom_event_pattern": "^custom\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9._-]+$"
+  },
+  "x-zgs-grant-signing": {
+    "line_delimiter": "\n",
+    "fields": [
+      "schema",
+      "grant_id",
+      "source_game",
+      "target_game",
+      "reward_id",
+      "issued_at_unix",
+      "key_id",
+      "canonical_sorted_metadata_json"
+    ]
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/snapshotV1" },
+    { "$ref": "#/$defs/endpointV1" },
+    { "$ref": "#/$defs/helloV1" },
+    { "$ref": "#/$defs/helloAckV1" },
+    { "$ref": "#/$defs/pingV1" },
+    { "$ref": "#/$defs/pongV1" },
+    { "$ref": "#/$defs/eventV1" },
+    { "$ref": "#/$defs/grantV1" },
+    { "$ref": "#/$defs/claimLedgerV1" }
+  ],
+  "$defs": {
+    "safeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(?!\\.$)(?!.*\\.\\.)[A-Za-z0-9._-]+$"
+    },
+    "snapshotV1": {
+      "type": "object",
+      "required": ["schema", "game_id", "game_build", "updated_at_unix"],
+      "anyOf": [
+        { "required": ["data"] },
+        { "required": ["payload"] }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.snapshot.v1" },
+        "game_id": { "$ref": "#/$defs/safeId" },
+        "game_build": { "type": "string", "maxLength": 128 },
+        "updated_at_unix": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "integer", "minimum": 0 },
+        "active_slot": { "type": "integer", "minimum": 0 },
+        "data": { "type": "object" },
+        "payload": { "type": "object" }
+      }
+    },
+    "endpointV1": {
+      "type": "object",
+      "required": ["schema", "game_id", "host", "port", "token", "protocol"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.endpoint.v1" },
+        "game_id": { "$ref": "#/$defs/safeId" },
+        "host": { "const": "127.0.0.1" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "token": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "pid": { "type": "integer", "minimum": 0 },
+        "started_at_unix": { "type": "integer", "minimum": 0 },
+        "protocol": { "const": "ndjson_tcp_v1" }
+      }
+    },
+    "helloV1": {
+      "type": "object",
+      "required": ["schema", "client_game", "token"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.hello.v1" },
+        "client_game": { "$ref": "#/$defs/safeId" },
+        "token": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "subscribe_events": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
+      }
+    },
+    "helloAckV1": {
+      "type": "object",
+      "required": ["schema", "accepted", "host_game"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.hello_ack.v1" },
+        "accepted": { "type": "boolean" },
+        "host_game": { "$ref": "#/$defs/safeId" }
+      }
+    },
+    "pingV1": {
+      "type": "object",
+      "required": ["schema", "ts_unix_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.ping.v1" },
+        "ts_unix_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "pongV1": {
+      "type": "object",
+      "required": ["schema", "ts_unix_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.pong.v1" },
+        "ts_unix_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "eventV1": {
+      "type": "object",
+      "required": ["schema", "source_game", "seq", "ts_unix_ms", "event_type"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.event.v1" },
+        "source_game": { "$ref": "#/$defs/safeId" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "ts_unix_ms": { "type": "integer", "minimum": 0 },
+        "event_type": { "$ref": "#/$defs/safeId" },
+        "semantic_tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "payload": { "type": "object" }
+      }
+    },
+    "grantV1": {
+      "type": "object",
+      "required": ["schema", "grant_id", "source_game", "target_game", "reward_id", "issued_at_unix"],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "key_id": ["signature"],
+        "signature": ["key_id"]
+      },
+      "properties": {
+        "schema": { "const": "zerolink.grant.v1" },
+        "grant_id": { "$ref": "#/$defs/safeId" },
+        "source_game": { "$ref": "#/$defs/safeId" },
+        "target_game": { "$ref": "#/$defs/safeId" },
+        "reward_id": { "$ref": "#/$defs/safeId" },
+        "issued_at_unix": { "type": "integer", "minimum": 1 },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "key_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "signature": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "claimLedgerV1": {
+      "type": "object",
+      "required": ["schema", "target_game", "updated_at_unix", "claimed"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "zerolink.claims.v1" },
+        "target_game": { "$ref": "#/$defs/safeId" },
+        "updated_at_unix": { "type": "integer", "minimum": 0 },
+        "claimed": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$"
+          }
+        }
+      }
+    }
+  }
+}

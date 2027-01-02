@@ -1,0 +1,268 @@
+{
+  "schema": "zgs.contracts.dlc_voucher_vectors.v1",
+  "spec": "specs/dlc/voucher.v1.schema.json",
+  "clock_now_unix": 1700000500,
+  "clock_skew_seconds": 300,
+  "signing_key_id": "zgs_k1",
+  "valid_signature": "sig_contract_valid_v1",
+  "expected_subject_hash": "sha256_subject_owner_01",
+  "revoked_voucher_ids": [
+    "vch_revoked_01"
+  ],
+  "valid_vouchers": [
+    {
+      "name": "active_multi_entitlement_unsorted_dedupe",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_active_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 1700001000,
+        "expires_at": 1700002000,
+        "entitlements": [
+          "main_game.base_owner",
+          "bonus.frame",
+          "main_game.base_owner"
+        ],
+        "signature": "sig_contract_valid_v1"
+      },
+      "expected_canonical_payload": "zeroengine.entitlement.voucher.v1\nvch_active_01\nstudio-entitlement-v1\nsha256_subject_owner_01\nvoucher.cross_platform\nzgs_k1\n1700000000\n1700001000\n1700002000\nbonus.frame,main_game.base_owner",
+      "expected_normalized_entitlements": [
+        "bonus.frame",
+        "main_game.base_owner"
+      ],
+      "expected_needs_refresh_at_now": false,
+      "expected_needs_refresh_at_1700001500": true,
+      "expected_expired_at_1700002000": true
+    },
+    {
+      "name": "active_part_b_perpetual",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_perpetual_02",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.taptap",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 1700000400,
+        "expires_at": 0,
+        "entitlements": [
+          "dlc.part_b"
+        ],
+        "signature": "sig_contract_valid_v1"
+      },
+      "expected_canonical_payload": "zeroengine.entitlement.voucher.v1\nvch_perpetual_02\nstudio-entitlement-v1\nsha256_subject_owner_01\nvoucher.taptap\nzgs_k1\n1700000000\n1700000400\n0\ndlc.part_b",
+      "expected_normalized_entitlements": [
+        "dlc.part_b"
+      ],
+      "expected_needs_refresh_at_now": true,
+      "expected_needs_refresh_at_1700001500": true,
+      "expected_expired_at_1700002000": false
+    }
+  ],
+  "content_pack_rules": [
+    {
+      "name": "base_game_always_available",
+      "pack": {
+        "content_pack_id": "base.story",
+        "display_name": "Base Story",
+        "included_in_base_game": true,
+        "match_mode": "ANY_OF",
+        "entitlement_ids": []
+      },
+      "owned_entitlements": [],
+      "expected_available": true
+    },
+    {
+      "name": "any_of_satisfied_by_single_cross_app_entitlement",
+      "pack": {
+        "content_pack_id": "pet.full_content",
+        "display_name": "Pet Full Content",
+        "included_in_base_game": false,
+        "match_mode": "ANY_OF",
+        "entitlement_ids": ["pet.dlc.full", "main_game.base_owner"]
+      },
+      "owned_entitlements": ["main_game.base_owner"],
+      "expected_available": true,
+      "expected_granted_by": "main_game.base_owner"
+    },
+    {
+      "name": "any_of_denied_when_none_owned",
+      "pack": {
+        "content_pack_id": "pet.full_content",
+        "display_name": "Pet Full Content",
+        "included_in_base_game": false,
+        "match_mode": "ANY_OF",
+        "entitlement_ids": ["pet.dlc.full", "main_game.base_owner"]
+      },
+      "owned_entitlements": ["unrelated.dlc"],
+      "expected_available": false
+    },
+    {
+      "name": "all_of_satisfied_only_when_all_owned",
+      "pack": {
+        "content_pack_id": "bundle.deluxe",
+        "display_name": "Deluxe Bundle",
+        "included_in_base_game": false,
+        "match_mode": "ALL_OF",
+        "entitlement_ids": ["main_game.base_owner", "dlc.part_b"]
+      },
+      "owned_entitlements": ["main_game.base_owner", "dlc.part_b"],
+      "expected_available": true
+    },
+    {
+      "name": "all_of_denied_when_one_missing",
+      "pack": {
+        "content_pack_id": "bundle.deluxe",
+        "display_name": "Deluxe Bundle",
+        "included_in_base_game": false,
+        "match_mode": "ALL_OF",
+        "entitlement_ids": ["main_game.base_owner", "dlc.part_b"]
+      },
+      "owned_entitlements": ["main_game.base_owner"],
+      "expected_available": false
+    }
+  ],
+  "rejected_vouchers": [
+    {
+      "name": "expired_voucher",
+      "expected_status": "EXPIRED",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_expired_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 1700000200,
+        "expires_at": 1700000500,
+        "entitlements": ["dlc.expired"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "not_yet_valid_voucher",
+      "expected_status": "NOT_YET_VALID",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_future_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700005000,
+        "refresh_after": 0,
+        "expires_at": 0,
+        "entitlements": ["dlc.future"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "revoked_voucher",
+      "expected_status": "REVOKED",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_revoked_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 0,
+        "expires_at": 1700010000,
+        "entitlements": ["dlc.revoked"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "tampered_signature_voucher",
+      "expected_status": "INVALID_SIGNATURE",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_tampered_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 0,
+        "expires_at": 1700010000,
+        "entitlements": ["dlc.tampered"],
+        "signature": "sig_tampered_bad"
+      }
+    },
+    {
+      "name": "subject_mismatch_voucher",
+      "expected_status": "SUBJECT_MISMATCH",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_stranger_01",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_stranger_99",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 0,
+        "expires_at": 1700010000,
+        "entitlements": ["dlc.stranger"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "invalid_schema_voucher",
+      "expected_status": "INVALID_SCHEMA",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v99",
+        "voucher_id": "vch_bad_schema",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 0,
+        "expires_at": 1700010000,
+        "entitlements": ["dlc.bad"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "comma_in_entitlement_id",
+      "expected_status": "INVALID_FIELD",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_bad_comma",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000000,
+        "refresh_after": 0,
+        "expires_at": 1700010000,
+        "entitlements": ["dlc,injected"],
+        "signature": "sig_contract_valid_v1"
+      }
+    },
+    {
+      "name": "expires_before_issued",
+      "expected_status": "INVALID_TIMESTAMP",
+      "voucher": {
+        "schema": "zeroengine.entitlement.voucher.v1",
+        "voucher_id": "vch_bad_ts",
+        "issuer": "studio-entitlement-v1",
+        "subject_hash": "sha256_subject_owner_01",
+        "source": "voucher.cross_platform",
+        "key_id": "zgs_k1",
+        "issued_at": 1700000500,
+        "refresh_after": 0,
+        "expires_at": 1700000400,
+        "entitlements": ["dlc.bad_ts"],
+        "signature": "sig_contract_valid_v1"
+      }
+    }
+  ]
+}

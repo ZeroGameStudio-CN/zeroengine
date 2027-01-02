@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/feedback/bundle.v1.schema.json",
+  "title": "ZeroEngine Feedback Bundle & Receipt Contract (v1)",
+  "description": "Engine-neutral player feedback bundle (`zero.feedback.bundle.v1`) and submission receipt contract shared by Unity com.zerogamestudio.zeroengine.feedback / com.zerogamestudio.analytics and Godot addons/zero_feedback.",
+  "x-zgs-contract-domain": "analytics_feedback",
+  "x-zgs-contract-version": "1.0.0",
+  "x-zgs-limits": {
+    "max_description_len": 2000,
+    "max_contact_len": 200,
+    "max_screenshot_width": 1280,
+    "max_timeline_entries": 24
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "ticket_id",
+    "app_id",
+    "app_version",
+    "timestamp_ms",
+    "category",
+    "description",
+    "contact",
+    "device",
+    "runtime_context",
+    "extra_context",
+    "timeline",
+    "has_screenshot"
+  ],
+  "properties": {
+    "schema": {
+      "const": "zero.feedback.bundle.v1"
+    },
+    "ticket_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "app_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "app_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "timestamp_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "category": {
+      "type": "string",
+      "enum": ["bug", "performance", "crash", "suggestion", "other"]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "contact": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "device": {
+      "type": "object"
+    },
+    "runtime_context": {
+      "type": "object"
+    },
+    "extra_context": {
+      "type": "object"
+    },
+    "timeline": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["event", "timestamp"],
+        "properties": {
+          "event": { "type": "string", "minLength": 1 },
+          "timestamp": { "type": "integer", "minimum": 0 },
+          "area": { "type": "string" }
+        }
+      }
+    },
+    "has_screenshot": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "category", "contact", "include_screenshot", "extra_context"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["bug", "performance", "crash", "suggestion", "other"] },
+        "contact": { "type": "string", "maxLength": 200 },
+        "include_screenshot": { "type": "boolean" },
+        "extra_context": { "type": "object" }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "ticket_id", "category", "delivery_state", "bundle_dir", "report_path", "screenshot_path"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "ticket_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["bug", "performance", "crash", "suggestion", "other"] },
+        "delivery_state": { "type": "string", "enum": ["queued", "uploaded", "failed"] },
+        "bundle_dir": { "type": "string" },
+        "report_path": { "type": "string" },
+        "screenshot_path": { "type": "string" }
+      }
+    }
+  }
+}

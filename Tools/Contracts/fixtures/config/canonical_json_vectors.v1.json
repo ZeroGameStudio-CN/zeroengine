@@ -1,0 +1,95 @@
+{
+  "schema": "zgs.contracts.config_canonical_vectors.v1",
+  "specs": [
+    "specs/config/config-project.v1.schema.json",
+    "specs/config/config-manifest.v1.schema.json",
+    "specs/config/config-release.v2.schema.json"
+  ],
+  "canonical_cases": [
+    {
+      "name": "order_unicode_and_empty",
+      "input": {
+        "z": "中文\n",
+        "a": 1,
+        "empty_arr": [],
+        "empty_obj": {}
+      },
+      "expected_canonical_text": "{\n  \"z\": \"中文\\n\",\n  \"a\": 1,\n  \"empty_arr\": [],\n  \"empty_obj\": {}\n}\n",
+      "expected_sha256": "92bc0c0c2c5f4a7ddf0e699065d937ed15582f1cde5cfd942014bc478157df2e"
+    },
+    {
+      "name": "int64_boundaries",
+      "input": {
+        "max_i64": 9223372036854775807,
+        "min_i64": -9223372036854775808,
+        "zero": 0
+      },
+      "expected_canonical_text": "{\n  \"max_i64\": 9223372036854775807,\n  \"min_i64\": -9223372036854775808,\n  \"zero\": 0\n}\n",
+      "expected_sha256": "0e34919c581cf1a25dbdcb2ad76fcff1f0c90c13d3a48ee78d9a7a127d29818d"
+    },
+    {
+      "name": "float32_shortest",
+      "input": {
+        "weight": 0.1,
+        "chance": 1.0,
+        "half": 1.5
+      },
+      "expected_canonical_text": "{\n  \"weight\": 0.1,\n  \"chance\": 1,\n  \"half\": 1.5\n}\n",
+      "expected_sha256": "ef1538d0639e7b65fe6716f9076cc22f99f58a816943d427c55aa98a9b7c1d48",
+      "number_type": "float32"
+    },
+    {
+      "name": "float64_roundtrip",
+      "input": {
+        "precise": 0.10000000000000002,
+        "zero": 0.0,
+        "neg_zero": -0.0,
+        "whole": 1000.0
+      },
+      "expected_canonical_text": "{\n  \"precise\": 0.10000000000000002,\n  \"zero\": 0,\n  \"neg_zero\": 0,\n  \"whole\": 1000\n}\n",
+      "expected_sha256": "904716ecc13fa0e76009466d74e8eacf4966c9e6b6fbdc77a48b58a1ebe84b41"
+    },
+    {
+      "name": "escapes_and_emoji",
+      "input": {
+        "text": "quote \" slash \\ tab\t emoji 🦊"
+      },
+      "expected_canonical_text": "{\n  \"text\": \"quote \\\" slash \\\\ tab\\t emoji 🦊\"\n}\n",
+      "expected_sha256": "2967490dc5983a79c12c601b7b3235d6d41a0e443c11eec3352c8ceaa080d894"
+    }
+  ],
+  "release_v2_valid": {
+    "contract": {
+      "configSetId": "sample.item-drop",
+      "schemaId": "urn:zgs:sample:item-drop",
+      "schemaVersion": 2,
+      "schemaHash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "targetScope": "client"
+    },
+    "manifest": {
+      "formatVersion": 2,
+      "generation": 1,
+      "configSetId": "sample.item-drop",
+      "schemaId": "urn:zgs:sample:item-drop",
+      "schemaVersion": 2,
+      "schemaHash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "targetScope": "client",
+      "sourceHash": "407a107a64f6584f960dbb9a772cff0f4a1a8fd1fa9cb90696f373a5703965a1",
+      "artifactPath": "data.ze2",
+      "artifactHash": "0c6d2d7d96bbf9407eb21ff5f02f7140056c54168ca3aa459c4267711317b2d9"
+    },
+    "payload": {
+      "generation": 1,
+      "data": {
+        "items": [
+          {
+            "id": "item.coin",
+            "weight": 0.1
+          }
+        ],
+        "generation_tag": "v2"
+      }
+    },
+    "expected_manifest_pin_sha256": "af04d6c6735e90f2317bee99b41392de4e0bc786cf6451e976c17d43cbfbd53e"
+  }
+}

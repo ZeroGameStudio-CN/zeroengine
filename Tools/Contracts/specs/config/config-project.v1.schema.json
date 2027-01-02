@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/config/config-project.v1.schema.json",
+  "title": "ZeroEngine Config Pipeline Project Profile (v1)",
+  "description": "Engine-neutral config-project.json schema matching Unity com.zerogamestudio.zeroengine.config-pipeline@2.5/2.7 and Godot zero_config / zgs_config_compile.py.",
+  "x-zgs-contract-domain": "config",
+  "x-zgs-contract-version": "1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "configSets"],
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "configSets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["configSetId", "authoringSource", "schema", "workbooks", "targets"],
+        "properties": {
+          "configSetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "authoringSource": {
+            "const": "excel"
+          },
+          "authoringWorkbookFormat": {
+            "type": "string",
+            "enum": ["xlsx", "xlsm"]
+          },
+          "authoringOperationsVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "schema": { "$ref": "#/$defs/relativePath" },
+          "workbooks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "tables"],
+              "properties": {
+                "path": { "$ref": "#/$defs/relativePath" },
+                "tables": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "authoringSheets": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "tables"],
+                    "properties": {
+                      "name": { "type": "string", "minLength": 1 },
+                      "tables": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  }
+                },
+                "protectedRecordIds": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          },
+          "generatedNamespace": { "type": "string", "minLength": 1 },
+          "rootClassName": { "type": "string", "minLength": 1 },
+          "codePath": { "$ref": "#/$defs/relativePath" },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["scope", "json", "manifest"],
+              "properties": {
+                "scope": {
+                  "type": "string",
+                  "enum": ["shared", "client", "server"]
+                },
+                "json": { "$ref": "#/$defs/relativePath" },
+                "manifest": { "$ref": "#/$defs/relativePath" },
+                "sourceMap": { "$ref": "#/$defs/relativePath" },
+                "workshopSchema": { "$ref": "#/$defs/relativePath" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*:)[^\\x00-\\x1f]+$"
+    }
+  }
+}

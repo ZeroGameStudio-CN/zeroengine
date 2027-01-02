@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/config/config-release.v2.schema.json",
+  "title": "ZeroEngine Config Release Package (v2)",
+  "description": "Strict 2-member pinned release contract (`manifest.ze2` + `data.ze2`) matching Unity ConfigReleaseV2 and Godot ZeroConfigReleaseV2.",
+  "x-zgs-contract-domain": "config",
+  "x-zgs-contract-version": "2.0.0",
+  "x-zgs-release-members": {
+    "manifest": "manifest.ze2",
+    "payload": "data.ze2",
+    "max_json_depth": 128
+  },
+  "x-zgs-error-codes": [
+    "CONFIG_RELEASE_CONTRACT",
+    "CONFIG_RELEASE_MEMBERS",
+    "CONFIG_RELEASE_CAPACITY",
+    "CONFIG_RELEASE_PIN",
+    "CONFIG_RELEASE_MANIFEST",
+    "CONFIG_RELEASE_IDENTITY",
+    "CONFIG_RELEASE_ARTIFACT",
+    "CONFIG_RELEASE_PAYLOAD",
+    "CONFIG_RELEASE_SOURCE",
+    "CONFIG_RELEASE_SCHEMA",
+    "CONFIG_RELEASE_STALE"
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "formatVersion",
+    "generation",
+    "configSetId",
+    "schemaId",
+    "schemaVersion",
+    "schemaHash",
+    "targetScope",
+    "sourceHash",
+    "artifactPath",
+    "artifactHash"
+  ],
+  "properties": {
+    "formatVersion": { "const": 2 },
+    "generation": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "configSetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "schemaId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "schemaVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "schemaHash": { "$ref": "#/$defs/sha256Lower" },
+    "targetScope": { "type": "string", "enum": ["shared", "client", "server"] },
+    "sourceHash": { "$ref": "#/$defs/sha256Lower" },
+    "artifactPath": { "const": "data.ze2" },
+    "artifactHash": { "$ref": "#/$defs/sha256Lower" }
+  },
+  "$defs": {
+    "sha256Lower": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "data"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "data": { "type": "object" }
+      }
+    }
+  }
+}

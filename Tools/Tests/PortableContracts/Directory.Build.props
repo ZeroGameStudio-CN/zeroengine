@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', 'obj'))\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'ze-contracts-portable-build', 'bin'))\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

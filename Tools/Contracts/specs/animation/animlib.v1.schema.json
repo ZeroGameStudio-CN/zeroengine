@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/animation/animlib.v1.schema.json",
+  "title": "ZeroEngine Pixel Animation Library (.animlib v1)",
+  "description": "Engine-neutral .animlib v1 contract shared by Unity ZeroEngine Animation 2.2.2 and Godot addons/zero_animation. Encodes multi-atlas, secondaryMaps, directional tracks, frames, markers, windows, boxes, curves, sockets, and metersPerCycle stride semantics.",
+  "x-zgs-contract-domain": "animation",
+  "x-zgs-contract-version": "1.0.0",
+  "x-zgs-constants": {
+    "time_epsilon": 1e-6,
+    "end_time_tolerance": 1e-6,
+    "max_gpu_lut_frames_per_track": 256,
+    "window_cancel": "window.cancel",
+    "window_hitbox": "window.hitbox",
+    "marker_contact": "contact",
+    "marker_footstep": "footstep",
+    "marker_hitstop": "hitstop"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "libraryId", "atlas", "clips"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "libraryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "sourceGeometryPath": { "type": "string", "maxLength": 512 },
+    "atlas": { "$ref": "#/$defs/atlas" },
+    "additionalAtlases": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/atlas" }
+    },
+    "clips": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/clip" }
+    }
+  },
+  "$defs": {
+    "secondaryMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "assetPath"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["Diffuse", "Normal", "Emission", "Mask", "Palette"]
+        },
+        "assetPath": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "expectedWidth": { "type": "integer", "minimum": 0 },
+        "expectedHeight": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "atlas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pixelsPerUnit", "canvasWidth", "canvasHeight", "footRow", "columns", "rows"],
+      "properties": {
+        "pixelsPerUnit": { "type": "number", "exclusiveMinimum": 0 },
+        "canvasWidth": { "type": "integer", "minimum": 1 },
+        "canvasHeight": { "type": "integer", "minimum": 1 },
+        "footRow": { "type": "integer", "minimum": 0 },
+        "columns": { "type": "integer", "minimum": 1 },
+        "rows": { "type": "integer", "minimum": 1 },
+        "diffuseAssetPath": { "type": "string", "maxLength": 512 },
+        "secondaryMaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/secondaryMap" }
+        }
+      }
+    },
+    "rect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "w": { "type": "integer", "minimum": 1 },
+        "h": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "socket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["socketId", "x", "y"],
+      "properties": {
+        "socketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "rotationDeg": { "type": "number", "default": 0 }
+      }
+    },
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["boxId", "kind", "x", "y", "w", "h"],
+      "properties": {
+        "boxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": {
+          "type": "string",
+          "enum": ["Hitbox", "Hurtbox", "Pushbox", "Custom"]
+        },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "w": { "type": "number", "exclusiveMinimum": 0 },
+        "h": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["col", "row", "durationMs"],
+      "properties": {
+        "frameIndex": { "type": "integer", "minimum": 0 },
+        "col": { "type": "integer", "minimum": 0 },
+        "row": { "type": "integer", "minimum": 0 },
+        "durationMs": { "type": "integer", "minimum": 1 },
+        "rect": { "$ref": "#/$defs/rect" },
+        "rootDeltaX": { "type": "number" },
+        "rootDeltaY": { "type": "number" },
+        "sockets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/socket" }
+        },
+        "boxes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/box" }
+        }
+      }
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["direction", "frames"],
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "South",
+            "SouthEast",
+            "East",
+            "NorthEast",
+            "North",
+            "NorthWest",
+            "West",
+            "SouthWest"
+          ]
+        },
+        "atlasIndex": { "type": "integer", "minimum": 0, "default": 0 },
+        "mirrorX": { "type": "boolean", "default": false },
+        "invertNormalTangentX": { "type": "boolean" },
+        "metersPerCycle": { "type": "number", "minimum": 0, "default": 0 },
+        "frames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/frame" }
+        }
+      }
+    },
+    "marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["markerId"],
+      "anyOf": [
+        { "required": ["timeSeconds"] },
+        { "required": ["timeMs"] }
+      ],
+      "properties": {
+        "markerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timeSeconds": { "type": "number", "minimum": 0 },
+        "timeMs": { "type": "number", "minimum": 0 },
+        "frameIndex": { "type": "integer", "minimum": 0 },
+        "payload": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windowId"],
+      "anyOf": [
+        { "required": ["startSeconds", "endSeconds"] },
+        { "required": ["startMs", "endMs"] }
+      ],
+      "properties": {
+        "windowId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "startSeconds": { "type": "number", "minimum": 0 },
+        "endSeconds": { "type": "number", "minimum": 0 },
+        "startMs": { "type": "number", "minimum": 0 },
+        "endMs": { "type": "number", "minimum": 0 }
+      }
+    },
+    "curveKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["t", "v"],
+      "properties": {
+        "t": { "type": "number", "minimum": 0 },
+        "v": { "type": "number" },
+        "stepped": { "type": "boolean", "default": false }
+      }
+    },
+    "curve": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["curveId", "keys"],
+      "properties": {
+        "curveId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/curveKey" }
+        }
+      }
+    },
+    "clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clipId", "tracks"],
+      "properties": {
+        "clipId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "loopMode": {
+          "type": "string",
+          "enum": ["Loop", "Once", "HoldLast"],
+          "default": "Loop"
+        },
+        "directionMode": {
+          "type": "string",
+          "enum": ["Single", "Four", "Eight"],
+          "default": "Single"
+        },
+        "metersPerCycle": { "type": "number", "minimum": 0, "default": 0 },
+        "phaseCarry": {
+          "type": "string",
+          "enum": ["ResetToZero", "CarryNormalizedPhase"],
+          "default": "ResetToZero"
+        },
+        "isPlaceholder": { "type": "boolean", "default": false },
+        "isOffensive": { "type": "boolean", "default": false },
+        "enterClipId": { "type": "string", "maxLength": 128 },
+        "exitClipId": { "type": "string", "maxLength": 128 },
+        "tracks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/track" }
+        },
+        "markers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/marker" }
+        },
+        "windows": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/window" }
+        },
+        "curves": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/curve" }
+        }
+      }
+    }
+  }
+}

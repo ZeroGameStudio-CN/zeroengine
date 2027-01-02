@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerogamestudio.local/contracts/specs/analytics/events.v1.schema.json",
+  "title": "ZGS Analytics Event Envelope & PII Policy (v1)",
+  "description": "Engine-neutral ZGS Server /events and /events/v2/batch compatible telemetry envelope contract shared by Unity com.zerogamestudio.analytics and Godot addons/zero_analytics.",
+  "x-zgs-contract-domain": "analytics_feedback",
+  "x-zgs-contract-version": "1.0.0",
+  "x-zgs-limits": {
+    "max_envelope_bytes": 15000,
+    "max_key_length": 64,
+    "max_custom_fields": 32,
+    "max_category_codes": 64,
+    "max_timeline_entries": 64
+  },
+  "x-zgs-reserved-keys": [
+    "schema_version",
+    "run_id",
+    "run_start_version",
+    "app_version",
+    "event_id",
+    "event_time",
+    "session_id",
+    "user_id",
+    "device_id",
+    "account_id",
+    "session_event_sequence",
+    "is_editor",
+    "is_debug_run",
+    "is_modded",
+    "is_cheat_run",
+    "email",
+    "phone",
+    "token",
+    "password",
+    "ip"
+  ],
+  "x-zgs-pii-forbidden-keys": [
+    "email",
+    "phone",
+    "token",
+    "password",
+    "ip",
+    "secret",
+    "api_key"
+  ],
+  "x-zgs-redaction-substrings": [
+    "secret",
+    "token",
+    "password",
+    "api_key"
+  ],
+  "x-zgs-redacted-placeholder": "[REDACTED]",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "app_id",
+    "event",
+    "user_id",
+    "session_id",
+    "event_id",
+    "timestamp",
+    "props"
+  ],
+  "properties": {
+    "app_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "event": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "event_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "props": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["email"] },
+          { "required": ["phone"] },
+          { "required": ["ip"] }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "batchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["events"],
+      "properties": {
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#" }
+        }
+      }
+    }
+  }
+}
